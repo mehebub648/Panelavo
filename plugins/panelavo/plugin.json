@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "panelavo-servers",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Connect multiple Panelavo servers and manage the websites available to your accounts.",
   "author": { "name": "S. M. MEHEBUB UL HAQUE MUKUT" },
   "homepage": "https://panel.91.108.104.57.mehebub.com/connect",
@@ -92,7 +92,7 @@
         }
       },
       "publication": {
-        "release_notes": "Adds precise application-port guidance and safer deployment checks while retaining the hosted multi-server browser login. Each Panelavo server can be connected independently without copying MCP addresses or access tokens."
+        "release_notes": "Declares the hosted OAuth and dynamic-registration requirements for portable clients. ChatGPT web connects through its custom MCP server flow, while Codex desktop can use this local package."
       }
     }
   }

@@ -38,6 +38,21 @@ describe("downloadable Panelavo plugin", () => {
     expect(files.get("panelavo-servers/mcp.json")).toContain(
       "https://selected.panel.example/connect/openai/mcp",
     );
+    expect(JSON.parse(files.get("panelavo-servers/mcp.json")!)).toMatchObject({
+      mcpServers: {
+        panelavo: {
+          extensions: {
+            "com.openai": {
+              auth: {
+                type: "oauth",
+                client: { mode: "dcr" },
+                baseScopes: ["panelavo:access"],
+              },
+            },
+          },
+        },
+      },
+    });
     expect(files.get("panelavo-servers/plugin.json")).toContain(
       "https://selected.panel.example/connect/privacy",
     );

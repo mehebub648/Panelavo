@@ -50,7 +50,7 @@ describe("AI access guide", () => {
     expect(mcpAccessSummary("user").detail).toContain("view-only");
   });
 
-  it("offers the portable plugin without exposing MCP or token setup", () => {
+  it("shows the ChatGPT web connection first and keeps the local package advanced", async () => {
     render(
       <McpSetupGuide
         user={user("admin")}
@@ -61,14 +61,18 @@ describe("AI access guide", () => {
 
     expect(screen.getByText("Add Panelavo to ChatGPT")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Download Panelavo plugin" }),
+      await screen.findByText("http://localhost:3000/connect/openai/mcp"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Add custom MCP server")).toBeInTheDocument();
+    expect(screen.getByText("OAuth")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Download local plugin package" }),
     ).toBeEnabled();
-    expect(screen.getByText(/server independently/)).toBeInTheDocument();
+    expect(screen.getByText(/custom MCP server steps/)).toBeInTheDocument();
     expect(screen.getByText(/site 20004/)).toHaveTextContent(
       "site 20004 starts on port 20004",
     );
     expect(screen.getByText(/Existing sites keep/)).toBeInTheDocument();
-    expect(screen.queryByText(/MCP endpoint/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Generate token/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Bearer token/i)).not.toBeInTheDocument();
   });
@@ -95,7 +99,7 @@ describe("AI access guide", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Download Panelavo plugin" }),
+      screen.getByRole("button", { name: "Download local plugin package" }),
     );
 
     await waitFor(() =>

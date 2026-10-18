@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Bot,
   CheckCircle2,
@@ -85,6 +85,7 @@ export function McpSetupGuide({
     useState<PublicMcpConnection | null>(null);
   const [busy, setBusy] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [pluginServerUrl, setPluginServerUrl] = useState("");
   const access = mcpAccessSummary(user.panelRole);
   const prompts = [
     "Show my connected Panelavo servers and the websites on each one.",
@@ -92,6 +93,12 @@ export function McpSetupGuide({
     "Create an on-server backup of example.com, then deploy its recommended plan.",
     "Verify the app, configured port, proxy, and public website for example.com.",
   ];
+
+  useEffect(() => {
+    setPluginServerUrl(
+      new URL("/connect/openai/mcp", window.location.origin).toString(),
+    );
+  }, []);
 
   async function downloadPlugin() {
     setDownloading(true);
@@ -167,9 +174,9 @@ export function McpSetupGuide({
                 Add Panelavo to ChatGPT
               </h2>
               <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
-                Download the Panelavo plugin, add it to ChatGPT, and sign in in
-                your browser. The plugin includes the connection and the
-                guidance needed to manage websites safely.
+                Add this panel as a custom MCP server in ChatGPT, then sign in
+                in your browser. Your Panelavo password and access tokens never
+                need to be pasted into chat.
               </p>
             </div>
           </div>
@@ -190,59 +197,84 @@ export function McpSetupGuide({
       <section className="overflow-hidden rounded-2xl border border-white/60 bg-white/70 shadow-card backdrop-blur-md">
         <div className="border-b border-slate-200/70 px-5 py-4 sm:px-6">
           <h3 className="flex items-center gap-2 font-bold text-ink">
-            <Download className="h-4 w-4 text-panel-600" /> Install the
-            Panelavo plugin
+            <Plug className="h-4 w-4 text-panel-600" /> Connect ChatGPT
           </h3>
           <p className="mt-1 text-sm text-slate-500">
-            No server address or access token needs to be copied.
+            Use ChatGPT on the web to create your private Panelavo connection.
           </p>
         </div>
         <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
           <ol className="space-y-5">
-            <NumberedStep number={1} title="Download the plugin">
-              Save the ZIP file without extracting it.
+            <NumberedStep number={1} title="Copy the server address">
+              Use this exact address when ChatGPT asks for the MCP server URL.
               <div className="mt-3">
-                <Button
-                  type="button"
-                  disabled={downloading}
-                  onClick={() => void downloadPlugin()}
-                >
-                  {downloading ? (
-                    <LoaderCircle className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Download className="h-4 w-4" />
-                  )}
-                  Download Panelavo plugin
-                </Button>
-                <p className="mt-2 text-xs leading-5 text-slate-400">
-                  Panelavo verifies that this panel&apos;s hosted connection
-                  service is enabled before creating the ZIP. If it is not
-                  ready, the download explains the administrator prerequisite.
-                </p>
+                {pluginServerUrl ? (
+                  <CopyValue
+                    value={pluginServerUrl}
+                    className="hover:border-panel-300 w-full justify-between rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-700"
+                  >
+                    {pluginServerUrl}
+                  </CopyValue>
+                ) : (
+                  <p className="text-xs text-slate-400">
+                    Preparing the secure server address…
+                  </p>
+                )}
               </div>
             </NumberedStep>
-            <NumberedStep number={2} title="Add it to ChatGPT">
-              Open ChatGPT settings, choose Plugins, upload the downloaded ZIP,
-              then open Panelavo and choose Connect.
+            <NumberedStep number={2} title="Add the server in ChatGPT">
+              Open ChatGPT Plugins, choose <b>Add custom MCP server</b>, name it
+              Panelavo, paste the address, and choose <b>OAuth</b>. If ChatGPT
+              asks for a registration method, choose dynamic registration.
             </NumberedStep>
-            <NumberedStep number={3} title="Connect your servers">
-              The secure browser page lets you add each Panelavo server
-              independently using that server&apos;s normal sign-in. Add another
-              server later from the same connection page. Never paste a
-              Panelavo password or token into chat.
+            <NumberedStep number={3} title="Create and connect">
+              Review the warning, create and install the private plugin, then
+              choose Connect. The secure browser page lets you add each Panelavo
+              server with its normal sign-in and approve the ChatGPT connection.
             </NumberedStep>
           </ol>
           <div className="max-w-sm rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-sm leading-6 text-emerald-800">
             <p className="font-semibold">Uses live Panelavo permissions</p>
             <p className="mt-1">
               Each server checks your current role and website assignments on
-              every request. Existing compatible browser connections and
-              access grants keep working until they expire or you disconnect
-              them.
+              every request. Existing compatible browser connections and access
+              grants keep working until they expire or you disconnect them.
             </p>
           </div>
         </div>
       </section>
+
+      <details className="rounded-2xl border border-white/60 bg-white/70 shadow-card backdrop-blur-md">
+        <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-4 font-semibold text-slate-700 sm:px-6">
+          <Download className="h-4 w-4 text-panel-600" /> Advanced: Codex
+          desktop or local plugin package
+        </summary>
+        <div className="border-t border-slate-200/70 px-5 py-5 text-sm leading-6 text-slate-500 sm:px-6">
+          <p>
+            Download this portable package for Codex desktop or a local plugin
+            marketplace. ChatGPT on the web uses the custom MCP server steps
+            above instead of importing this ZIP.
+          </p>
+          <div className="mt-4">
+            <Button
+              type="button"
+              disabled={downloading}
+              onClick={() => void downloadPlugin()}
+            >
+              {downloading ? (
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              Download local plugin package
+            </Button>
+          </div>
+          <p className="mt-2 text-xs leading-5 text-slate-400">
+            Panelavo verifies that this panel&apos;s hosted connection service
+            is enabled before creating the ZIP.
+          </p>
+        </div>
+      </details>
 
       <section className="rounded-2xl border border-white/60 bg-white/70 p-5 shadow-card backdrop-blur-md sm:p-6">
         <h3 className="flex items-center gap-2 font-bold text-ink">
@@ -289,7 +321,7 @@ export function McpSetupGuide({
             <CopyValue
               key={prompt}
               value={prompt}
-              className="w-full justify-between rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-700 hover:border-panel-300 hover:bg-panel-50/50"
+              className="hover:border-panel-300 w-full justify-between rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-700 hover:bg-panel-50/50"
             >
               {prompt}
             </CopyValue>
@@ -305,8 +337,8 @@ export function McpSetupGuide({
           <div>
             <h3 className="font-bold text-ink">Existing AI connections</h3>
             <p className="mt-0.5 text-sm text-slate-500">
-              Existing compatible connections remain available. Disconnect
-              only the access you no longer want.
+              Existing compatible connections remain available. Disconnect only
+              the access you no longer want.
             </p>
           </div>
         </div>
@@ -355,7 +387,8 @@ export function McpSetupGuide({
               No existing AI connections
             </p>
             <p className="mt-1 text-sm text-slate-500">
-              Install the plugin above and choose Connect in ChatGPT.
+              Connect Panelavo in ChatGPT above, then complete the browser
+              sign-in.
             </p>
           </div>
         )}

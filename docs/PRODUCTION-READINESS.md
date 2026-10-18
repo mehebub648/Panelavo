@@ -1,6 +1,6 @@
 # Production readiness and recovery
 
-Current candidate: Panelavo **0.1.181**, broker protocol **31**. Run one panel process on one host. CloudPanel remains the account and website authority. Existing site IDs and assigned ports are unchanged.
+Current candidate: Panelavo **0.1.182**, broker protocol **31**. Run one panel process on one host. CloudPanel remains the account and website authority. Existing site IDs and assigned ports are unchanged.
 
 ## Supported and tested boundary
 
@@ -54,7 +54,9 @@ The main navigation leads with Websites, AI access and Resources. Other host too
 
 ## ChatGPT and Codex support
 
-Direct MCP and the downloadable Panelavo plugin retain OAuth/DCR/PKCE, refresh replay protection, live role/site authorization, server isolation and destructive-action confirmation. Account security and panel settings stay UI-only. Existing plugin tests verify package structure, tool discovery and server forwarding; the target's existing MCP connection is checked separately from package validation.
+ChatGPT web setup uses **Plugins → Add custom MCP server**, the panel's `/connect/openai/mcp` address and OAuth with dynamic registration. The portable ZIP remains available for Codex desktop and local marketplaces; a raw remote-MCP package is not a registered ChatGPT web app. A fresh test of the previous ZIP reproduced a generic ChatGPT web upload rejection; Plugin Creator accepted that same package as a desktop plugin. Do not present ZIP creation as proof of a working web connection.
+
+Direct MCP and the portable Panelavo plugin retain OAuth/DCR/PKCE, refresh replay protection, live role/site authorization, server isolation and destructive-action confirmation. The portable package explicitly declares OAuth, dynamic registration and the `panelavo:access` scope. Account security and panel settings stay UI-only. Existing plugin tests verify package structure, tool discovery and server forwarding; the target's existing MCP connection is checked separately from package validation.
 
 The transport and authorization contract follows the [official OpenAI MCP guidance](https://developers.openai.com/api/docs/guides/tools-connectors-mcp). The production dependency audit must pass for the locked release before activation; package updates remain limited to the patched dependency paths identified by that audit.
 
