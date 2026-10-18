@@ -14,7 +14,7 @@ FUNCTIONS="$(sed -n '/^write_recovery_state()/,/^failed()/p' "${SCRIPT}" | sed '
 make_fixture() {
   fixture="$1"
   mkdir -p "${fixture}/app/.data/previous-release" "${fixture}/app/.git" "${fixture}/bin"
-  printf '{"version":"2.0.0"}\n' > "${fixture}/app/package.json"
+  printf '{"version":"2.0.0","panelavo":{"brokerProtocolVersion":31}}\n' > "${fixture}/app/package.json"
   printf 'new\n' > "${fixture}/app/release.txt"
   printf 'secret\n' > "${fixture}/app/.env.local"
   printf 'runtime\n' > "${fixture}/app/.data/runtime.txt"
@@ -78,7 +78,7 @@ make_fixture() {
   STATE_FILE="${APP_ROOT}/.data/update-state.json"
   eval "${FUNCTIONS}"
   mark_update_complete new-commit
-  STATE_FILE="${STATE_FILE}" node -e 'const fs=require("node:fs"); const s=JSON.parse(fs.readFileSync(process.env.STATE_FILE,"utf8")); if(s.status!=="complete"||s.installedCommit!=="new-commit"||s.remoteCommit!=="new-commit"||s.currentVersion!=="2.0.0")process.exit(1)'
+  STATE_FILE="${STATE_FILE}" node -e 'const fs=require("node:fs"); const s=JSON.parse(fs.readFileSync(process.env.STATE_FILE,"utf8")); if(s.status!=="complete"||s.installedCommit!=="new-commit"||s.remoteCommit!=="new-commit"||s.currentVersion!=="2.0.0"||s.remoteVersion!=="2.0.0"||s.requiredBrokerProtocol!==31)process.exit(1)'
 )
 
 (

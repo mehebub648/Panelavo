@@ -2,6 +2,7 @@ import { statfs } from "node:fs/promises";
 import { AppError } from "@/server/cloudpanel/errors";
 import { runStorageHygiene } from "@/server/cloudpanel/live-client";
 import { sendNotification } from "@/server/notifications/send";
+import { trackSchedulerCycle } from "@/server/health/scheduler-progress";
 
 const INTERVAL_MS = 15 * 60_000;
 const MINIMUM_RESERVE = 2_000_000_000;
@@ -26,7 +27,10 @@ export async function getDiskPressure() {
   const filesystem = await statfs("/");
   const totalBytes = filesystem.blocks * filesystem.bsize;
   const availableBytes = filesystem.bavail * filesystem.bsize;
-  const usedBytes = Math.max(0, totalBytes - filesystem.bfree * filesystem.bsize);
+  const usedBytes = Math.max(
+    0,
+    totalBytes - filesystem.bfree * filesystem.bsize,
+  );
   const usedPercent = totalBytes > 0 ? (usedBytes / totalBytes) * 100 : 100;
   const requiredAvailableBytes = Math.max(
     MINIMUM_RESERVE,
@@ -55,31 +59,34 @@ export async function runStorageHygieneScheduler() {
   if (state.running) return;
   state.running = true;
   try {
-    const result = await runStorageHygiene();
-    const now = Date.now();
-    if (
-      result.blocked &&
-      (!state.lastAlert || now - state.lastAlert >= 6 * 60 * 60_000)
-    ) {
-      state.alerted = true;
-      state.lastAlert = now;
-      await sendNotification({
-        title: "Server storage growth is paused",
-        message:
-          result.reason ||
-          "Panelavo paused storage-growing actions because the server is close to its safe disk limit.",
-        severity: "critical",
-        event: "storage.pressure",
-      });
-    } else if (!result.blocked && state.alerted) {
-      state.alerted = false;
-      await sendNotification({
-        title: "Server storage recovered",
-        message: "Free space is back above Panelavo's production safety reserve.",
-        severity: "recovery",
-        event: "storage.recovery",
-      });
-    }
+    await trackSchedulerCycle("storage-hygiene", async () => {
+      const result = await runStorageHygiene();
+      const now = Date.now();
+      if (
+        result.blocked &&
+        (!state.lastAlert || now - state.lastAlert >= 6 * 60 * 60_000)
+      ) {
+        state.alerted = true;
+        state.lastAlert = now;
+        await sendNotification({
+          title: "Server storage growth is paused",
+          message:
+            result.reason ||
+            "Panelavo paused storage-growing actions because the server is close to its safe disk limit.",
+          severity: "critical",
+          event: "storage.pressure",
+        });
+      } else if (!result.blocked && state.alerted) {
+        state.alerted = false;
+        await sendNotification({
+          title: "Server storage recovered",
+          message:
+            "Free space is back above Panelavo's production safety reserve.",
+          severity: "recovery",
+          event: "storage.recovery",
+        });
+      }
+    });
   } finally {
     state.running = false;
   }

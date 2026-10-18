@@ -33,7 +33,7 @@ import {
 import { getSiteTypeOverrides } from "@/server/sites/site-type-overlay";
 import { AppError } from "./errors";
 
-export const CLOUDPANEL_BROKER_PROTOCOL_VERSION = 30;
+export const CLOUDPANEL_BROKER_PROTOCOL_VERSION = 31;
 export const CLOUDPANEL_BROKER_PATH =
   "/usr/local/libexec/panelavo/panelavo-broker";
 
@@ -222,7 +222,8 @@ export async function runScheduledBackup(input: {
   domain: string;
   applicationRootDirectory?: string;
   retention: number;
-}): Promise<{ skipped: boolean; backupId?: string }> {
+  slot: string;
+}): Promise<{ skipped: boolean; backupId?: string; reused?: boolean }> {
   await checkCloudPanelBroker();
   const result = await invokeBroker(
     { action: "scheduled-backup", ...input },
@@ -233,6 +234,7 @@ export async function runScheduledBackup(input: {
   return {
     skipped: false,
     backupId: (result.data as { backupId?: string } | undefined)?.backupId,
+    reused: (result.data as { reused?: boolean } | undefined)?.reused,
   };
 }
 

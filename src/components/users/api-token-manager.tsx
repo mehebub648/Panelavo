@@ -123,8 +123,13 @@ export function ApiTokenManager({
               <option value="30">30 days</option>
               <option value="90">90 days</option>
               <option value="365">1 year</option>
-              <option value="never">Never</option>
+              {!write && <option value="never">Never</option>}
             </Select>
+            {write && (
+              <p className="mt-1 text-xs text-slate-500">
+                Write tokens always expire.
+              </p>
+            )}
           </div>
           <Button disabled={busy !== null || !name.trim()} onClick={create}>
             {busy === "create" ? (
@@ -139,7 +144,11 @@ export function ApiTokenManager({
           <input
             type="checkbox"
             checked={write}
-            onChange={(event) => setWrite(event.target.checked)}
+            onChange={(event) => {
+              const enabled = event.target.checked;
+              setWrite(enabled);
+              if (enabled && days === "never") setDays("90");
+            }}
           />{" "}
           Allow site changes and deployments (read access is always included)
         </label>

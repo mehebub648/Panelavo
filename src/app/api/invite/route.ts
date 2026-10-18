@@ -1,12 +1,16 @@
 import type { NextRequest } from "next/server";
 import type { CloudPanelSession } from "@/types/cloudpanel";
-import { verifyInviteToken } from "@/server/auth/invites";
+import { redeemInviteToken, verifyInviteToken } from "@/server/auth/invites";
 import { cloudRoleFor, setPanelAdmin } from "@/server/auth/panel-roles";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
 import { audit } from "@/server/security/log";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
 import { fail, ok } from "@/server/http";
+import {
+  getSecuritySettings,
+  passwordPolicyError,
+} from "@/server/settings/store";
 
 // Redeems an invitation link: the invitee chooses a password and the account
 // is created with exactly the access the issuing super admin signed into the
@@ -19,7 +23,8 @@ export async function POST(request: NextRequest) {
       request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
     rateLimit(`invite:${ip}`, 5, 10 * 60_000);
     const body = (await request.json()) as Record<string, unknown>;
-    const payload = verifyInviteToken(String(body.token ?? ""));
+    const token = String(body.token ?? "");
+    const payload = await verifyInviteToken(token);
     if (!payload)
       throw new AppError(
         "INVALID_REQUEST",
@@ -27,48 +32,49 @@ export async function POST(request: NextRequest) {
         400,
       );
     const password = String(body.password ?? "");
-    if (
-      password.length < 12 ||
-      password.length > 128 ||
-      /[\x00-\x1f\x7f]/.test(password)
-    )
-      throw new AppError(
-        "INVALID_REQUEST",
-        "Use a password of at least 12 characters.",
-        400,
-      );
-
-    const issuerSession: CloudPanelSession = {
-      cookies: {},
-      usernameHint: payload.invitedBy,
-      cliAuthenticated: true,
-    };
-    const client = getCloudPanelClient();
-    const issuer = await client.getCurrentUser(issuerSession).catch(() => null);
-    if (issuer?.panelRole !== "super-admin")
-      throw new AppError(
-        "INVALID_REQUEST",
-        "This invitation is no longer valid.",
-        400,
-      );
-
-    await client.manageUser(issuerSession, {
-      action: "add",
-      username: payload.username,
-      email: payload.email,
-      firstName: payload.firstName,
-      lastName: payload.lastName,
+    const passwordError = passwordPolicyError(
       password,
-      role: cloudRoleFor(payload.role),
-      sites: payload.sites.join(","),
-      timezone: payload.timezone,
+      await getSecuritySettings(),
+    );
+    if (passwordError)
+      throw new AppError("INVALID_REQUEST", passwordError, 400);
+
+    const username = await redeemInviteToken(token, async (reserved) => {
+      const issuerSession: CloudPanelSession = {
+        cookies: {},
+        usernameHint: reserved.invitedBy,
+        cliAuthenticated: true,
+      };
+      const client = getCloudPanelClient();
+      const issuer = await client
+        .getCurrentUser(issuerSession)
+        .catch(() => null);
+      if (issuer?.panelRole !== "super-admin")
+        throw new AppError(
+          "INVALID_REQUEST",
+          "This invitation is no longer valid.",
+          400,
+        );
+
+      await client.manageUser(issuerSession, {
+        action: "add",
+        username: reserved.username,
+        email: reserved.email,
+        firstName: reserved.firstName,
+        lastName: reserved.lastName,
+        password,
+        role: cloudRoleFor(reserved.role),
+        sites: reserved.sites.join(","),
+        timezone: reserved.timezone,
+      });
+      await setPanelAdmin(reserved.username, reserved.role === "admin");
+      return reserved.username;
     });
-    await setPanelAdmin(payload.username, payload.role === "admin");
     audit("users.invite.redeem", "success", {
-      username: payload.username,
+      username,
       invitedBy: payload.invitedBy,
     });
-    return ok({ username: payload.username });
+    return ok({ username });
   } catch (error) {
     audit("users.invite.redeem", "failure", {});
     return fail(error);

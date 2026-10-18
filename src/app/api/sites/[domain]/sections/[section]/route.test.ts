@@ -8,6 +8,7 @@ const dependencies = vi.hoisted(() => ({
   writableSiteForActor: vi.fn(),
   getSiteSectionForActor: vi.fn(),
   manageSiteSectionForActor: vi.fn(),
+  audit: vi.fn(),
 }));
 
 vi.mock("@/server/auth/require-user", () => ({
@@ -21,8 +22,12 @@ vi.mock("@/server/sites/site-section-service", () => ({
   getSiteSectionForActor: dependencies.getSiteSectionForActor,
   manageSiteSectionForActor: dependencies.manageSiteSectionForActor,
 }));
+vi.mock("@/server/security/log", () => ({
+  audit: dependencies.audit,
+  auditContext: (value: unknown) => value,
+}));
 
-import { GET } from "./route";
+import { GET, POST } from "./route";
 
 const session = {
   id: "session-1",
@@ -39,6 +44,24 @@ function get(section: string, domain = "example.test") {
   return GET(
     new NextRequest(
       `https://panel.example.test/api/sites/${domain}/sections/${section}`,
+    ),
+    { params: Promise.resolve({ domain, section }) },
+  );
+}
+
+function post(
+  section: string,
+  body: Record<string, unknown>,
+  domain = "example.test",
+) {
+  return POST(
+    new NextRequest(
+      `https://panel.example.test/api/sites/${domain}/sections/${section}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
     ),
     { params: Promise.resolve({ domain, section }) },
   );
@@ -155,5 +178,59 @@ describe("browser website section reads", () => {
         message: "CloudPanel is unavailable.",
       },
     });
+  });
+});
+
+describe("browser website section mutations", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dependencies.requireUser.mockResolvedValue(session);
+    dependencies.panelActorFromSession.mockReturnValue(actor);
+    dependencies.manageSiteSectionForActor.mockResolvedValue({ saved: true });
+  });
+
+  it("records a safe browser-channel success without request contents", async () => {
+    const response = await post("env", {
+      action: "save",
+      values: { PRIVATE_KEY: "must-not-be-audited" },
+    });
+
+    expect(response.status).toBe(200);
+    expect(dependencies.audit).toHaveBeenCalledWith(
+      "sites.section.mutated",
+      "success",
+      expect.objectContaining({
+        actor: session.user,
+        target: { type: "site", id: "example.test" },
+        details: {
+          channel: "browser",
+          credentialId: "session-1",
+          section: "env",
+        },
+      }),
+    );
+    expect(JSON.stringify(dependencies.audit.mock.calls)).not.toContain(
+      "must-not-be-audited",
+    );
+  });
+
+  it("records denied mutations as failures without running the service", async () => {
+    dependencies.requireUser.mockRejectedValue(
+      new AppError("FORBIDDEN", "Website-write access is required.", 403),
+    );
+
+    expect((await post("env", { action: "save" })).status).toBe(403);
+    expect(dependencies.manageSiteSectionForActor).not.toHaveBeenCalled();
+    expect(dependencies.audit).toHaveBeenCalledWith(
+      "sites.section.mutated",
+      "failure",
+      expect.objectContaining({
+        target: { type: "site", id: "example.test" },
+        details: expect.objectContaining({
+          channel: "browser",
+          section: "env",
+        }),
+      }),
+    );
   });
 });

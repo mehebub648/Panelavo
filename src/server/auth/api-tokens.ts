@@ -99,6 +99,8 @@ export async function createApiToken(
       400,
     );
   if (input.deployment && !input.expiresInDays) input.expiresInDays = 90;
+  if (input.scopes.includes("sites:write") && !input.expiresInDays)
+    input.expiresInDays = 90;
   if (input.deployment && input.deployment.ownerUserId !== ownerUserId)
     throw new AppError(
       "INVALID_REQUEST",

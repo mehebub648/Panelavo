@@ -65,9 +65,24 @@ export type DeploymentProgress = {
   output?: string;
   exitCode?: number;
   truncated?: boolean;
+  backupId?: string;
+  recovery?: DeploymentRecovery;
+};
+
+export type DeploymentRecovery = {
+  strategy: "in-place-with-recovery-backup";
+  backupId: string;
+  includes: "application-files-and-existing-databases";
+  consistency: "live-best-effort";
+  healthPath: string;
+  healthGate: "required";
+  restoreMode: "manual";
+  retained: true;
+  limitations: string;
 };
 
 export type DeploymentResult = {
+  recovery?: DeploymentRecovery;
   source?: {
     status: "updated" | "current";
     commit?: string;

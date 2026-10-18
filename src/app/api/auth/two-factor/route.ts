@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { twoFactorSchema } from "@/schemas/auth";
 import {
+  createSession,
   destroySession,
   getSession,
-  updateSession,
 } from "@/server/auth/session";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
@@ -42,10 +42,10 @@ export async function POST(request: NextRequest) {
         "That verification code is not valid.",
         401,
       );
-    await updateSession(pending.id, {
+    await destroySession();
+    await createSession({
       cloudPanel: result.session,
       user: result.user,
-      twoFactorPending: false,
     });
     audit("authentication.two_factor", "success", {
       requestId,

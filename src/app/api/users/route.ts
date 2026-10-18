@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import type { PanelRole } from "@/types/cloudpanel";
 import { requireUser } from "@/server/auth/require-user";
@@ -12,6 +13,8 @@ import { assertWriteRequest, rateLimit } from "@/server/security/request";
 import { fail, ok } from "@/server/http";
 import { revokeAllMcpConnections } from "@/server/mcp/oauth";
 import { revokeFleetAuthorizationForUser } from "@/server/fleet/service";
+import { audit, auditContext } from "@/server/security/log";
+import { listInvitations, revokeInvitation } from "@/server/auth/invites";
 
 const PANEL_ROLES: PanelRole[] = ["super-admin", "manager", "admin", "user"];
 
@@ -26,6 +29,7 @@ export async function GET() {
       );
     return ok({
       users: await getCloudPanelClient().listUsers(session.record.cloudPanel),
+      invitations: await listInvitations(),
     });
   } catch (error) {
     return fail(error);
@@ -33,9 +37,13 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const requestId = randomUUID();
+  let session: Awaited<ReturnType<typeof requireUser>> | undefined;
+  let action = "unknown";
+  let username = "";
   try {
     assertWriteRequest(request);
-    const session = await requireUser();
+    session = await requireUser();
     if (session.user.panelRole !== "super-admin")
       throw new AppError(
         "FORBIDDEN",
@@ -44,20 +52,62 @@ export async function POST(request: NextRequest) {
       );
     rateLimit(`users:${session.user.id}`, 10, 60_000);
     const body = (await request.json()) as Record<string, unknown>;
-    const action = String(body.action ?? "");
-    const username = String(body.username ?? "").toLowerCase();
+    action = String(body.action ?? "");
+    username = String(body.username ?? "").toLowerCase();
 
-    // Passwordless onboarding: sign the whole account definition into a JWT.
-    // The account is created only when the invitee opens the link and sets
-    // their own password — nothing is stored until then.
-    if (action === "invite")
-      return ok(
-        createUserInvitation(
-          panelActorFromSession(session),
-          body,
-          getMcpPublicUrls(request).origin,
-        ),
+    // Passwordless onboarding: sign the account definition and persist only a
+    // hashed link secret plus revocation/consumption state until redemption.
+    if (action === "invite") {
+      const invitation = await createUserInvitation(
+        panelActorFromSession(session),
+        body,
+        getMcpPublicUrls(request).origin,
       );
+      await audit(
+        "users.mutated",
+        "success",
+        auditContext({
+          request,
+          requestId,
+          actor: session.user,
+          target: { type: "user", ...(username ? { id: username } : {}) },
+          details: {
+            channel: "browser",
+            credentialId: session.id,
+            operation: action,
+          },
+        }),
+      );
+      return ok(invitation);
+    }
+
+    if (action === "revoke-invitation") {
+      const invitationId = String(body.invitationId ?? "");
+      if (!/^[0-9a-f-]{36}$/.test(invitationId))
+        throw new AppError(
+          "INVALID_REQUEST",
+          "Choose a valid invitation.",
+          400,
+        );
+      await revokeInvitation(invitationId);
+      username = String(body.username ?? "").toLowerCase();
+      await audit(
+        "users.mutated",
+        "success",
+        auditContext({
+          request,
+          requestId,
+          actor: session.user,
+          target: { type: "invitation", id: invitationId },
+          details: {
+            channel: "browser",
+            credentialId: session.id,
+            operation: action,
+          },
+        }),
+      );
+      return ok({ invitations: await listInvitations() });
+    }
 
     // The UI speaks panel roles; CloudPanel only stores its three native
     // roles. Translate before the CLI/bridge call and keep the local overlay
@@ -88,8 +138,39 @@ export async function POST(request: NextRequest) {
     if (mutationTarget) await revokeFleetAuthorizationForUser(mutationTarget);
     if (panelRole) await setPanelAdmin(username, panelRole === "admin");
     if (action === "delete") await setPanelAdmin(username, false);
+    await audit(
+      "users.mutated",
+      "success",
+      auditContext({
+        request,
+        requestId,
+        actor: session.user,
+        target: { type: "user", ...(username ? { id: username } : {}) },
+        details: {
+          channel: "browser",
+          credentialId: session.id,
+          operation: action,
+        },
+      }),
+    );
     return ok({});
   } catch (error) {
+    await audit(
+      "users.mutated",
+      "failure",
+      auditContext({
+        request,
+        requestId,
+        actor: session?.user,
+        target: { type: "user", ...(username ? { id: username } : {}) },
+        error,
+        details: {
+          channel: "browser",
+          ...(session ? { credentialId: session.id } : {}),
+          operation: action,
+        },
+      }),
+    );
     return fail(error);
   }
 }

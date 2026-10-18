@@ -48,6 +48,9 @@ jobs:
       - name: Run unit tests
         run: pnpm test
 
+      - name: Verify encrypted panel-state recovery in isolation
+        run: node --test scripts/test-panel-state.mjs
+
       - name: Type-check
         run: pnpm typecheck
 
@@ -65,6 +68,7 @@ jobs:
           php scripts/cloudpanel-bridge.php --self-test-env
           php scripts/cloudpanel-bridge.php --self-test-datastore
           php scripts/cloudpanel-bridge.php --self-test-endpoints
+          php scripts/cloudpanel-bridge.php --self-test-backups
 
       - name: Validate shell syntax
         run: bash -n setup.sh scripts/self-update.sh scripts/verify-self-update.sh scripts/test-self-update-recovery.sh scripts/verify-broker-contract.sh

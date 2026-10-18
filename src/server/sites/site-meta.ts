@@ -26,7 +26,7 @@ export const SITE_CATEGORIES: SiteCategory[] = [
   },
   { id: "demo", label: "Demo/Preview projects", start: 24000, end: 24999 },
   { id: "internal", label: "Internal tools", start: 25000, end: 25999 },
-  { id: "reserved", label: "Reserved/Future", start: 26000, end: 29999 },
+  { id: "reserved", label: "General projects", start: 26000, end: 29999 },
 ];
 
 export type SubdomainBlockMode = "none" | "error" | "redirect";

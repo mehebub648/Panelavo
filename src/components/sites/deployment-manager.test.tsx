@@ -21,6 +21,18 @@ describe("deployment browser workflow", () => {
     render(
       <DeploymentOutput
         result={{
+          recovery: {
+            strategy: "in-place-with-recovery-backup",
+            backupId: "20261018-120000",
+            includes: "application-files-and-existing-databases",
+            consistency: "live-best-effort",
+            healthPath: "/health",
+            healthGate: "required",
+            restoreMode: "manual",
+            retained: true,
+            limitations:
+              "Restore is an in-place file overlay plus database import, not an automatic or exact point-in-time rollback.",
+          },
           deployment: {
             exitCode: 1,
             steps: [
@@ -40,6 +52,10 @@ describe("deployment browser workflow", () => {
     expect(
       screen.getByText(/Application HTTP health: healthy/),
     ).toHaveTextContent("Listener verification: failed");
+    expect(screen.getByText(/Recovery backup:/)).toHaveTextContent(
+      "20261018-120000",
+    );
+    expect(screen.getByText(/retained for manual restore/)).toBeVisible();
   });
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());
@@ -113,9 +129,9 @@ describe("deployment browser workflow", () => {
       }),
     } as Response);
     render(<DeployHookManager domain="site.test" />);
-    const automation = (await screen.findByText("Automatic deployment")).closest(
-      "details",
-    )!;
+    const automation = (
+      await screen.findByText("Automatic deployment")
+    ).closest("details")!;
     automation.open = true;
     const toggle = await screen.findByRole("checkbox", {
       name: "Allow deployment from CI",
@@ -153,9 +169,9 @@ describe("deployment browser workflow", () => {
         }),
       } as Response);
     render(<DeployHookManager domain="site.test" />);
-    const automation = (await screen.findByText("Automatic deployment")).closest(
-      "details",
-    )!;
+    const automation = (
+      await screen.findByText("Automatic deployment")
+    ).closest("details")!;
     automation.open = true;
     expect(
       await screen.findByRole("button", { name: "Create deployment token" }),
@@ -163,7 +179,9 @@ describe("deployment browser workflow", () => {
     fireEvent.change(screen.getByDisplayValue("main"), {
       target: { value: "feature" },
     });
-    expect(screen.getByText(/workflow below still uses the saved branch: main/)).toBeVisible();
+    expect(
+      screen.getByText(/workflow below still uses the saved branch: main/),
+    ).toBeVisible();
     expect(screen.getByText(/refs\/heads\/main/)).toBeInTheDocument();
     expect(screen.queryByText(/refs\/heads\/feature/)).not.toBeInTheDocument();
   });
@@ -221,6 +239,35 @@ describe("deployment browser workflow", () => {
       screen.getByRole("button", { name: "Deploy latest changes" }),
     ).toBeDisabled();
   });
+  it("keeps the recovery backup id visible when deployment fails later", async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      json: async () => ({
+        success: true,
+        data: {
+          jobs: [
+            {
+              id: "job-recovery",
+              kind: "Deploy latest changes",
+              status: "failed",
+              createdAt: "2026-10-18T12:00:00Z",
+              error: "Build failed",
+              progress: [
+                {
+                  type: "step",
+                  label: "Recovery backup ready",
+                  status: "succeeded",
+                  backupId: "20261018-120000",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    } as Response);
+    render(<DeploymentManager domain="site.test" canWrite />);
+    expect(await screen.findByText("20261018-120000")).toBeVisible();
+    expect(screen.getByText("Build failed")).toBeVisible();
+  });
   it("provides status without write controls to read-only users", async () => {
     vi.mocked(fetch).mockResolvedValue({
       json: async () => ({ success: true, data: { jobs: [] } }),
@@ -261,6 +308,14 @@ describe("deployment browser workflow", () => {
     const dialog = screen.getByRole("dialog", {
       name: "Deploy latest changes?",
     });
+    expect(
+      within(dialog).getByText(/must create a recovery backup/),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByText(
+        /not an automatic or exact point-in-time rollback/,
+      ),
+    ).toBeVisible();
     const cancel = within(dialog).getByRole("button", { name: "Cancel" });
     expect(cancel).toHaveFocus();
     fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });

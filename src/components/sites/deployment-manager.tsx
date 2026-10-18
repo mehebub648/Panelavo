@@ -20,6 +20,22 @@ export function DeploymentOutput({ result }: { result: DeploymentResult }) {
           {result.source.localChanges ? " · includes local changes" : ""}
         </p>
       )}
+      {result.recovery && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950">
+          <p className="font-semibold">
+            Recovery backup: {result.recovery.backupId}
+          </p>
+          <p className="mt-1">
+            Application files and existing databases were saved before the
+            in-place deployment. The required health check used{" "}
+            <code>{result.recovery.healthPath}</code>.
+          </p>
+          <p className="mt-1">
+            The snapshot is retained for manual restore from Backups.{" "}
+            {result.recovery.limitations}
+          </p>
+        </div>
+      )}
       {result.deployment?.steps.map((step, index) => (
         <details
           key={`${index}:${step.command}`}
@@ -235,6 +251,11 @@ export function DeploymentManager({
                         {event.commit}
                       </code>
                     )}
+                    {event.backupId && (
+                      <code className="ml-2 break-all text-xs">
+                        {event.backupId}
+                      </code>
+                    )}
                     {event.status === "failed" && event.output && (
                       <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded bg-slate-950 p-3 text-xs text-slate-100">
                         {event.output}
@@ -290,9 +311,25 @@ export function DeploymentManager({
               : "Deploy current files?"
           }
           message={
-            source === "latest"
-              ? "Update to the configured branch, run the deployment steps, and check the application. This updates the current application directory and may briefly interrupt traffic."
-              : "Run deployment steps on the files currently in the application directory, including local changes. This may briefly interrupt traffic."
+            <div className="space-y-2">
+              <p>
+                {source === "latest"
+                  ? "Update to the configured branch and run the deployment steps in the current application directory."
+                  : "Run deployment steps on the current application files, including local changes."}{" "}
+                Traffic may be briefly interrupted.
+              </p>
+              <p>
+                Before files or runtime change, Panelavo must create a recovery
+                backup of the application files and every existing database. If
+                that backup fails, deployment stops.
+              </p>
+              <p>
+                The deployment must pass its configured health check. A failed
+                deployment keeps the snapshot for manual restore from Backups;
+                restore overlays files and imports databases, so it is not an
+                automatic or exact point-in-time rollback.
+              </p>
+            </div>
           }
           confirmText="Deploy"
           variant="default"

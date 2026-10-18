@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { loginSchema } from "@/schemas/auth";
-import { createSession, destroySession } from "@/server/auth/session";
+import {
+  createSession,
+  destroySession,
+  TWO_FACTOR_CHALLENGE_SECONDS,
+} from "@/server/auth/session";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { audit } from "@/server/security/log";
 import {
@@ -22,10 +26,15 @@ export async function POST(request: NextRequest) {
     await destroySession();
     const result = await getCloudPanelClient().login(input);
     if (result.status === "two-factor-required") {
-      await createSession({
-        cloudPanel: result.session,
-        twoFactorPending: true,
-      });
+      await createSession(
+        {
+          cloudPanel: result.session,
+          twoFactorPending: true,
+        },
+        {
+          maxAgeSeconds: TWO_FACTOR_CHALLENGE_SECONDS,
+        },
+      );
       audit("authentication.challenge", "success", {
         requestId,
         user: input.username,

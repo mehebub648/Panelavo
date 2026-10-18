@@ -88,6 +88,16 @@ describe("API tokens", () => {
       await expect(listApiTokens("owner-1")).resolves.toEqual([record]);
     },
   );
+  it("gives a normal write token a finite default lifetime", async () => {
+    const { record } = await createApiToken("admin", "owner-1", {
+      name: "automation",
+      scopes: ["sites:read", "sites:write"],
+    });
+    expect(record.expiresAt).toBeTruthy();
+    const lifetime = Date.parse(record.expiresAt!) - Date.now();
+    expect(lifetime).toBeGreaterThan(89 * 86_400_000);
+    expect(lifetime).toBeLessThanOrEqual(90 * 86_400_000);
+  });
   it("rejects legacy general tokens without a trustworthy owner ID", async () => {
     const { token } = await createApiToken("admin", "owner-1", {
       name: "legacy",

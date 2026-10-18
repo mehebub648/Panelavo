@@ -32,7 +32,7 @@ use App\Site\Updater\StaticSite as StaticSiteUpdater;
 use Symfony\Component\Dotenv\Dotenv;
 
 const CLOUDPANEL_ROOT = '/home/clp/htdocs/app/files';
-const PANELAVO_BROKER_PROTOCOL_VERSION = 30;
+const PANELAVO_BROKER_PROTOCOL_VERSION = 31;
 const PANELAVO_BROKER_MAX_INPUT_BYTES = 100663296;
 const PANELAVO_ROOTLESS_MIGRATION_ROOT = '/var/lib/panelavo/rootless-migrations';
 const PANELAVO_ROOTLESS_MIGRATION_TTL = 86400;
@@ -445,6 +445,111 @@ function readBackupManifest(string $dir): ?array
     return is_array($data) ? $data : null;
 }
 
+function backupPayloads(array $manifest, string $scope = 'all'): array
+{
+    if (!in_array($scope, ['all', 'files', 'databases'], true)) throw new RuntimeException('The restore scope is invalid.');
+    $payloads = [];
+    if ($scope !== 'databases' && !empty($manifest['files'])) {
+        $file = (array) $manifest['files'];
+        $payloads[] = [
+            'kind' => 'files',
+            'name' => 'website files',
+            'path' => (string) ($file['archive'] ?? ''),
+            'bytes' => $file['bytes'] ?? null,
+            'sha256' => strtolower((string) ($file['sha256'] ?? '')),
+        ];
+    }
+    if ($scope !== 'files') {
+        foreach ((array) ($manifest['databases'] ?? []) as $database) {
+            $database = (array) $database;
+            $name = (string) ($database['name'] ?? '');
+            $payloads[] = [
+                'kind' => 'database',
+                'name' => $name,
+                'path' => (string) ($database['file'] ?? ''),
+                'bytes' => $database['bytes'] ?? null,
+                'sha256' => strtolower((string) ($database['sha256'] ?? '')),
+            ];
+        }
+    }
+    return $payloads;
+}
+
+// A manifest entry is only usable when its exact regular-file payload exists,
+// has the declared size and matches its SHA-256 digest. Legacy snapshots remain
+// visible but are intentionally refused for restore because they are not
+// verifiable before mutation.
+function validateBackupPayloads(string $directory, array $manifest, string $scope = 'all'): array
+{
+    $base = realpath($directory);
+    if (!$base || is_link($directory)) throw new RuntimeException('The backup directory is unavailable.');
+    $base = str_replace('\\', '/', $base);
+    $validated = [];
+    foreach (backupPayloads($manifest, $scope) as $payload) {
+        $relative = (string) $payload['path'];
+        $name = (string) $payload['name'];
+        $expectedPath = $payload['kind'] === 'files'
+            ? 'files.tar.gz'
+            : 'databases/' . $name . '.sql.gz';
+        if (($payload['kind'] === 'database' && preg_match('/^[A-Za-z0-9_-]{1,64}$/', $name) !== 1)
+            || $relative !== $expectedPath
+            || !is_int($payload['bytes'])
+            || $payload['bytes'] < 0
+            || preg_match('/^[a-f0-9]{64}$/', (string) $payload['sha256']) !== 1) {
+            throw new RuntimeException('The backup manifest does not contain verifiable integrity metadata for ' . ($name ?: 'a payload') . '.');
+        }
+        $path = realpath($base . '/' . $relative);
+        if ($path) $path = str_replace('\\', '/', $path);
+        if (!$path || !str_starts_with($path, $base . '/') || !is_file($path) || is_link($path)) {
+            throw new RuntimeException('The expected backup payload is missing: ' . $relative . '.');
+        }
+        $bytes = filesize($path);
+        if (!is_int($bytes) || $bytes !== $payload['bytes']) {
+            throw new RuntimeException('The backup payload size does not match its manifest: ' . $relative . '.');
+        }
+        $actual = hash_file('sha256', $path);
+        if (!is_string($actual) || !hash_equals((string) $payload['sha256'], $actual)) {
+            throw new RuntimeException('The backup payload checksum does not match its manifest: ' . $relative . '.');
+        }
+        $payload['absolutePath'] = $path;
+        $validated[] = $payload;
+    }
+    return $validated;
+}
+
+// A scheduler retry may arrive after the snapshot was completed but before the
+// panel recorded its id. Reuse only the exact slot's complete, checksum-verified
+// files-and-current-databases snapshot while the caller holds the site lock.
+function reusableScheduledBackup(string $base, string $note, string $root, array $databases): ?string
+{
+    sort($databases, SORT_STRING);
+    foreach (glob($base . '/*', GLOB_ONLYDIR) ?: [] as $directory) {
+        if (is_link($directory)) continue;
+        $manifest = readBackupManifest($directory);
+        if (!is_array($manifest)
+            || (int) ($manifest['formatVersion'] ?? 0) < 2
+            || ($manifest['completed'] ?? false) !== true
+            || (string) ($manifest['note'] ?? '') !== $note
+            || (string) ($manifest['root'] ?? '') !== $root
+            || empty($manifest['files'])) continue;
+        $id = (string) ($manifest['id'] ?? '');
+        if ($id !== basename($directory) || preg_match('/^[A-Za-z0-9-]{1,64}$/', $id) !== 1) continue;
+        $manifestDatabases = array_values(array_map(
+            static fn($database) => (string) ((array) $database)['name'],
+            (array) ($manifest['databases'] ?? []),
+        ));
+        sort($manifestDatabases, SORT_STRING);
+        if ($manifestDatabases !== $databases) continue;
+        try {
+            $payloads = validateBackupPayloads($directory, $manifest);
+            if (count($payloads) === count($databases) + 1) return $id;
+        } catch (RuntimeException) {
+            // A damaged matching snapshot is evidence, but is never reusable.
+        }
+    }
+    return null;
+}
+
 function safeBackupDir(Site $site, string $id): string
 {
     if (!preg_match('/^[A-Za-z0-9-]{1,64}$/', $id)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
@@ -476,6 +581,8 @@ function backupsSection(Site $site): array
                 (array) ($manifest['databases'] ?? []),
             )),
             'note' => (string) ($manifest['note'] ?? ''),
+            'integrity' => (int) ($manifest['formatVersion'] ?? 0) >= 2 ? 'sha256' : 'unverified',
+            'consistency' => (string) ($manifest['consistency'] ?? 'unknown'),
         ];
     }
     usort($items, static fn($a, $b) => strcmp((string) $b['id'], (string) $a['id']));
@@ -486,6 +593,26 @@ function backupsSection(Site $site): array
         'databases' => siteDatabaseNames($site),
         'retention' => PANELAVO_BACKUP_RETENTION,
     ];
+}
+
+function unresolvedRestoreJournalInBase(string $base): ?array
+{
+    foreach (glob($base . '/*/restore-journal.json') ?: [] as $path) {
+        if (is_link($path) || !is_file($path)) continue;
+        $journal = json_decode((string) @file_get_contents($path), true);
+        if (!is_array($journal) || !in_array((string) ($journal['state'] ?? ''), ['restoring', 'recovering', 'recovery-failed'], true)) continue;
+        return [
+            'path' => $path,
+            'recoveryBackupId' => (string) ($journal['recoveryBackupId'] ?? basename(dirname($path))),
+            'state' => (string) $journal['state'],
+        ];
+    }
+    return null;
+}
+
+function unresolvedRestoreJournal(Site $site): ?array
+{
+    return unresolvedRestoreJournalInBase(backupsBase($site));
 }
 
 // Keeps the newest PANELAVO_BACKUP_RETENTION complete snapshots and removes the
@@ -499,7 +626,14 @@ function pruneBackups(Site $site, int $retention = PANELAVO_BACKUP_RETENTION): v
     ));
     usort($dirs, static fn($a, $b) => strcmp($b, $a));
     $retention = max(1, min(100, $retention));
-    foreach (array_slice($dirs, $retention) as $old) deleteTree($old);
+    $kept = 0;
+    foreach ($dirs as $old) {
+        $journal = json_decode((string) @file_get_contents($old . '/restore-journal.json'), true);
+        $unresolved = is_array($journal)
+            && in_array((string) ($journal['state'] ?? ''), ['restoring', 'recovering', 'recovery-failed'], true);
+        if ($unresolved || $kept++ < $retention) continue;
+        deleteTree($old);
+    }
 }
 
 function createBackup(Site $site, array $operation): array
@@ -513,6 +647,7 @@ function createBackup(Site $site, array $operation): array
     chgrp($dir, $site->getUser());
 
     $manifest = [
+        'formatVersion' => 2,
         'id' => $id,
         'createdAt' => gmdate(DATE_ATOM),
         'siteType' => $site->getType(),
@@ -520,6 +655,10 @@ function createBackup(Site $site, array $operation): array
         'files' => null,
         'databases' => [],
         'bytes' => 0,
+        // A successful archive is complete and checksum-protected, but a live
+        // files-plus-databases capture is not an application-level transaction.
+        'completed' => false,
+        'consistency' => 'live-best-effort',
     ];
     $note = trim((string) ($operation['note'] ?? ''));
     if ($note !== '') $manifest['note'] = substr($note, 0, 200);
@@ -535,10 +674,16 @@ function createBackup(Site $site, array $operation): array
         if (!is_dir($root)) $abort('The application root does not exist yet.');
         $archive = $dir . '/files.tar.gz';
         $result = runSiteCommand($site, ['tar', 'czf', $archive, '-C', $root, '.'], 900);
-        // GNU tar exit 1 means "files changed while reading" — the archive is
-        // still usable, so only a hard error (2+) fails the backup.
-        if ($result['code'] > 1) $abort('File archive failed: ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'tar error'));
-        $manifest['files'] = ['archive' => 'files.tar.gz', 'bytes' => is_file($archive) ? (int) filesize($archive) : 0];
+        // GNU tar exit 1 means files changed during capture. Retry once, then
+        // fail instead of presenting a changing archive as a completed backup.
+        if ($result['code'] === 1) {
+            @unlink($archive);
+            $result = runSiteCommand($site, ['tar', 'czf', $archive, '-C', $root, '.'], 900);
+        }
+        if ($result['code'] !== 0 || !is_file($archive)) $abort('File archive failed: ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'tar error'));
+        $digest = hash_file('sha256', $archive);
+        if (!is_string($digest)) $abort('The file archive checksum could not be calculated.');
+        $manifest['files'] = ['archive' => 'files.tar.gz', 'bytes' => (int) filesize($archive), 'sha256' => $digest];
     }
 
     $requested = $operation['databases'] ?? null;
@@ -557,60 +702,240 @@ function createBackup(Site $site, array $operation): array
             if ($result['code'] !== 0 || !is_file($file)) $abort('Database export failed for "' . $name . '": ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'clpctl error'));
             chown($file, $site->getUser());
             chgrp($file, $site->getUser());
-            $manifest['databases'][] = ['name' => $name, 'file' => 'databases/' . $name . '.sql.gz', 'bytes' => (int) filesize($file)];
+            $digest = hash_file('sha256', $file);
+            if (!is_string($digest)) $abort('The database export checksum could not be calculated for "' . $name . '".');
+            $manifest['databases'][] = ['name' => $name, 'file' => 'databases/' . $name . '.sql.gz', 'bytes' => (int) filesize($file), 'sha256' => $digest];
         }
     }
 
     $manifest['bytes'] = (int) ($manifest['files']['bytes'] ?? 0)
         + array_sum(array_map(static fn($db) => (int) $db['bytes'], $manifest['databases']));
+    $manifest['completed'] = true;
     if (@file_put_contents($dir . '/manifest.json', json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)) === false) {
         $abort('The backup manifest could not be written.');
     }
     chown($dir . '/manifest.json', $site->getUser());
     chgrp($dir . '/manifest.json', $site->getUser());
-    $retention = (int) ($operation['retention'] ?? PANELAVO_BACKUP_RETENTION);
-    pruneBackups($site, $retention);
-    return backupsSection($site);
+    if (($operation['prune'] ?? true) !== false) {
+        $retention = (int) ($operation['retention'] ?? PANELAVO_BACKUP_RETENTION);
+        pruneBackups($site, $retention);
+    }
+    $section = backupsSection($site);
+    $section['createdBackupId'] = $id;
+    return $section;
 }
 
-// Restores a snapshot over the live site. Files are extracted on top of the
-// current tree (existing files are overwritten; files created after the backup
-// are not removed). Databases are imported only into databases that still
-// belong to this site — a database deleted since the backup is skipped because
-// it cannot be recreated here without its credentials.
-function restoreBackup(Site $site, array $operation): void
+function writeRestoreJournal(Site $site, string $path, array $journal): bool
 {
-    $dir = safeBackupDir($site, (string) ($operation['id'] ?? ''));
+    $encoded = json_encode($journal, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    if (!is_string($encoded) || @file_put_contents($path, $encoded . "\n", LOCK_EX) === false) return false;
+    @chmod($path, 0640);
+    @chown($path, $site->getUser());
+    @chgrp($path, $site->getUser());
+    return true;
+}
+
+function backupPayloadByKind(array $payloads, string $kind, ?string $name = null): ?array
+{
+    foreach ($payloads as $payload) {
+        if (($payload['kind'] ?? null) === $kind && ($name === null || ($payload['name'] ?? null) === $name)) return $payload;
+    }
+    return null;
+}
+
+function executeRestoreStages(array $stages, array $recoveryStages, callable $record): array
+{
+    $completed = [];
+    $attempted = [];
+    try {
+        foreach ($stages as $label => $stage) {
+            $attempted[] = (string) $label;
+            $stage();
+            $completed[] = (string) $label;
+            $record('restoring', $completed, null, []);
+        }
+        $record('completed', $completed, null, []);
+        return ['ok' => true, 'attempted' => $attempted, 'completed' => $completed, 'failure' => null, 'recoveryErrors' => []];
+    } catch (Throwable $failure) {
+        $record('recovering', $completed, $failure->getMessage(), []);
+        $recoveryErrors = [];
+        foreach ($recoveryStages as $label => $stage) {
+            if (!in_array((string) $label, $attempted, true)) continue;
+            try { $stage(); }
+            catch (Throwable $error) { $recoveryErrors[] = (string) $label . ': ' . $error->getMessage(); }
+        }
+        $record($recoveryErrors ? 'recovery-failed' : 'recovered', $completed, $failure->getMessage(), $recoveryErrors);
+        return ['ok' => false, 'attempted' => $attempted, 'completed' => $completed, 'failure' => $failure->getMessage(), 'recoveryErrors' => $recoveryErrors];
+    }
+}
+
+function exactRestoreFiles(Site $site, string $root, bool $rootExisted, ?string $archive): void
+{
+    if (!$rootExisted) {
+        if (file_exists($root) || is_link($root)) deleteTree($root);
+        return;
+    }
+    if (!$archive || !is_file($archive)) throw new RuntimeException('The recovery file archive is unavailable.');
+    $parent = dirname($root);
+    $staging = $parent . '/.panelavo-recovery-' . bin2hex(random_bytes(8));
+    $failed = $parent . '/.panelavo-failed-restore-' . bin2hex(random_bytes(8));
+    if (!mkdir($staging, 0755)) throw new RuntimeException('The file recovery staging directory could not be created.');
+    chown($staging, $site->getUser()); chgrp($staging, $site->getUser());
+    $extract = runSiteCommand($site, ['tar', 'xzf', $archive, '-C', $staging], 900);
+    if ($extract['code'] !== 0) {
+        deleteTree($staging);
+        throw new RuntimeException('The recovery file archive could not be extracted.');
+    }
+    if (!@rename($root, $failed)) {
+        deleteTree($staging);
+        throw new RuntimeException('The changed application root could not be staged for recovery.');
+    }
+    if (!@rename($staging, $root)) {
+        @rename($failed, $root);
+        if (is_dir($staging)) deleteTree($staging);
+        throw new RuntimeException('The recovered application root could not be activated.');
+    }
+    deleteTree($failed);
+}
+
+// Restores only after every selected payload is present and checksum-valid.
+// A fresh snapshot and readable journal are retained. Any failed extraction or
+// import automatically restores the exact prior file tree and all selected
+// databases from that recovery snapshot.
+function restoreBackup(Site $site, array $operation): array
+{
+    $id = (string) ($operation['id'] ?? '');
+    $dir = safeBackupDir($site, $id);
     $manifest = readBackupManifest($dir);
     if (!$manifest) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     $scope = (string) ($operation['scope'] ?? 'all');
-    if (!in_array($scope, ['all', 'files', 'databases'], true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    try {
+        $payloads = validateBackupPayloads($dir, $manifest, $scope);
+    } catch (RuntimeException $error) {
+        respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => $error->getMessage()]);
+    }
+    if (!$payloads) respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The selected backup has no restorable payloads.']);
+    $unresolved = unresolvedRestoreJournal($site);
+    if ($unresolved) {
+        respond([
+            'ok' => false,
+            'code' => 'ACTION_UNAVAILABLE',
+            'message' => 'Recovery snapshot ' . $unresolved['recoveryBackupId'] . ' has an unresolved ' . $unresolved['state'] . ' journal. Resolve it before starting another restore.',
+        ]);
+    }
 
-    if ($scope !== 'databases' && !empty($manifest['files'])) {
-        $archive = realpath($dir . '/files.tar.gz');
-        if ($archive && str_starts_with($archive, $dir . '/') && is_file($archive)) {
-            $root = siteRootPath($site);
-            if (!is_dir($root)) {
-                if (!mkdir($root, 0755, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                chown($root, $site->getUser());
-                chgrp($root, $site->getUser());
+    $siteDatabases = siteDatabaseNames($site);
+    $sourceDatabases = array_values(array_map(
+        static fn(array $payload): string => (string) $payload['name'],
+        array_filter($payloads, static fn(array $payload): bool => $payload['kind'] === 'database'),
+    ));
+    $restoreDatabases = array_values(array_intersect($sourceDatabases, $siteDatabases));
+    $skippedDatabases = array_values(array_diff($sourceDatabases, $siteDatabases));
+    $filePayload = backupPayloadByKind($payloads, 'files');
+    $root = siteRootPath($site);
+    $rootExisted = is_dir($root);
+    $free = disk_free_space(backupsBase($site));
+    $minimumFree = max(64 * 1024 * 1024, (int) ($manifest['bytes'] ?? 0) * 2);
+    if (!is_float($free) || $free < $minimumFree) {
+        respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'There is not enough free space to create and use a recovery snapshot safely.']);
+    }
+
+    $recovery = createBackup($site, [
+        'files' => $filePayload !== null && $rootExisted,
+        'databases' => $restoreDatabases,
+        'prune' => false,
+        'note' => 'Automatic recovery before restoring ' . $id,
+    ]);
+    $recoveryId = (string) ($recovery['createdBackupId'] ?? '');
+    $recoveryDir = safeBackupDir($site, $recoveryId);
+    $recoveryManifest = readBackupManifest($recoveryDir);
+    if (!$recoveryManifest) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The recovery snapshot manifest could not be read.']);
+    try {
+        $recoveryPayloads = validateBackupPayloads($recoveryDir, $recoveryManifest, 'all');
+    } catch (RuntimeException $error) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The recovery snapshot failed integrity validation: ' . $error->getMessage()]);
+    }
+
+    $journalPath = $recoveryDir . '/restore-journal.json';
+    $journal = [
+        'version' => 1,
+        'sourceBackupId' => $id,
+        'recoveryBackupId' => $recoveryId,
+        'scope' => $scope,
+        'startedAt' => gmdate(DATE_ATOM),
+        'rootExisted' => $rootExisted,
+        'skippedDeletedDatabases' => $skippedDatabases,
+        'completedStages' => [],
+        'state' => 'restoring',
+    ];
+    if (!writeRestoreJournal($site, $journalPath, $journal)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The restore journal could not be created.']);
+    }
+
+    $stages = [];
+    if ($filePayload !== null) {
+        $stages['files'] = static function () use ($site, $root, $rootExisted, $filePayload): void {
+            if (!$rootExisted) {
+                if (!mkdir($root, 0755, true)) throw new RuntimeException('The application root could not be created.');
+                chown($root, $site->getUser()); chgrp($root, $site->getUser());
             }
-            $result = runSiteCommand($site, ['tar', 'xzf', $archive, '-C', $root], 900);
-            if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'File restore failed: ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'tar error')]);
-        }
+            $result = runSiteCommand($site, ['tar', 'xzf', (string) $filePayload['absolutePath'], '-C', $root], 900);
+            if ($result['code'] !== 0) throw new RuntimeException('File restore failed: ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'tar error'));
+        };
     }
-
-    if ($scope !== 'files') {
-        $siteDbs = siteDatabaseNames($site);
-        foreach ((array) ($manifest['databases'] ?? []) as $db) {
-            $name = (string) ($db['name'] ?? '');
-            if (!in_array($name, $siteDbs, true)) continue;
-            $file = realpath($dir . '/' . (string) ($db['file'] ?? ''));
-            if (!$file || !str_starts_with($file, $dir . '/') || !is_file($file)) continue;
-            $result = runSiteCommand($site, ['clpctl', 'db:import', '--databaseName=' . $name, '--file=' . $file], 900, true);
-            if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Database restore failed for "' . $name . '": ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'clpctl error')]);
-        }
+    foreach ($restoreDatabases as $name) {
+        $stages['database:' . $name] = static function () use ($site, $payloads, $name): void {
+            $payload = backupPayloadByKind($payloads, 'database', $name);
+            if (!$payload) throw new RuntimeException('The validated database payload is unavailable for "' . $name . '".');
+            $result = runSiteCommand($site, ['clpctl', 'db:import', '--databaseName=' . $name, '--file=' . $payload['absolutePath']], 900, true);
+            if ($result['code'] !== 0) throw new RuntimeException('Database restore failed for "' . $name . '": ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'clpctl error'));
+        };
     }
+    $recoveryStages = [];
+    if ($filePayload !== null) {
+        $recoveryStages['files'] = static function () use ($site, $root, $rootExisted, $recoveryPayloads): void {
+            $recoveryFile = backupPayloadByKind($recoveryPayloads, 'files');
+            exactRestoreFiles($site, $root, $rootExisted, $recoveryFile['absolutePath'] ?? null);
+        };
+    }
+    foreach ($restoreDatabases as $name) {
+        $recoveryStages['database:' . $name] = static function () use ($site, $recoveryPayloads, $name): void {
+            $payload = backupPayloadByKind($recoveryPayloads, 'database', $name);
+            if (!$payload) throw new RuntimeException('The recovery database payload is unavailable for "' . $name . '".');
+            $result = runSiteCommand($site, ['clpctl', 'db:import', '--databaseName=' . $name, '--file=' . $payload['absolutePath']], 900, true);
+            if ($result['code'] !== 0) throw new RuntimeException('Database recovery failed for "' . $name . '".');
+        };
+    }
+    $outcome = executeRestoreStages(
+        $stages,
+        $recoveryStages,
+        static function (string $state, array $completed, ?string $failure, array $recoveryErrors) use ($site, $journalPath, &$journal): void {
+            $journal['state'] = $state;
+            $journal['completedStages'] = $completed;
+            if ($failure !== null) $journal['failure'] = $failure;
+            if ($recoveryErrors) $journal['recoveryErrors'] = $recoveryErrors;
+            if (in_array($state, ['completed', 'recovered', 'recovery-failed'], true)) $journal['finishedAt'] = gmdate(DATE_ATOM);
+            writeRestoreJournal($site, $journalPath, $journal);
+        },
+    );
+    if (!$outcome['ok']) {
+        $recoveryErrors = (array) $outcome['recoveryErrors'];
+        respond([
+            'ok' => false,
+            'code' => 'SITE_UPDATE_FAILED',
+            'message' => $recoveryErrors
+                ? $outcome['failure'] . ' Automatic recovery is incomplete. Recovery snapshot: ' . $recoveryId . '.'
+                : $outcome['failure'] . ' The prior state was restored automatically. Recovery snapshot: ' . $recoveryId . '.',
+        ]);
+    }
+    $section = backupsSection($site);
+    $section['restore'] = [
+        'sourceBackupId' => $id,
+        'recoveryBackupId' => $recoveryId,
+        'skippedDeletedDatabases' => $skippedDatabases,
+        'consistency' => 'live-best-effort',
+    ];
+    return $section;
 }
 
 function backupStagingDirectory(): string
@@ -635,6 +960,13 @@ function backupStagingDirectory(): string
 function stageBackupBundle(Site $site, string $id): array
 {
     $directory = safeBackupDir($site, $id);
+    $manifest = readBackupManifest($directory);
+    if (!$manifest) invalidBrokerRequest();
+    try {
+        validateBackupPayloads($directory, $manifest, 'all');
+    } catch (RuntimeException $error) {
+        respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => $error->getMessage()]);
+    }
     $staging = backupStagingDirectory();
     $path = $staging . '/' . bin2hex(random_bytes(16)) . '.tar.gz';
     $entries = ['manifest.json'];
@@ -683,6 +1015,11 @@ function importBackupBundle(Site $site, string $id, string $submittedPath): void
     if ($extract['code'] !== 0) $abort();
     $manifest = readBackupManifest($temporary);
     if (!$manifest || (string) ($manifest['id'] ?? '') !== $id) $abort();
+    try {
+        validateBackupPayloads($temporary, $manifest, 'all');
+    } catch (RuntimeException) {
+        $abort();
+    }
     $ownership = runSiteCommand($site, ['/usr/bin/chown', '-R', '--', $site->getUser() . ':' . $site->getUser(), $temporary], 300, true);
     if ($ownership['code'] !== 0 || !rename($temporary, $destination)) $abort();
 }
@@ -6238,35 +6575,78 @@ function manageDeployment(Site $site, User $user, array $operation): array
     $lock = deploymentSiteLock($site);
     try {
         $GLOBALS['panelavoDeploymentEvents'] = $operation['action'] === 'deployment';
+        $action = (string) ($operation['action'] ?? '');
+        $healthPath = (string) ($operation['healthPath'] ?? '/');
+        $custom = $operation['deployOperations'] ?? [];
+        if (!is_array($custom)) invalidBrokerRequest();
+        $resolveSteps = static function () use ($site, $user, $healthPath, $custom): array {
+            $state = operationsState($site, $user);
+            $health = deploymentHealthStep($site, $state, $healthPath);
+            $state['healthPath'] = $healthPath;
+            if ($custom) $steps = resolveCustomDeployment($state, $custom);
+            else {
+                $plan = !empty($state['hasCompose']) ? 'compose' : match ($site->getType()) {
+                    Site::TYPE_NODEJS => 'node', Site::TYPE_PYTHON => 'python',
+                    Site::TYPE_STATIC => !empty($state['hasBuildScript']) ? 'static-build' : null,
+                    Site::TYPE_PHP => (!empty($state['hasComposer']) || !empty($state['hasPackageJson'])) ? 'php' : null,
+                    default => null,
+                };
+                $steps = $plan ? resolveDeploymentPlan($site, $state, $plan) : [];
+            }
+            if (!empty($state['hasCompose']) && !in_array('compose-wait', array_column($steps, 'command'), true)) $steps[] = resolveOperationStep($state, 'compose-wait', []);
+            // Always finish with the configured health path, including custom recipes.
+            $steps = array_values(array_filter($steps, static fn(array $step): bool => !in_array($step['command'], ['runtime-port-verify','compose-port-verify'], true)));
+            $steps[] = $health;
+            return $steps;
+        };
+
+        // Resolve the complete plan before the recovery snapshot or live source
+        // is touched. Latest-source deployments resolve it again after the
+        // fast-forward because the new commit may change its runtime manifest.
+        $steps = $resolveSteps();
+        if ($action === 'validate-deployment') return ['steps' => array_map(static fn(array $step): array => ['label' => $step['label'], 'command' => $step['command']], $steps)];
+
+        $expected = $operation['expectedCommit'] ?? null;
+        if ($expected !== null && (!is_string($expected) || !preg_match('/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/', $expected))) invalidBrokerRequest();
+        if (($operation['source'] ?? '') === 'latest') {
+            if (gitChanges($site)) respond(['ok' => false, 'code' => 'GIT_CONFLICT', 'message' => 'Local changes or untracked files must be committed, moved, or explicitly discarded before updating. No files were stashed.']);
+            $current = trim(runGit($site, ['branch', '--show-current'])['stdout']);
+            $branch = (string) ($operation['branch'] ?? '');
+            if ($branch === '') $branch = $current;
+            validateDeploymentBranch($site, $branch);
+            if ($current !== $branch) respond(['ok' => false, 'code' => 'GIT_CONFLICT', 'message' => 'Check out the configured deployment branch before deploying. Detached checkouts cannot deploy latest changes.']);
+        }
+
+        deploymentEvent(['type' => 'step', 'label' => 'Create recovery backup', 'status' => 'running']);
+        $backup = createBackup($site, [
+            'files' => true,
+            'databases' => siteDatabaseNames($site),
+            'prune' => false,
+            'note' => 'Automatic recovery snapshot before in-place deployment.',
+        ]);
+        $backupId = (string) ($backup['createdBackupId'] ?? '');
+        if ($backupId === '') respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The deployment recovery backup could not be identified.']);
+        $recovery = [
+            'strategy' => 'in-place-with-recovery-backup',
+            'backupId' => $backupId,
+            'includes' => 'application-files-and-existing-databases',
+            'consistency' => 'live-best-effort',
+            'healthPath' => $healthPath,
+            'healthGate' => 'required',
+            'restoreMode' => 'manual',
+            'retained' => true,
+            'limitations' => 'Restore is an in-place file overlay plus database import, not an automatic or exact point-in-time rollback.',
+        ];
+        deploymentEvent(['type' => 'step', 'label' => 'Recovery backup ready', 'status' => 'succeeded', 'backupId' => $backupId, 'recovery' => $recovery]);
+
         $source = ['status' => 'current'];
-        if (($operation['action'] ?? '') === 'deployment' && ($operation['source'] ?? '') === 'latest') {
-            $expected = $operation['expectedCommit'] ?? null;
-            if ($expected !== null && (!is_string($expected) || !preg_match('/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/', $expected))) invalidBrokerRequest();
+        if (($operation['source'] ?? '') === 'latest') {
             $source = updateDeploymentSource($site, (string) ($operation['branch'] ?? ''), $expected);
+            $steps = $resolveSteps();
         } elseif (is_dir(siteRootPath($site) . '/.git') || is_file(siteRootPath($site) . '/.git')) {
             $source += ['commit' => trim(runGit($site, ['rev-parse', '--verify', 'HEAD'], true)['stdout']), 'localChanges' => gitChanges($site) !== []];
         }
-        $state = operationsState($site, $user);
-        $health = deploymentHealthStep($site, $state, (string) ($operation['healthPath'] ?? '/'));
-        $state['healthPath'] = (string) ($operation['healthPath'] ?? '/');
-        $custom = $operation['deployOperations'] ?? [];
-        if (!is_array($custom)) invalidBrokerRequest();
-        if ($custom) $steps = resolveCustomDeployment($state, $custom);
-        else {
-            $plan = !empty($state['hasCompose']) ? 'compose' : match ($site->getType()) {
-                Site::TYPE_NODEJS => 'node', Site::TYPE_PYTHON => 'python',
-                Site::TYPE_STATIC => !empty($state['hasBuildScript']) ? 'static-build' : null,
-                Site::TYPE_PHP => (!empty($state['hasComposer']) || !empty($state['hasPackageJson'])) ? 'php' : null,
-                default => null,
-            };
-            $steps = $plan ? resolveDeploymentPlan($site, $state, $plan) : [];
-        }
-        if (!empty($state['hasCompose']) && !in_array('compose-wait', array_column($steps, 'command'), true)) $steps[] = resolveOperationStep($state, 'compose-wait', []);
-        // Always finish with the configured health path, including custom recipes.
-        $steps = array_values(array_filter($steps, static fn(array $step): bool => !in_array($step['command'], ['runtime-port-verify','compose-port-verify'], true)));
-        $steps[] = $health;
-        if ($operation['action'] === 'validate-deployment') return ['steps' => array_map(static fn(array $step): array => ['label' => $step['label'], 'command' => $step['command']], $steps)];
-        return ['source' => $source, 'deployment' => deploymentRun($site, $steps)];
+        return ['source' => $source, 'deployment' => deploymentRun($site, $steps), 'recovery' => $recovery];
     } finally {
         flock($lock, LOCK_UN); fclose($lock);
         $GLOBALS['panelavoDeploymentEvents'] = false;
@@ -7241,6 +7621,103 @@ function runDatastoreSelfTest(): never
     $assert(selectLanceTables($tables, ['*'], ['common_*']) === ['donors_Dhaka_O_', 'imported_donors'], 'exclude rules must remove matching tables');
     $assert(selectLanceTables($tables, ['donors_*', 'imported_*'], ['*_Dhaka_*']) === ['imported_donors'], 'include and exclude rules must compose deterministically');
     echo "LanceDB datastore self-test passed.\n";
+    exit(0);
+}
+
+function runBackupSelfTest(): never
+{
+    $assert = static function (bool $condition, string $message): void {
+        if (!$condition) throw new RuntimeException($message);
+    };
+    $temporary = sys_get_temp_dir() . '/panelavo-backup-self-test-' . bin2hex(random_bytes(4));
+    if (!mkdir($temporary, 0700)) throw new RuntimeException('Backup self-test staging could not be created.');
+    try {
+        mkdir($temporary . '/payload/databases', 0700, true);
+        file_put_contents($temporary . '/payload/files.tar.gz', 'verified-files');
+        file_put_contents($temporary . '/payload/databases/app.sql.gz', 'verified-database');
+        $manifest = [
+            'formatVersion' => 2,
+            'id' => 'payload',
+            'root' => 'htdocs/app',
+            'note' => 'Scheduled backup 2026-10-18',
+            'completed' => true,
+            'files' => [
+                'archive' => 'files.tar.gz',
+                'bytes' => filesize($temporary . '/payload/files.tar.gz'),
+                'sha256' => hash_file('sha256', $temporary . '/payload/files.tar.gz'),
+            ],
+            'databases' => [[
+                'name' => 'app',
+                'file' => 'databases/app.sql.gz',
+                'bytes' => filesize($temporary . '/payload/databases/app.sql.gz'),
+                'sha256' => hash_file('sha256', $temporary . '/payload/databases/app.sql.gz'),
+            ]],
+        ];
+        file_put_contents($temporary . '/payload/manifest.json', json_encode($manifest));
+        $assert(count(validateBackupPayloads($temporary . '/payload', $manifest)) === 2, 'valid backup payloads must pass integrity validation');
+        $assert(
+            reusableScheduledBackup($temporary, 'Scheduled backup 2026-10-18', 'htdocs/app', ['app']) === 'payload',
+            'a scheduler retry after snapshot creation must reuse the verified slot snapshot',
+        );
+        file_put_contents($temporary . '/payload/files.tar.gz', 'corrupt-files');
+        $corruptRejected = false;
+        try { validateBackupPayloads($temporary . '/payload', $manifest); }
+        catch (RuntimeException $error) { $corruptRejected = str_contains($error->getMessage(), 'payload'); }
+        $assert($corruptRejected, 'a corrupt payload must be rejected before restore');
+        $assert(
+            reusableScheduledBackup($temporary, 'Scheduled backup 2026-10-18', 'htdocs/app', ['app']) === null,
+            'a scheduler retry must not reuse a corrupt slot snapshot',
+        );
+        file_put_contents($temporary . '/payload/files.tar.gz', 'verified-files');
+        unlink($temporary . '/payload/databases/app.sql.gz');
+        $missingRejected = false;
+        try { validateBackupPayloads($temporary . '/payload', $manifest); }
+        catch (RuntimeException $error) { $missingRejected = str_contains($error->getMessage(), 'missing'); }
+        $assert($missingRejected, 'a missing expected payload must be rejected before restore');
+
+        $liveFile = $temporary . '/live-file';
+        $dbOne = $temporary . '/db-one';
+        $dbTwo = $temporary . '/db-two';
+        $journalPath = $temporary . '/restore-journal.json';
+        file_put_contents($liveFile, 'before'); file_put_contents($dbOne, 'before-one'); file_put_contents($dbTwo, 'before-two');
+        $latestJournal = [];
+        $record = static function (string $state, array $completed, ?string $failure, array $errors) use ($journalPath, &$latestJournal): void {
+            $latestJournal = ['state' => $state, 'completedStages' => $completed, 'failure' => $failure, 'recoveryErrors' => $errors];
+            file_put_contents($journalPath, json_encode($latestJournal, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        };
+        $fileOutcome = executeRestoreStages(
+            ['files' => static function () use ($liveFile): void { file_put_contents($liveFile, 'partially-extracted'); throw new RuntimeException('injected extraction failure'); }],
+            ['files' => static fn() => file_put_contents($liveFile, 'before')],
+            $record,
+        );
+        $assert(!$fileOutcome['ok'] && file_get_contents($liveFile) === 'before', 'a partial extraction failure must restore the prior file state');
+        $assert(is_array(json_decode((string) file_get_contents($journalPath), true)) && $latestJournal['state'] === 'recovered', 'the recovery journal must remain readable after file recovery');
+
+        $databaseOutcome = executeRestoreStages(
+            [
+                'database:one' => static fn() => file_put_contents($dbOne, 'restored-one'),
+                'database:two' => static function () use ($dbTwo): void { file_put_contents($dbTwo, 'partial-two'); throw new RuntimeException('injected second import failure'); },
+            ],
+            [
+                'database:one' => static fn() => file_put_contents($dbOne, 'before-one'),
+                'database:two' => static fn() => file_put_contents($dbTwo, 'before-two'),
+            ],
+            $record,
+        );
+        $assert(!$databaseOutcome['ok'] && file_get_contents($dbOne) === 'before-one' && file_get_contents($dbTwo) === 'before-two', 'a later database failure must recover every selected database');
+        $decoded = json_decode((string) file_get_contents($journalPath), true);
+        $assert(is_array($decoded) && ($decoded['state'] ?? '') === 'recovered' && ($decoded['completedStages'] ?? []) === ['database:one'], 'the journal must record completed stages and final recovery state');
+        mkdir($temporary . '/backups/recovery-one', 0700, true);
+        file_put_contents($temporary . '/backups/recovery-one/restore-journal.json', json_encode([
+            'recoveryBackupId' => 'recovery-one',
+            'state' => 'recovery-failed',
+        ]));
+        $unresolved = unresolvedRestoreJournalInBase($temporary . '/backups');
+        $assert(($unresolved['recoveryBackupId'] ?? null) === 'recovery-one' && ($unresolved['state'] ?? null) === 'recovery-failed', 'an unresolved recovery journal must block a later restore');
+        echo "Backup integrity and recovery self-test passed.\n";
+    } finally {
+        deleteTree($temporary);
+    }
     exit(0);
 }
 
@@ -8764,6 +9241,7 @@ if (($argv[1] ?? '') === '--self-test-git') runGitBrokerSelfTest((string) ($argv
 if (($argv[1] ?? '') === '--self-test-env') runEnvSelfTest();
 if (($argv[1] ?? '') === '--self-test-rootless') runRootlessSelfTest();
 if (($argv[1] ?? '') === '--self-test-datastore') runDatastoreSelfTest();
+if (($argv[1] ?? '') === '--self-test-backups') runBackupSelfTest();
 if (($argv[1] ?? '') === '--self-test-endpoints') runEndpointSelfTest();
 if (($argv[1] ?? '') === '--self-test-vpn') runVpnSelfTest();
 if (($argv[1] ?? '') === '--self-test-php-port') {
@@ -8833,16 +9311,30 @@ try {
         if (!$site instanceof Site) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
         $retention = $input['retention'] ?? null;
         if (!is_int($retention) || $retention < 1 || $retention > 100) invalidBrokerRequest();
+        $slot = (string) ($input['slot'] ?? '');
+        if (preg_match('/^\d{4}-\d{2}-\d{2}(?:-w[0-6])?$/', $slot) !== 1) invalidBrokerRequest();
         ensureSiteProjectAccess($site);
         $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
         if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
+        $note = 'Scheduled backup ' . $slot;
+        $existing = reusableScheduledBackup(
+            backupsBase($site),
+            $note,
+            'htdocs/' . configuredSiteRootDirectory($site),
+            siteDatabaseNames($site),
+        );
+        if ($existing !== null) respond(['ok' => true, 'data' => [
+            'backupId' => $existing,
+            'reused' => true,
+        ]]);
         $section = createBackup($site, [
             'files' => true,
             'retention' => $retention,
-            'note' => 'Scheduled backup',
+            'note' => $note,
         ]);
         respond(['ok' => true, 'data' => [
-            'backupId' => $section['items'][0]['id'] ?? null,
+            'backupId' => $section['createdBackupId'] ?? null,
+            'reused' => false,
         ]]);
     }
     if (($input['action'] ?? '') === 'database-gateway-reconcile') {
@@ -9971,7 +10463,7 @@ try {
                 if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
                 if ($action === 'create') respond(['ok' => true, 'data' => createBackup($site, $operation)]);
                 if ($action === 'delete') { deleteTree(safeBackupDir($site, (string) ($operation['id'] ?? ''))); respond(['ok' => true, 'data' => backupsSection($site)]); }
-                if ($action === 'restore') { restoreBackup($site, $operation); respond(['ok' => true, 'data' => backupsSection($site)]); }
+                if ($action === 'restore') respond(['ok' => true, 'data' => restoreBackup($site, $operation)]);
                 respond(['ok' => false, 'code' => 'INVALID_ACTION']);
             } elseif ($section === 'file-manager') {
                 $base = fileManagerBase($site);

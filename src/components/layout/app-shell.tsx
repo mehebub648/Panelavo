@@ -233,28 +233,74 @@ export function AppShell({
         className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-6"
         aria-label="Main navigation"
       >
-        {nav.map(({ href, label, icon: Icon }) => {
-          const active = href.includes("?tab=")
-            ? href === fleetSectionHref(serverId, section)
-            : pathname === href;
-          return (
-            <Link
-              key={href}
-              href={href}
-              aria-current={active ? "page" : undefined}
-              onClick={() => setOpen(false)}
-              className={cn(
-                "flex h-11 items-center gap-3 rounded-lg px-3.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500",
-                active
-                  ? "bg-panel-50 text-panel-700"
-                  : "text-slate-500 hover:bg-slate-50 hover:text-slate-900",
-              )}
-            >
-              <Icon className="h-[18px] w-[18px]" />
-              {label}
-            </Link>
-          );
-        })}
+        {nav
+          .filter((item) =>
+            ["Websites", "AI access", "Resources"].includes(item.label),
+          )
+          .map(({ href, label, icon: Icon }) => {
+            const active = href.includes("?tab=")
+              ? href === fleetSectionHref(serverId, section)
+              : pathname === href;
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                onClick={() => setOpen(false)}
+                className={cn(
+                  "flex h-11 items-center gap-3 rounded-lg px-3.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500",
+                  active
+                    ? "bg-panel-50 text-panel-700"
+                    : "text-slate-500 hover:bg-slate-50 hover:text-slate-900",
+                )}
+              >
+                <Icon className="h-[18px] w-[18px]" />
+                {label}
+              </Link>
+            );
+          })}
+        <details
+          open={nav.some(
+            (item) =>
+              !["Websites", "AI access", "Resources"].includes(item.label) &&
+              (item.href.includes("?tab=")
+                ? item.href === fleetSectionHref(serverId, section)
+                : pathname === item.href),
+          )}
+        >
+          <summary className="cursor-pointer rounded-lg px-3.5 py-3 text-sm font-semibold text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500">
+            Server tools
+          </summary>
+          <div className="mt-1 space-y-1 border-l border-slate-200 pl-2">
+            {nav
+              .filter(
+                (item) =>
+                  !["Websites", "AI access", "Resources"].includes(item.label),
+              )
+              .map(({ href, label, icon: Icon }) => {
+                const active = href.includes("?tab=")
+                  ? href === fleetSectionHref(serverId, section)
+                  : pathname === href;
+                return (
+                  <Link
+                    key={href}
+                    href={href}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => setOpen(false)}
+                    className={cn(
+                      "flex h-11 items-center gap-3 rounded-lg px-3.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500",
+                      active
+                        ? "bg-panel-50 text-panel-700"
+                        : "text-slate-500 hover:bg-slate-50 hover:text-slate-900",
+                    )}
+                  >
+                    <Icon className="h-[18px] w-[18px]" />
+                    {label}
+                  </Link>
+                );
+              })}
+          </div>
+        </details>
       </nav>
       {superAdmin && (
         <div className="border-t border-slate-100 p-4">

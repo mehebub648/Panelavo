@@ -10,10 +10,15 @@ describe("project endpoint broker contract", () => {
     );
 
     expect(bridge).toContain("isset($input['endpointParentDomain'])");
-    expect(bridge).toContain("manageSiteEndpoint($manager, $parent");
+    expect(bridge).toContain("$portProbeSite = $parent;");
+    expect(bridge).toContain(
+      "manageSiteEndpoint($manager, $portProbeSite, $portProbeOperation)",
+    );
     expect(bridge).toContain(
       "'endpointDomain' => strtolower((string) $site->getDomainName())",
     );
-    expect(bridge).toContain("&& !$verifiedEndpointPort");
+    expect(bridge).toContain("$portConflict = requestedPortConflict(");
+    for (const field of ["owned", "loopback", "reachable"])
+      expect(bridge).toContain(`!empty($portProbe['${field}'])`);
   });
 });

@@ -5,6 +5,7 @@ import { AppError } from "@/server/cloudpanel/errors";
 const dependencies = vi.hoisted(() => ({
   requireUser: vi.fn(),
   getSession: vi.fn(),
+  createSession: vi.fn(),
   destroySession: vi.fn(),
   updateSession: vi.fn(),
   revokeOtherUserSessions: vi.fn(),
@@ -21,6 +22,8 @@ const dependencies = vi.hoisted(() => ({
   setPanelAdmin: vi.fn(),
   revokeAllMcpConnections: vi.fn(),
   revokeFleetAuthorizationForUser: vi.fn(),
+  listInvitations: vi.fn(),
+  revokeInvitation: vi.fn(),
   audit: vi.fn(),
 }));
 
@@ -29,6 +32,7 @@ vi.mock("@/server/auth/require-user", () => ({
 }));
 vi.mock("@/server/auth/session", () => ({
   getSession: dependencies.getSession,
+  createSession: dependencies.createSession,
   destroySession: dependencies.destroySession,
   updateSession: dependencies.updateSession,
   revokeOtherUserSessions: dependencies.revokeOtherUserSessions,
@@ -66,12 +70,19 @@ vi.mock("@/server/security/request", () => ({
   clientKey: vi.fn(),
   rateLimit: vi.fn(),
 }));
-vi.mock("@/server/security/log", () => ({ audit: dependencies.audit }));
+vi.mock("@/server/security/log", () => ({
+  audit: dependencies.audit,
+  auditContext: (value: unknown) => value,
+}));
 vi.mock("@/server/mcp/oauth", () => ({
   revokeAllMcpConnections: dependencies.revokeAllMcpConnections,
 }));
 vi.mock("@/server/fleet/service", () => ({
   revokeFleetAuthorizationForUser: dependencies.revokeFleetAuthorizationForUser,
+}));
+vi.mock("@/server/auth/invites", () => ({
+  listInvitations: dependencies.listInvitations,
+  revokeInvitation: dependencies.revokeInvitation,
 }));
 vi.mock("@/server/settings/store", () => ({
   getSecuritySettings: vi.fn().mockResolvedValue({}),
@@ -128,16 +139,16 @@ beforeEach(() => {
 });
 
 describe("MFA challenge completion", () => {
-  it("completes a valid challenge without revoking its session", async () => {
+  it("replaces a valid pending challenge with a fresh authenticated session", async () => {
     expect((await verifyTwoFactor(request({ code: "123456" }))).status).toBe(
       200,
     );
-    expect(dependencies.updateSession).toHaveBeenCalledWith("current-session", {
+    expect(dependencies.destroySession).toHaveBeenCalledOnce();
+    expect(dependencies.createSession).toHaveBeenCalledWith({
       cloudPanel: session.record.cloudPanel,
       user,
-      twoFactorPending: false,
     });
-    expect(dependencies.destroySession).not.toHaveBeenCalled();
+    expect(dependencies.updateSession).not.toHaveBeenCalled();
   });
 
   it("removes a challenge whose original account no longer matches", async () => {
@@ -270,6 +281,49 @@ describe("administrator session revocation", () => {
     expect(dependencies.revokeAllUserSessions).not.toHaveBeenCalled();
     expect(dependencies.revokeAllMcpConnections).not.toHaveBeenCalled();
     expect(dependencies.revokeFleetAuthorizationForUser).not.toHaveBeenCalled();
+    expect(dependencies.audit).toHaveBeenCalledWith(
+      "users.mutated",
+      "failure",
+      expect.objectContaining({
+        actor: user,
+        target: { type: "user", id: "bob" },
+        details: expect.objectContaining({
+          channel: "browser",
+          credentialId: "current-session",
+          operation: "reset-password",
+        }),
+      }),
+    );
+  });
+
+  it("audits a successful account mutation without password contents", async () => {
+    expect(
+      (
+        await manageUser(
+          request({
+            action: "reset-password",
+            username: "bob",
+            password: "must-not-be-audited",
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(dependencies.audit).toHaveBeenCalledWith(
+      "users.mutated",
+      "success",
+      expect.objectContaining({
+        actor: user,
+        target: { type: "user", id: "bob" },
+        details: {
+          channel: "browser",
+          credentialId: "current-session",
+          operation: "reset-password",
+        },
+      }),
+    );
+    expect(JSON.stringify(dependencies.audit.mock.calls)).not.toContain(
+      "must-not-be-audited",
+    );
   });
 
   it("refuses a non-administrator before any account change or revocation", async () => {
@@ -283,6 +337,35 @@ describe("administrator session revocation", () => {
     ).toBe(403);
     expect(dependencies.manageUser).not.toHaveBeenCalled();
     expect(dependencies.revokeAllUserSessions).not.toHaveBeenCalled();
+  });
+});
+
+describe("administrator invitation revocation", () => {
+  it("revokes one pending invitation and records its identifier", async () => {
+    dependencies.listInvitations.mockResolvedValue([]);
+    const invitationId = "11111111-1111-4111-8111-111111111111";
+
+    const response = await manageUser(
+      request({
+        action: "revoke-invitation",
+        invitationId,
+        username: "invited-user",
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(dependencies.revokeInvitation).toHaveBeenCalledWith(invitationId);
+    expect(dependencies.manageUser).not.toHaveBeenCalled();
+    expect(dependencies.audit).toHaveBeenCalledWith(
+      "users.mutated",
+      "success",
+      expect.objectContaining({
+        target: { type: "invitation", id: invitationId },
+        details: expect.objectContaining({
+          operation: "revoke-invitation",
+        }),
+      }),
+    );
   });
 });
 

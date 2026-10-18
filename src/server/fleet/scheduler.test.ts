@@ -8,6 +8,11 @@ vi.mock("./service", () => ({
   refreshFleetNodesInBackground: vi.fn(),
   resumeFleetRollingUpdates: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock("@/server/health/scheduler-progress", () => ({
+  trackSchedulerCycle: vi.fn((_: string, work: () => Promise<unknown>) =>
+    work(),
+  ),
+}));
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();

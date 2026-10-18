@@ -12,17 +12,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CodeEditor, languageForFile } from "@/components/ui/code-editor";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { useDialogFocus } from "@/components/ui/use-dialog-focus";
 
 function BusyOverlay({ message }: { message: string }) {
-  const [progress, setProgress] = useState(0);
-  useEffect(() => {
-    setProgress(5);
-    const interval = setInterval(() => {
-      setProgress(p => p >= 95 ? 95 : p + (95 - p) * 0.15);
-    }, 300);
-    return () => clearInterval(interval);
-  }, []);
-  
   return (
     <div className="fixed inset-0 z-[90] grid place-items-center bg-white/65 backdrop-blur-[1px]" role="status" aria-live="polite">
       <div className="flex w-72 flex-col gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 font-medium text-slate-700 shadow-lg">
@@ -30,9 +22,7 @@ function BusyOverlay({ message }: { message: string }) {
           <LoaderCircle className="h-5 w-5 animate-spin text-panel-600" />
           {message}
         </div>
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-          <div className="h-full bg-panel-600 transition-all duration-300 ease-out" style={{ width: `${progress}%` }} />
-        </div>
+        <p className="text-xs font-normal text-slate-500">Please wait. This operation does not report measured progress.</p>
       </div>
     </div>
   );
@@ -85,15 +75,62 @@ export function FileManager({ domain, initialData }: { domain: string; initialDa
   const [menu, setMenu] = useState<null | { x: number; y: number; item: FileManagerItem }>(null);
   const [clipboard, setClipboard] = useState<null | { source: string; mode: "copy" | "cut" }>(null);
   const [confirmAction, setConfirmAction] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null);
+  const [uploadIssues, setUploadIssues] = useState<Array<{ file: File; reason: string; kind: "failed" | "skipped" }>>([]);
   const uploadRef = useRef<HTMLInputElement>(null);
+  const allowNavigationRef = useRef(false);
   const current = data.relativePath ?? "";
   const items = useMemo(() => (data.items ?? []).filter((item) => item.name.toLowerCase().includes(search.toLowerCase())), [data.items, search]);
+  const editorDirty = modal?.kind === "edit" && modal.content !== modal.originalContent;
+  const modalRef = useDialogFocus(closeModal, Boolean(modal));
   useEffect(() => {
     const close = () => setMenu(null);
     window.addEventListener("click", close);
     window.addEventListener("blur", close);
     return () => { window.removeEventListener("click", close); window.removeEventListener("blur", close); };
   }, []);
+  useEffect(() => {
+    if (!editorDirty) return;
+    const preventUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", preventUnload);
+    const protectNavigation = (event: MouseEvent) => {
+      if (allowNavigationRef.current) { allowNavigationRef.current = false; return; }
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!link || link.target === "_blank" || link.hasAttribute("download")) return;
+      const destination = new URL(link.href, window.location.href);
+      if (destination.origin !== window.location.origin || destination.pathname === window.location.pathname) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setConfirmAction({
+        title: "Discard unsaved changes?",
+        message: `Your changes to ${modal?.name ?? "this file"} have not been saved.`,
+        onConfirm: () => {
+          allowNavigationRef.current = true;
+          setConfirmAction(null);
+          setModal(null);
+          link.click();
+        },
+      });
+    };
+    document.addEventListener("click", protectNavigation, true);
+    return () => {
+      window.removeEventListener("beforeunload", preventUnload);
+      document.removeEventListener("click", protectNavigation, true);
+    };
+  }, [editorDirty, modal?.name]);
+
+  function closeModal() {
+    if (!modal) return;
+    if (!editorDirty) { setModal(null); return; }
+    setConfirmAction({
+      title: "Discard unsaved changes?",
+      message: `Your changes to ${modal.name ?? "this file"} have not been saved.`,
+      onConfirm: () => { setConfirmAction(null); setModal(null); },
+    });
+  }
 
   async function request(input: Record<string, unknown>, success?: string, loadingMessage?: string) {
     setBusy(loadingMessage || "Working…");
@@ -106,9 +143,11 @@ export function FileManager({ domain, initialData }: { domain: string; initialDa
       if (!result.success) throw new Error(result.error?.message || "File operation failed.");
       if (result.data?.items) setData(result.data);
       if (success) toast.success(success);
-      return result.data as FileManagerData & { content?: string };
+      return { ok: true as const, data: result.data as FileManagerData & { content?: string } };
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "File operation failed.");
+      const message = error instanceof Error ? error.message : "File operation failed.";
+      toast.error(message);
+      return { ok: false as const, error: message };
     } finally { setBusy(false); }
   }
   function browse(path: string) { void request({ action: "list", path }); }
@@ -116,12 +155,12 @@ export function FileManager({ domain, initialData }: { domain: string; initialDa
     const path = [current, item.name].filter(Boolean).join("/");
     if (item.type === "directory") return browse(path);
     const result = await request({ action: "read", path });
-    if (result?.content !== undefined) setModal({ kind: "edit", name: item.name, content: result.content, originalContent: result.content });
+    if (result.ok && result.data?.content !== undefined) setModal({ kind: "edit", name: item.name, content: result.data.content, originalContent: result.data.content });
   }
   async function download(item: FileManagerItem) {
     const result = await request({ action: "read", path: [current, item.name].filter(Boolean).join("/"), encoding: "base64" });
-    if (result?.content === undefined) return;
-    const bytes = Uint8Array.from(atob(result.content), (char) => char.charCodeAt(0));
+    if (!result.ok || result.data?.content === undefined) return;
+    const bytes = Uint8Array.from(atob(result.data.content), (char) => char.charCodeAt(0));
     const url = URL.createObjectURL(new Blob([bytes]));
     const anchor = document.createElement("a"); anchor.href = url; anchor.download = item.name; anchor.click(); URL.revokeObjectURL(url);
   }
@@ -135,17 +174,40 @@ export function FileManager({ domain, initialData }: { domain: string; initialDa
       }
     });
   }
-  async function upload(files: FileList | null) {
-    if (!files) return;
-    for (const file of Array.from(files)) {
+  function readUpload(file: File) {
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+      reader.onerror = () => reject(new Error("The browser could not read this file."));
+      reader.onabort = () => reject(new Error("File reading was cancelled."));
+      reader.readAsDataURL(file);
+    });
+  }
+  async function uploadFiles(files: File[]) {
+    if (!files.length) return;
+    let succeeded = 0;
+    const issues: Array<{ file: File; reason: string; kind: "failed" | "skipped" }> = [];
+    for (const file of files) {
       if (file.size > MAX_UPLOAD_BYTES) {
-        toast.error(`${file.name} is larger than the 64 MiB upload limit.`);
+        issues.push({ file, kind: "skipped", reason: "Larger than the 64 MiB limit" });
         continue;
       }
-      const content = await new Promise<string>((resolve) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1] ?? ""); reader.readAsDataURL(file); });
-      await request({ action: "upload", path: current, name: file.name, content });
+      try {
+        const content = await readUpload(file);
+        const result = await request({ action: "upload", path: current, name: file.name, content });
+        if (result.ok) succeeded += 1;
+        else issues.push({ file, kind: "failed", reason: result.error });
+      } catch (error) {
+        issues.push({ file, kind: "failed", reason: error instanceof Error ? error.message : "The browser could not read this file." });
+      }
     }
-    await request({ action: "list", path: current }, `${files.length} file${files.length === 1 ? "" : "s"} uploaded`);
+    setUploadIssues(issues);
+    if (succeeded) await request({ action: "list", path: current });
+    const failed = issues.filter((issue) => issue.kind === "failed").length;
+    const skipped = issues.length - failed;
+    const summary = `${succeeded} uploaded, ${failed} failed, ${skipped} skipped`;
+    if (issues.length) toast.warning(summary);
+    else toast.success(summary);
   }
   const crumbs = current ? current.split("/") : [];
   async function itemAction(action: string, item: FileManagerItem, extra: Record<string, unknown> = {}, message?: string) {
@@ -171,7 +233,7 @@ export function FileManager({ domain, initialData }: { domain: string; initialDa
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2"><FolderOpen className="h-5 w-5 text-panel-600" /><div><h2 className="font-bold">Website files</h2><p className="max-w-md truncate text-xs text-slate-500">{data.path}</p></div></div>
         <div className="flex flex-wrap gap-2">
-          <input ref={uploadRef} type="file" multiple className="hidden" onChange={(e) => void upload(e.target.files)} />
+          <input ref={uploadRef} type="file" multiple className="hidden" onChange={(e) => { void uploadFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
           <Button variant="outline" onClick={() => uploadRef.current?.click()}><Upload className="h-4 w-4" /> Upload</Button>
           <Button variant="outline" onClick={() => setModal({ kind: "file" })}><FilePlus2 className="h-4 w-4" /> New file</Button>
           <Button onClick={() => setModal({ kind: "folder" })}><FolderPlus className="h-4 w-4" /> New folder</Button>
@@ -185,11 +247,28 @@ export function FileManager({ domain, initialData }: { domain: string; initialDa
         <div className="flex w-full items-center gap-2 sm:w-auto"><div className="relative flex-1 sm:flex-none"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search this folder" className="w-full pl-9 sm:w-56" /></div><Button variant="ghost" size="icon" onClick={() => browse(current)} aria-label="Refresh"><RefreshCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} /></Button></div>
       </div>
     </div>
+    {uploadIssues.length > 0 && (
+      <div className="border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-950" role="status">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="font-semibold">Some files were not uploaded</p>
+            <ul className="mt-1 list-disc pl-5 text-xs">
+              {uploadIssues.map((issue) => <li key={`${issue.kind}:${issue.file.name}`}>{issue.file.name}: {issue.reason}</li>)}
+            </ul>
+          </div>
+          {uploadIssues.some((issue) => issue.kind === "failed") && (
+            <Button variant="outline" size="sm" disabled={Boolean(busy)} onClick={() => void uploadFiles(uploadIssues.filter((issue) => issue.kind === "failed").map((issue) => issue.file))}>
+              Retry failed
+            </Button>
+          )}
+        </div>
+      </div>
+    )}
     <div className="relative min-h-[420px] overflow-x-auto">
       {busy && createPortal(<BusyOverlay message={busy} />, document.body)}
-      <table className="w-full select-none text-left text-sm"><thead className="border-b bg-slate-50/70 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3 font-semibold">Name</th><th className="hidden px-4 py-3 font-semibold sm:table-cell">Size</th><th className="hidden px-4 py-3 font-semibold lg:table-cell">Permissions</th><th className="hidden px-4 py-3 font-semibold md:table-cell">Modified</th></tr></thead>
-        <tbody className="divide-y divide-slate-100">{current && <tr className="cursor-default hover:bg-panel-50/40" onDoubleClick={() => browse(crumbs.slice(0, -1).join("/"))}><td className="px-5 py-3" colSpan={4}><div className="flex items-center gap-3 font-medium"><Folder className="h-5 w-5 fill-slate-100 text-slate-400" />..</div></td></tr>}
-          {items.map((item) => <tr key={item.name} onClick={() => setSelected(item.name)} onDoubleClick={() => void open(item)} onContextMenu={(event) => showMenu(event, item)} className={`cursor-default ${selected === item.name ? "bg-panel-50 ring-1 ring-inset ring-panel-200" : "hover:bg-panel-50/40"}`}><td className="px-5 py-3"><div className="flex max-w-md items-center gap-3 font-medium text-ink"><span className="rounded-lg bg-slate-100 p-2">{item.type === "directory" ? <Folder className="h-5 w-5 fill-amber-100 text-amber-500" /> : <FileCode2 className="h-5 w-5 text-panel-600" />}</span><span className="truncate">{item.name}</span></div></td><td className="hidden px-4 py-3 text-slate-500 sm:table-cell">{item.type === "directory" ? "—" : formatSize(item.size)}</td><td className="hidden px-4 py-3 font-mono text-xs text-slate-500 lg:table-cell">{item.permissions ?? "—"}</td><td className="hidden px-4 py-3 text-slate-500 md:table-cell">{formatModified(item.modified)}</td></tr>)}
+      <table className="w-full select-none text-left text-sm"><thead className="border-b bg-slate-50/70 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3 font-semibold">Name</th><th className="hidden px-4 py-3 font-semibold sm:table-cell">Size</th><th className="hidden px-4 py-3 font-semibold lg:table-cell">Permissions</th><th className="hidden px-4 py-3 font-semibold md:table-cell">Modified</th><th className="px-4 py-3 text-right font-semibold">Actions</th></tr></thead>
+        <tbody className="divide-y divide-slate-100">{current && <tr className="cursor-default hover:bg-panel-50/40" onDoubleClick={() => browse(crumbs.slice(0, -1).join("/"))}><td className="px-5 py-3" colSpan={5}><div className="flex items-center gap-3 font-medium"><Folder className="h-5 w-5 fill-slate-100 text-slate-400" />..</div></td></tr>}
+          {items.map((item) => <tr key={item.name} onClick={() => setSelected(item.name)} onDoubleClick={() => void open(item)} onContextMenu={(event) => showMenu(event, item)} className={`cursor-default ${selected === item.name ? "bg-panel-50 ring-1 ring-inset ring-panel-200" : "hover:bg-panel-50/40"}`}><td className="px-5 py-3"><div className="flex max-w-md items-center gap-3 font-medium text-ink"><span className="rounded-lg bg-slate-100 p-2">{item.type === "directory" ? <Folder className="h-5 w-5 fill-amber-100 text-amber-500" /> : <FileCode2 className="h-5 w-5 text-panel-600" />}</span><span className="truncate">{item.name}</span></div></td><td className="hidden px-4 py-3 text-slate-500 sm:table-cell">{item.type === "directory" ? "—" : formatSize(item.size)}</td><td className="hidden px-4 py-3 font-mono text-xs text-slate-500 lg:table-cell">{item.permissions ?? "—"}</td><td className="hidden px-4 py-3 text-slate-500 md:table-cell">{formatModified(item.modified)}</td><td className="px-4 py-3"><div className="flex justify-end gap-1"><Button variant="ghost" size="sm" onClick={(event) => { event.stopPropagation(); void open(item); }}>Open</Button><Button variant="ghost" size="sm" aria-label={`Actions for ${item.name}`} onClick={(event) => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); setSelected(item.name); setMenu({ x: rect.right - 208, y: rect.bottom + 4, item }); }}>Actions</Button></div></td></tr>)}
         </tbody></table>
       {!items.length && <div className="flex flex-col items-center py-20 text-slate-400"><File className="mb-3 h-10 w-10" /><p className="font-medium">{search ? "No matching files" : "This folder is empty"}</p></div>}
     </div>
@@ -206,14 +285,14 @@ export function FileManager({ domain, initialData }: { domain: string; initialDa
       <MenuButton icon={<KeyRound />} label="Change permissions" onClick={() => { setModal({ kind: "permissions", name: menu.item.name, value: menu.item.permissions ?? "0755" }); setMenu(null); }} />
       <div className="my-1 border-t" /><MenuButton danger icon={<Trash2 />} label="Delete" onClick={() => { setMenu(null); void remove(menu.item); }} />
     </div>, document.body)}
-    {modal && createPortal(<div className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-slate-950/40 p-4 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget) setModal(null); }}><form className={`my-auto w-full max-h-[calc(100vh-2rem)] overflow-hidden rounded-2xl bg-white p-5 shadow-2xl ${modal.kind === "edit" ? "max-w-6xl" : "max-w-md"}`} onSubmit={async (e) => { e.preventDefault(); const form = new FormData(e.currentTarget); const name = String(form.get("name") ?? modal.name ?? ""); const content = String(form.get("content") ?? ""); let completed = true; if (modal.kind === "rename") await request({ action: "rename", path: current, name: modal.name, newName: name }, "Renamed"); else if (modal.kind === "edit") completed = Boolean(await request({ action: "save-file", path: current, name: modal.name, content }, "File saved", "Saving file…")); else if (modal.kind === "permissions") await request({ action: "chmod", path: current, name: modal.name, mode: name }, "Permissions changed"); else if (modal.kind === "compress") await request({ action: "compress", path: current, name: modal.name, archiveName: name }, "Archive created", "Compressing archive…"); else if (modal.kind === "extract") await request({ action: "extract", path: current, name: modal.name, extractTo: resolveDestination(current, name) }, "Archive extracted", "Extracting files…"); else await request({ action: modal.kind === "file" ? "new-file" : "new-folder", path: current, name }, `${modal.kind === "file" ? "File" : "Folder"} created`); if (completed) setModal(null); }}>
-      <div className="mb-4 flex items-center justify-between gap-4"><div><h3 className="text-lg font-bold capitalize">{modal.kind === "edit" ? `Edit ${modal.name}` : `${modal.kind} ${modal.kind === "rename" || modal.kind === "extract" || modal.kind === "compress" ? modal.name : ""}`}</h3>{modal.kind === "edit" && <p className={`mt-1 flex items-center gap-2 text-xs font-medium ${modal.content === modal.originalContent ? "text-emerald-600" : "text-amber-600"}`}>{busy ? <><LoaderCircle className="h-3.5 w-3.5 animate-spin" />Saving…</> : modal.content === modal.originalContent ? <><span className="h-2 w-2 rounded-full bg-emerald-500" />Saved</> : <><span className="h-2 w-2 rounded-full bg-amber-500" />Unsaved changes</>}</p>}</div><button type="button" onClick={() => setModal(null)}><X className="h-5 w-5" /></button></div>
+    {modal && createPortal(<div ref={modalRef} role="dialog" aria-modal="true" aria-label={modal.kind === "edit" ? `Edit ${modal.name}` : `${modal.kind} file dialog`} className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-slate-950/40 p-4 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget) closeModal(); }}><form className={`my-auto w-full max-h-[calc(100vh-2rem)] overflow-hidden rounded-2xl bg-white p-5 shadow-2xl ${modal.kind === "edit" ? "max-w-6xl" : "max-w-md"}`} onSubmit={async (e) => { e.preventDefault(); const form = new FormData(e.currentTarget); const name = String(form.get("name") ?? modal.name ?? ""); const content = String(form.get("content") ?? ""); let completed = true; if (modal.kind === "rename") await request({ action: "rename", path: current, name: modal.name, newName: name }, "Renamed"); else if (modal.kind === "edit") completed = (await request({ action: "save-file", path: current, name: modal.name, content }, "File saved", "Saving file…")).ok; else if (modal.kind === "permissions") await request({ action: "chmod", path: current, name: modal.name, mode: name }, "Permissions changed"); else if (modal.kind === "compress") await request({ action: "compress", path: current, name: modal.name, archiveName: name }, "Archive created", "Compressing archive…"); else if (modal.kind === "extract") await request({ action: "extract", path: current, name: modal.name, extractTo: resolveDestination(current, name) }, "Archive extracted", "Extracting files…"); else await request({ action: modal.kind === "file" ? "new-file" : "new-folder", path: current, name }, `${modal.kind === "file" ? "File" : "Folder"} created`); if (completed) setModal(null); }}>
+      <div className="mb-4 flex items-center justify-between gap-4"><div><h3 className="text-lg font-bold capitalize">{modal.kind === "edit" ? `Edit ${modal.name}` : `${modal.kind} ${modal.kind === "rename" || modal.kind === "extract" || modal.kind === "compress" ? modal.name : ""}`}</h3>{modal.kind === "edit" && <p className={`mt-1 flex items-center gap-2 text-xs font-medium ${modal.content === modal.originalContent ? "text-emerald-600" : "text-amber-600"}`}>{busy ? <><LoaderCircle className="h-3.5 w-3.5 animate-spin" />Saving…</> : modal.content === modal.originalContent ? <><span className="h-2 w-2 rounded-full bg-emerald-500" />Saved</> : <><span className="h-2 w-2 rounded-full bg-amber-500" />Unsaved changes</>}</p>}</div><button type="button" aria-label="Close file dialog" onClick={closeModal}><X className="h-5 w-5" /></button></div>
       {modal.kind === "edit" ? <><input type="hidden" name="content" value={modal.content ?? ""} /><CodeEditor value={modal.content ?? ""} onChange={(content) => setModal((currentModal) => currentModal?.kind === "edit" ? { ...currentModal, content } : currentModal)} language={languageForFile(modal.name ?? "")} height="60vh" ariaLabel={`Edit ${modal.name}`} /></> : <><Input name="name" defaultValue={modal.kind === "rename" ? modal.name : modal.value ?? ""} placeholder={modal.kind === "permissions" ? "0755" : modal.kind === "folder" ? "Folder name" : modal.kind === "extract" ? "Destination folder (e.g. . or .. or public)" : "File name"} pattern={modal.kind === "permissions" ? "[0-7]{3,4}" : undefined} autoFocus required />
         {modal.kind === "permissions" && <p className="mt-2 text-xs text-slate-500">Use an octal mode such as 0644 for files or 0755 for folders.</p>}
         {modal.kind === "compress" && <p className="mt-2 text-xs text-slate-500">Supported formats: .zip, .7z, .rar</p>}
         {modal.kind === "extract" && <p className="mt-2 text-xs text-slate-500">Enter &quot;.&quot; for the current folder, &quot;..&quot; for the parent, or a folder path — it is created automatically if it doesn&apos;t exist.</p>}
       </>}
-      <div className="mt-5 flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setModal(null)}>Cancel</Button><Button disabled={!!busy || (modal.kind === "edit" && modal.content === modal.originalContent)}>{busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}{modal.kind === "edit" ? "Save changes" : modal.kind === "rename" ? "Rename" : modal.kind === "permissions" ? "Apply" : modal.kind === "compress" ? "Compress" : modal.kind === "extract" ? "Extract" : "Create"}</Button></div>
+      <div className="mt-5 flex justify-end gap-2"><Button type="button" variant="outline" onClick={closeModal}>Cancel</Button><Button disabled={!!busy || (modal.kind === "edit" && modal.content === modal.originalContent)}>{busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}{modal.kind === "edit" ? "Save changes" : modal.kind === "rename" ? "Rename" : modal.kind === "permissions" ? "Apply" : modal.kind === "compress" ? "Compress" : modal.kind === "extract" ? "Extract" : "Create"}</Button></div>
     </form></div>, document.body)}
     
     {confirmAction && (

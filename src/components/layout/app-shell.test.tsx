@@ -67,6 +67,12 @@ describe("Fleet navigation visibility", () => {
         <p>Node content</p>
       </AppShell>,
     );
+    expect(screen.getByRole("link", { name: "AI access" })).toBeVisible();
+    expect(
+      screen.getByText("Server tools").closest("details"),
+    ).not.toHaveAttribute("open");
+    expect(screen.getByRole("link", { name: "VPN" })).not.toBeVisible();
+    fireEvent.click(screen.getByText("Server tools"));
     for (const label of [
       "Websites",
       "Cloudflare DNS",
@@ -88,7 +94,9 @@ describe("Fleet navigation visibility", () => {
       "aria-current",
       "page",
     );
-    expect(screen.getByRole("button", { name: "Open account menu" })).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Open account menu" }),
+    ).toBeVisible();
     expect(
       screen.getByRole("link", { name: "Cloudflare DNS" }),
     ).toHaveAttribute("href", "/domains");
@@ -143,6 +151,7 @@ describe("Fleet navigation visibility", () => {
       </AppShell>,
     );
     await screen.findAllByText("Second server");
+    fireEvent.click(screen.getByText("Server tools"));
     expect(screen.getByLabelText("Switch server")).toHaveAttribute(
       "href",
       "/switch-server?from=%2Fservers%2Fnode-a%3Ftab%3Dresources",

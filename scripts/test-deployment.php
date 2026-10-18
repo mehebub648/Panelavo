@@ -35,4 +35,14 @@ check($steps[1]['args'][0] === '/app/.venv/bin/python', 'Later install uses envi
 try { resolveCustomDeployment($state, [['command' => 'python-install']]); throw new LogicException('Missing environment accepted'); } catch (RuntimeException $error) { check($error->getMessage() === 'ACTION_UNAVAILABLE', 'Missing prerequisite blocks'); }
 $pm2 = ['path' => '/app', 'scripts' => [], 'tools' => ['pm2' => ['available' => true], 'npm' => ['available' => true]], 'packageManager' => ['id' => 'npm'], 'pythonManager' => null, 'ecosystemFile' => null, 'hasStartScript' => true, 'processName' => 'app', 'pm2ProcessNames' => ['app']];
 check(resolveOperationStep($pm2, 'pm2-start', [])['args'] === ['pm2', 'restart', 'app', '--update-env'], 'A second deployment restarts the existing application instead of creating a duplicate');
+$manageStart = strpos($source, 'function manageDeployment(');
+$manageEnd = strpos($source, 'function parseGitRemoteBranches(', $manageStart);
+$manage = substr($source, $manageStart, $manageEnd - $manageStart);
+$backupPosition = strpos($manage, '$backup = createBackup(');
+$sourcePosition = strpos($manage, '$source = updateDeploymentSource(');
+check($backupPosition !== false && $sourcePosition !== false && $backupPosition < $sourcePosition, 'Recovery backup must complete before source mutation');
+check(str_contains($manage, "'databases' => siteDatabaseNames(\$site)"), 'Recovery backup includes every existing database');
+check(str_contains($manage, "'prune' => false"), 'Deployment recovery snapshot is retained');
+check(str_contains($manage, "'healthGate' => 'required'"), 'Deployment result declares its health gate');
+check(str_contains($manage, "'restoreMode' => 'manual'"), 'Deployment result does not imply automatic rollback');
 echo "Deployment health, Compose readiness, environment, and sequence tests passed.\n";

@@ -162,8 +162,9 @@ export function OffsiteBackups({
           Copy scheduled backups off-site
         </label>
         <div>
-          <Label>HTTPS endpoint</Label>
+          <Label htmlFor="offsite-endpoint">HTTPS endpoint</Label>
           <Input
+            id="offsite-endpoint"
             value={form.endpoint}
             onChange={input("endpoint")}
             disabled={!canWrite || Boolean(busy)}
@@ -171,40 +172,45 @@ export function OffsiteBackups({
           />
         </div>
         <div>
-          <Label>Region</Label>
+          <Label htmlFor="offsite-region">Region</Label>
           <Input
+            id="offsite-region"
             value={form.region}
             onChange={input("region")}
             disabled={!canWrite || Boolean(busy)}
           />
         </div>
         <div>
-          <Label>Bucket</Label>
+          <Label htmlFor="offsite-bucket">Bucket</Label>
           <Input
+            id="offsite-bucket"
             value={form.bucket}
             onChange={input("bucket")}
             disabled={!canWrite || Boolean(busy)}
           />
         </div>
         <div>
-          <Label>Object prefix</Label>
+          <Label htmlFor="offsite-prefix">Object prefix</Label>
           <Input
+            id="offsite-prefix"
             value={form.prefix}
             onChange={input("prefix")}
             disabled={!canWrite || Boolean(busy)}
           />
         </div>
         <div>
-          <Label>Access key ID</Label>
+          <Label htmlFor="offsite-accessKeyId">Access key ID</Label>
           <Input
+            id="offsite-accessKeyId"
             value={form.accessKeyId}
             onChange={input("accessKeyId")}
             disabled={!canWrite || Boolean(busy)}
           />
         </div>
         <div>
-          <Label>Secret access key</Label>
+          <Label htmlFor="offsite-secretAccessKey">Secret access key</Label>
           <Input
+            id="offsite-secretAccessKey"
             type="password"
             value={form.secretAccessKey}
             onChange={input("secretAccessKey")}

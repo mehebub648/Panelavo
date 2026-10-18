@@ -1,5 +1,7 @@
 # panelavo
 
+Current production safeguards, the tested platform boundary, panel-state recovery, deployment/backup guarantees and ChatGPT support are documented in [Production readiness and recovery](docs/PRODUCTION-READINESS.md). Release v0.1.181 requires broker protocol 31 and keeps one panel process; destructive disposable-VPS acceptance remains pending.
+
 panelavo is a small, modern Next.js companion interface for CloudPanel servers. CloudPanel remains the source of truth for accounts, passwords, MFA, roles, site assignments, site types, runtime support, and server-side permissions. panelavo creates no user database and communicates locally through CloudPanel's CLI and an allow-listed Symfony/Doctrine bridge. The bridge reads CloudPanel data and performs narrowly mapped site-management actions; it never exposes an arbitrary command endpoint or accesses the CloudPanel portal.
 
 panelavo works over CloudPanel, but it is not affiliated with, endorsed by, or sponsored by CloudPanel.

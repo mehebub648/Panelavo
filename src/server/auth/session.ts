@@ -22,6 +22,8 @@ export interface SessionRecord {
   userAgent?: string;
 }
 
+export const TWO_FACTOR_CHALLENGE_SECONDS = 10 * 60;
+
 // Sessions live in a process-global map (survives Next.js module reloads) and
 // are mirrored to disk so they survive process restarts (pm2 reload, deploy,
 // reboot). Without this, every restart would sign every user out.
@@ -160,7 +162,10 @@ async function isSecureRequest(): Promise<boolean> {
   }
 }
 
-export async function createSession(record: Omit<SessionRecord, "expiresAt">) {
+export async function createSession(
+  record: Omit<SessionRecord, "expiresAt">,
+  options: { maxAgeSeconds?: number } = {},
+) {
   await ensureLoaded();
   const now = Date.now();
   // Abandoned sessions (cookie expired, user never returns) are otherwise only
@@ -168,7 +173,10 @@ export async function createSession(record: Omit<SessionRecord, "expiresAt">) {
   sweepExpiredSessions(now);
   const id = randomBytes(32).toString("base64url");
   const incoming = await headers();
-  const age = await maxAge();
+  const configuredAge = await maxAge();
+  const age = options.maxAgeSeconds
+    ? Math.min(configuredAge, options.maxAgeSeconds)
+    : configuredAge;
   sessions.set(id, {
     ...record,
     createdAt: now,
@@ -268,10 +276,7 @@ export async function revokeUserSession(
   await saveSessions();
 }
 
-async function revokeMatchingSessions(
-  username: string,
-  currentId?: string,
-) {
+async function revokeMatchingSessions(username: string, currentId?: string) {
   await ensureLoaded();
   for (const [id, record] of sessions) {
     const owner = record.user?.username || record.cloudPanel.usernameHint;

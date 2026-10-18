@@ -125,14 +125,32 @@ export async function removeOffsiteDestination(domain: string) {
 export async function listOffsiteBackups(domain: string) {
   const value = await destination(domain);
   if (!value) return [];
-  const result = await client(value).send(
-    new ListObjectsV2Command({
-      Bucket: value.bucket,
-      Prefix: objectPrefix(domain, value),
-      MaxKeys: 100,
-    }),
-  );
-  return (result.Contents ?? [])
+  const storageClient = client(value);
+  const contents = [];
+  const seenTokens = new Set<string>();
+  let continuationToken: string | undefined;
+  do {
+    const result = await storageClient.send(
+      new ListObjectsV2Command({
+        Bucket: value.bucket,
+        Prefix: objectPrefix(domain, value),
+        MaxKeys: 100,
+        ContinuationToken: continuationToken,
+      }),
+    );
+    contents.push(...(result.Contents ?? []));
+    if (!result.IsTruncated) break;
+    continuationToken = result.NextContinuationToken;
+    if (!continuationToken || seenTokens.has(continuationToken))
+      throw new AppError(
+        "SITE_UPDATE_FAILED",
+        "The off-site provider returned an incomplete backup inventory.",
+        502,
+      );
+    seenTokens.add(continuationToken);
+  } while (continuationToken);
+
+  return contents
     .map((item) => {
       const name = item.Key?.slice(objectPrefix(domain, value).length) ?? "";
       const id = name.replace(/\.tar\.gz$/, "");
@@ -144,7 +162,12 @@ export async function listOffsiteBackups(domain: string) {
           }
         : null;
     })
-    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    .filter((item): item is NonNullable<typeof item> => Boolean(item))
+    .sort(
+      (left, right) =>
+        Date.parse(right.modifiedAt) - Date.parse(left.modifiedAt) ||
+        right.id.localeCompare(left.id),
+    );
 }
 
 export async function uploadOffsiteBackup(domain: string, id: string) {

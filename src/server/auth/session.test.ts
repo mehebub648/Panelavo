@@ -3,12 +3,14 @@ import { readFile, writeFile, rename, rm } from "node:fs/promises";
 import { getSecuritySettings } from "@/server/settings/store";
 import {
   clearSessionStoreForTests,
+  createSession,
   listUserSessions,
   revokeUserSession,
   revokeAllUserSessions,
   revokeOtherUserSessions,
   updateSession,
 } from "./session";
+import { cookies, headers } from "next/headers";
 
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(),
@@ -41,6 +43,37 @@ beforeEach(() => {
   vi.mocked(getSecuritySettings).mockResolvedValue({
     sessionLifetimeMinutes: 60,
   } as Awaited<ReturnType<typeof getSecuritySettings>>);
+  vi.mocked(headers).mockResolvedValue({
+    get: vi.fn().mockReturnValue(null),
+  } as never);
+  vi.mocked(cookies).mockResolvedValue({
+    get: vi.fn(),
+    set: vi.fn(),
+  } as never);
+});
+
+it("keeps a pending MFA session to its independent ten-minute deadline", async () => {
+  vi.mocked(readFile).mockRejectedValue(new Error("no sessions"));
+  vi.mocked(getSecuritySettings).mockResolvedValue({
+    sessionLifetimeMinutes: 7 * 24 * 60,
+  } as Awaited<ReturnType<typeof getSecuritySettings>>);
+  const before = Date.now();
+
+  await createSession(
+    {
+      cloudPanel: { cookies: {}, usernameHint: "alice" },
+      twoFactorPending: true,
+    },
+    { maxAgeSeconds: 10 * 60 },
+  );
+
+  const saved = JSON.parse(
+    String(vi.mocked(writeFile).mock.calls[0][1]),
+  ) as Record<string, { expiresAt: number; twoFactorPending?: boolean }>;
+  const pending = Object.values(saved)[0];
+  expect(pending.twoFactorPending).toBe(true);
+  expect(pending.expiresAt).toBeGreaterThanOrEqual(before + 10 * 60_000);
+  expect(pending.expiresAt).toBeLessThanOrEqual(Date.now() + 10 * 60_000);
 });
 
 it("makes concurrent readers wait for the same initial disk load", async () => {

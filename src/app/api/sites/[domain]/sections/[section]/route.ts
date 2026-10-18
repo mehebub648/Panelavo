@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { assertWriteRequest } from "@/server/security/request";
 import { fail, ok } from "@/server/http";
@@ -7,6 +8,7 @@ import {
   writableSiteForActor,
 } from "@/server/auth/site-access";
 import { AppError } from "@/server/cloudpanel/errors";
+import { audit, auditContext } from "@/server/security/log";
 import {
   getSiteSectionForActor,
   manageSiteSectionForActor,
@@ -40,19 +42,58 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string; section: string }> },
 ) {
+  const requestId = randomUUID();
+  let session: Awaited<ReturnType<typeof requireUser>> | undefined;
+  let decodedDomain: string | undefined;
+  let section: string | undefined;
   try {
     assertWriteRequest(request);
-    const { domain, section } = await params;
-    const decodedDomain = decodeURIComponent(domain);
-    const session = await requireUser();
+    const route = await params;
+    section = route.section;
+    decodedDomain = decodeURIComponent(route.domain);
+    session = await requireUser();
     const data = await manageSiteSectionForActor(
       panelActorFromSession(session),
       decodedDomain,
       section,
       await request.json(),
     );
+    await audit(
+      "sites.section.mutated",
+      "success",
+      auditContext({
+        request,
+        requestId,
+        actor: session.user,
+        target: { type: "site", id: decodedDomain },
+        details: {
+          channel: "browser",
+          credentialId: session.id,
+          section,
+        },
+      }),
+    );
     return ok(data);
   } catch (error) {
+    await audit(
+      "sites.section.mutated",
+      "failure",
+      auditContext({
+        request,
+        requestId,
+        actor: session?.user,
+        target: {
+          type: "site",
+          ...(decodedDomain ? { id: decodedDomain } : {}),
+        },
+        error,
+        details: {
+          channel: "browser",
+          ...(session ? { credentialId: session.id } : {}),
+          ...(section ? { section } : {}),
+        },
+      }),
+    );
     return fail(error);
   }
 }

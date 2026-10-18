@@ -93,7 +93,12 @@ mark_update_complete() {
 const fs = require('node:fs'); const state = JSON.parse(fs.readFileSync(process.env.STATE_FILE, 'utf8'));
 state.installedCommit = process.env.INSTALLED_COMMIT; state.remoteCommit = process.env.INSTALLED_COMMIT;
 state.status = 'complete'; state.completedAt = new Date().toISOString();
-try { state.currentVersion = JSON.parse(fs.readFileSync(process.env.APP_ROOT + '/package.json', 'utf8')).version; } catch {}
+try {
+  const installed = JSON.parse(fs.readFileSync(process.env.APP_ROOT + '/package.json', 'utf8'));
+  state.currentVersion = installed.version;
+  state.remoteVersion = installed.version;
+  state.requiredBrokerProtocol = installed.panelavo?.brokerProtocolVersion;
+} catch {}
 delete state.error; delete state.notice; delete state.previousPid; delete state.recoveryStatus; delete state.recoveryError;
 fs.writeFileSync(process.env.STATE_FILE + '.tmp', JSON.stringify(state), { mode: 0o600 });
 fs.renameSync(process.env.STATE_FILE + '.tmp', process.env.STATE_FILE);

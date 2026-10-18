@@ -154,10 +154,20 @@ export function CreateSiteForm({
         const next = result.data.options as SiteCreationOptions;
         setOptions(next);
         setCategories(result.data.categories as Category[]);
+        setCategory(
+          (result.data.categories as Category[]).find(
+            (item) => item.id === "reserved" && item.nextId !== null,
+          ) ??
+            (result.data.categories as Category[]).find(
+              (item) => item.nextId !== null,
+            ) ??
+            null,
+        );
         setBaseDomain(result.data.baseDomain as string);
         setServerIp(result.data.serverIp as string);
         setValues((current) => ({
           ...current,
+          siteUserPassword: current.siteUserPassword || makePassword(),
           phpVersion: next.phpVersions[0] || "",
           nodeVersion: next.nodeVersions[0] || "",
           pythonVersion: next.pythonVersions[0] || "",
@@ -455,66 +465,74 @@ export function CreateSiteForm({
               </p>
             </div>
             <div className="sm:col-span-2">
-              <Label htmlFor="category">Project category</Label>
-              <Select
-                id="category"
-                value={category?.id ?? ""}
-                onChange={(event) =>
-                  setCategory(
-                    categories.find((item) => item.id === event.target.value) ??
-                      null,
-                  )
-                }
-                required
-              >
-                <option value="">Select a category…</option>
-                {categories.map((item) => (
-                  <option
-                    key={item.id}
-                    value={item.id}
-                    disabled={item.nextId === null}
+              <details>
+                <summary className="cursor-pointer text-sm font-medium text-slate-600">
+                  Advanced: project group and generated address
+                </summary>
+                <div className="mt-3">
+                  <Label htmlFor="category">Project group</Label>
+                  <Select
+                    id="category"
+                    value={category?.id ?? ""}
+                    onChange={(event) =>
+                      setCategory(
+                        categories.find(
+                          (item) => item.id === event.target.value,
+                        ) ?? null,
+                      )
+                    }
+                    required
                   >
-                    {item.label} ({item.start}–{item.end}
-                    {item.nextId === null ? " · full" : ""})
-                  </option>
-                ))}
-              </Select>
-              <div className="mt-3 rounded-xl bg-slate-50 px-4 py-3 text-sm">
-                {category && previewDomain ? (
-                  <>
-                    <div className="flex items-center gap-2">
-                      <Globe2 className="h-4 w-4 shrink-0 text-panel-600" />
+                    <option value="">Select a category…</option>
+                    {categories.map((item) => (
+                      <option
+                        key={item.id}
+                        value={item.id}
+                        disabled={item.nextId === null}
+                      >
+                        {item.label}
+                        {item.nextId === null ? " · full" : ""}
+                      </option>
+                    ))}
+                  </Select>
+                  <div className="mt-3 rounded-xl bg-slate-50 px-4 py-3 text-sm">
+                    {category && previewDomain ? (
+                      <>
+                        <div className="flex items-center gap-2">
+                          <Globe2 className="h-4 w-4 shrink-0 text-panel-600" />
+                          <span className="text-slate-500">
+                            System domain:
+                          </span>{" "}
+                          <b className="break-all">{previewDomain}</b>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-500">
+                          Site id <b>{previewId}</b> · site user{" "}
+                          <b>site-{previewId}</b>
+                          {hasApplicationPort
+                            ? ` · website port ${previewPort}`
+                            : ""}{" "}
+                          — reserved automatically from this category. A DNS
+                          record is created for the system domain when
+                          Cloudflare is configured in Settings.
+                        </p>
+                        {hasApplicationPort && (
+                          <p className="mt-1 text-xs text-slate-500">
+                            The assigned website port matches the site id. Adapt
+                            the application to this port; Panelavo checks it
+                            again when the website is created.
+                          </p>
+                        )}
+                      </>
+                    ) : (
                       <span className="text-slate-500">
-                        System domain:
-                      </span>{" "}
-                      <b className="break-all">{previewDomain}</b>
-                    </div>
-                    <p className="mt-1 text-xs text-slate-500">
-                      Site id <b>{previewId}</b> · site user{" "}
-                      <b>site-{previewId}</b>
-                      {hasApplicationPort
-                        ? ` · website port ${previewPort}`
-                        : ""}{" "}
-                      — reserved automatically from this category. A DNS record
-                      is created for the system domain when Cloudflare is
-                      configured in Settings.
-                    </p>
-                    {hasApplicationPort && (
-                      <p className="mt-1 text-xs text-slate-500">
-                        The assigned website port matches the site id. Adapt the
-                        application to this port; Panelavo checks it again when
-                        the website is created.
-                      </p>
+                        The next free id becomes the site identity, site user
+                        (site-&lt;id&gt;), system subdomain, and default private
+                        application port.
+                      </span>
                     )}
-                  </>
-                ) : (
-                  <span className="text-slate-500">
-                    The next free id becomes the site identity, site user
-                    (site-&lt;id&gt;), system subdomain, and default private
-                    application port.
-                  </span>
-                )}
-              </div>
+                  </div>
+                </div>
+              </details>
             </div>
             <div className="sm:col-span-2">
               <Label htmlFor="alias">Your domains (optional)</Label>
@@ -687,7 +705,7 @@ export function CreateSiteForm({
                   <code className="rounded bg-white/70 px-1 py-0.5">
                     docker run -p 127.0.0.1:{previewPort ?? 20000}:80 …
                   </code>{" "}
-                  or a compose file), then use the site&apos;s Actions tab to
+                  or a compose file), then use the site&apos;s Operations tab to
                   manage it.
                 </p>
               </div>
@@ -730,64 +748,73 @@ export function CreateSiteForm({
               </div>
             )}
             <div className="sm:col-span-2">
-              <Label htmlFor="sitePassword">Site user password</Label>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <Input
-                    id="sitePassword"
-                    type={showPassword ? "text" : "password"}
-                    value={values.siteUserPassword}
-                    onChange={(e) => change("siteUserPassword", e.target.value)}
-                    placeholder="Generate a secure password"
-                    autoComplete="new-password"
-                    className="pr-10"
-                    minLength={12}
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((value) => !value)}
-                    className="absolute right-0 top-0 grid h-11 w-10 place-items-center text-slate-400"
-                    aria-label={
-                      showPassword ? "Hide password" : "Show password"
-                    }
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
+              <details>
+                <summary className="cursor-pointer text-sm font-medium text-slate-600">
+                  Advanced: server account access
+                </summary>
+                <div className="mt-3">
+                  <Label htmlFor="sitePassword">Site user password</Label>
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Input
+                        id="sitePassword"
+                        type={showPassword ? "text" : "password"}
+                        value={values.siteUserPassword}
+                        onChange={(e) =>
+                          change("siteUserPassword", e.target.value)
+                        }
+                        placeholder="Generate a secure password"
+                        autoComplete="new-password"
+                        className="pr-10"
+                        minLength={12}
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((value) => !value)}
+                        className="absolute right-0 top-0 grid h-11 w-10 place-items-center text-slate-400"
+                        aria-label={
+                          showPassword ? "Hide password" : "Show password"
+                        }
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      onClick={generate}
+                      aria-label="Generate password"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                    </Button>
+                    {values.siteUserPassword && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon"
+                        onClick={copyPassword}
+                        aria-label="Copy password"
+                      >
+                        {copied ? (
+                          <Check className="h-4 w-4 text-emerald-600" />
+                        ) : (
+                          <Clipboard className="h-4 w-4" />
+                        )}
+                      </Button>
                     )}
-                  </button>
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-400">
+                    Password for the site&apos;s system user (site-
+                    {previewId ?? "<id>"}) — used for SSH and SFTP.
+                  </p>
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={generate}
-                  aria-label="Generate password"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                </Button>
-                {values.siteUserPassword && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    onClick={copyPassword}
-                    aria-label="Copy password"
-                  >
-                    {copied ? (
-                      <Check className="h-4 w-4 text-emerald-600" />
-                    ) : (
-                      <Clipboard className="h-4 w-4" />
-                    )}
-                  </Button>
-                )}
-              </div>
-              <p className="mt-1.5 text-xs text-slate-400">
-                Password for the site&apos;s system user (site-
-                {previewId ?? "<id>"}) — used for SSH and SFTP.
-              </p>
+              </details>
             </div>
             {error && (
               <div

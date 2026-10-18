@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { authenticateApiToken } from "@/server/auth/api-tokens";
 import { AppError } from "@/server/cloudpanel/errors";
 import { fail, ok } from "@/server/http";
-import { audit } from "@/server/security/log";
+import { audit, auditContext } from "@/server/security/log";
 import { rateLimit } from "@/server/security/request";
 import type { PanelActor } from "@/server/auth/site-access";
 import {
@@ -54,30 +55,60 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string; section: string }> },
 ) {
+  const requestId = randomUUID();
+  let actor: Awaited<ReturnType<typeof authenticateApiToken>> | undefined;
+  let decodedDomain: string | undefined;
+  let section: string | undefined;
   try {
-    const actor = await authenticateApiToken(request, "sites:write");
+    actor = await authenticateApiToken(request, "sites:write");
     rateLimit(`api-token:${actor.id}`, 30, 60_000);
-    const { domain, section } = await params;
+    const route = await params;
+    section = route.section;
     if (section === "terminal")
       throw new AppError(
         "FORBIDDEN",
         "The automation API does not expose Terminal.",
         403,
       );
-    const decoded = decodeURIComponent(domain);
+    decodedDomain = decodeURIComponent(route.domain);
     const data = await manageSiteSectionForActor(
       panelActor(actor),
-      decoded,
+      decodedDomain,
       section,
       await request.json(),
     );
-    await audit("api.site_section.mutated", "success", {
-      actor: actor.user,
-      target: { type: "site", id: decoded },
-      details: { section, tokenId: actor.id },
-    });
+    await audit(
+      "sites.section.mutated",
+      "success",
+      auditContext({
+        request,
+        requestId,
+        actor: actor.user,
+        target: { type: "site", id: decodedDomain },
+        details: { channel: "api", credentialId: actor.id, section },
+      }),
+    );
     return ok(data);
   } catch (error) {
+    await audit(
+      "sites.section.mutated",
+      "failure",
+      auditContext({
+        request,
+        requestId,
+        actor: actor?.user,
+        target: {
+          type: "site",
+          ...(decodedDomain ? { id: decodedDomain } : {}),
+        },
+        error,
+        details: {
+          channel: "api",
+          ...(actor ? { credentialId: actor.id } : {}),
+          ...(section ? { section } : {}),
+        },
+      }),
+    );
     return fail(error);
   }
 }

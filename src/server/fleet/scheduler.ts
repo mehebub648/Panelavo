@@ -2,6 +2,7 @@ import {
   refreshFleetNodesInBackground,
   resumeFleetRollingUpdates,
 } from "@/server/fleet/service";
+import { trackSchedulerCycle } from "@/server/health/scheduler-progress";
 
 const INTERVAL_MS = 60_000;
 const scheduler = globalThis as typeof globalThis & {
@@ -12,7 +13,9 @@ const scheduler = globalThis as typeof globalThis & {
 function sweep() {
   if (scheduler.__panelavoFleetSweep) return;
   scheduler.__panelavoFleetSweep = Promise.resolve()
-    .then(() => refreshFleetNodesInBackground())
+    .then(() =>
+      trackSchedulerCycle("fleet", () => refreshFleetNodesInBackground()),
+    )
     .catch(() => undefined)
     .finally(() => {
       scheduler.__panelavoFleetSweep = undefined;
