@@ -454,7 +454,63 @@ export function SiteSectionManager({
         </div>
       );
 
-    if (section === "certificates")
+    if (section === "certificates") {
+      const items = data.items as CertificateItem[];
+      // CloudPanel's self-signed placeholders are not trusted installed SSL.
+      const validItems = Array.isArray(items)
+        ? items.filter(
+            (item) =>
+              !["1", "self-signed"].includes(String(item.type).toLowerCase()),
+          )
+        : [];
+      const activeItems = validItems.filter((item) => item.default);
+      const historyItems = validItems.filter((item) => !item.default);
+      const renderCertificate = (item: CertificateItem) => (
+        <div
+          key={item.id}
+          className={`group flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 transition-all hover:shadow-sm ${item.default ? "border-emerald-200/70 bg-emerald-50/40" : "border-slate-200/60 bg-white/50 hover:bg-white"}`}
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <KeyRound
+                className={`h-4 w-4 ${item.default ? "text-emerald-600" : "text-red-500"}`}
+              />
+              <b className="truncate">{item.domains?.join(", ")}</b>
+              {item.type && (
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  {item.type}
+                </span>
+              )}
+            </div>
+            <p className="mt-2 text-xs text-slate-500">
+              Expires {item.expiresAt || "unknown"}
+            </p>
+          </div>
+          {item.default ? (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+              <CheckCircle2 className="h-3.5 w-3.5" /> Active
+            </span>
+          ) : displayOnly ? (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600 ring-1 ring-inset ring-slate-500/20">
+              <Ban className="h-3.5 w-3.5" /> Inactive
+            </span>
+          ) : (
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-600 ring-1 ring-inset ring-red-600/20">
+                <Ban className="h-3.5 w-3.5" /> Inactive
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => act({ action: "set-default", id: item.id })}
+              >
+                Activate
+              </Button>
+            </div>
+          )}
+        </div>
+      );
       return (
         <div className="grid gap-5">
           <section className={card}>
@@ -474,85 +530,33 @@ export function SiteSectionManager({
               </div>
             )}
             <div className="space-y-3">
-              {(() => {
-                const items = data.items as CertificateItem[];
-                // Self-signed placeholders (CloudPanel type 1) are not real SSL — never
-                // present them as installed certificates.
-                const validItems = Array.isArray(items)
-                  ? items.filter(
-                      (item) =>
-                        !["1", "self-signed"].includes(
-                          String(item.type).toLowerCase(),
-                        ),
-                    )
-                  : [];
-                return validItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className={`group flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 transition-all hover:shadow-sm ${item.default ? "border-emerald-200/70 bg-emerald-50/40" : "border-slate-200/60 bg-white/50 hover:bg-white"}`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <KeyRound
-                          className={`h-4 w-4 ${item.default ? "text-emerald-600" : "text-red-500"}`}
-                        />
-                        <b className="truncate">{item.domains?.join(", ")}</b>
-                        {item.type && (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                            {item.type}
-                          </span>
-                        )}
+              {displayOnly ? (
+                <>
+                  {activeItems.map(renderCertificate)}
+                  {validItems.length > 0 && activeItems.length === 0 && (
+                    <p className="text-sm text-amber-700">
+                      No active certificate.
+                    </p>
+                  )}
+                  {historyItems.length > 0 && (
+                    <details className="rounded-xl border border-slate-200 p-4">
+                      <summary className="cursor-pointer font-medium text-slate-700">
+                        Certificate history ({historyItems.length})
+                      </summary>
+                      <div className="mt-4 space-y-3">
+                        {historyItems.map(renderCertificate)}
                       </div>
-                      <p className="mt-2 text-xs text-slate-500">
-                        Expires {item.expiresAt || "unknown"}
-                      </p>
-                    </div>
-                    {item.default ? (
-                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Active
-                      </span>
-                    ) : displayOnly ? (
-                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600 ring-1 ring-inset ring-slate-500/20">
-                        <Ban className="h-3.5 w-3.5" /> Inactive
-                      </span>
-                    ) : (
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-600 ring-1 ring-inset ring-red-600/20">
-                          <Ban className="h-3.5 w-3.5" /> Inactive
-                        </span>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={busy}
-                          onClick={() =>
-                            act({ action: "set-default", id: item.id })
-                          }
-                        >
-                          Activate
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ));
-              })()}
-              {(() => {
-                const items = data.items as CertificateItem[];
-                // Self-signed placeholders (CloudPanel type 1) are not real SSL — never
-                // present them as installed certificates.
-                const validItems = Array.isArray(items)
-                  ? items.filter(
-                      (item) =>
-                        !["1", "self-signed"].includes(
-                          String(item.type).toLowerCase(),
-                        ),
-                    )
-                  : [];
-                return validItems.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-200 py-7 text-center text-sm text-slate-400">
-                    No certificates installed
-                  </div>
-                ) : null;
-              })()}
+                    </details>
+                  )}
+                </>
+              ) : (
+                validItems.map(renderCertificate)
+              )}
+              {validItems.length === 0 && (
+                <div className="rounded-xl border border-dashed border-slate-200 py-7 text-center text-sm text-slate-400">
+                  No certificates installed
+                </div>
+              )}
             </div>
           </section>
           {!displayOnly && openForm === "certificate" && (
@@ -586,6 +590,7 @@ export function SiteSectionManager({
           )}
         </div>
       );
+    }
 
     if (section === "security")
       return (

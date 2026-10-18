@@ -50,6 +50,8 @@ export type UpdateState = {
   completedAt?: string;
   error?: string;
   previousPid?: number;
+  recoveryStatus?: "recovered" | "recovery_failed";
+  recoveryError?: string;
   logFile: string;
 };
 
@@ -148,17 +150,6 @@ export function isUpdateCurrent(
   );
 }
 
-export function shouldCompleteUpdateHandoff(
-  state: Partial<UpdateState>,
-  currentPid = process.pid,
-) {
-  if (state.status === "reloading")
-    return Boolean(state.previousPid && state.previousPid !== currentPid);
-  // Recovery for releases before 0.1.17, whose worker was killed by PM2
-  // after recording the installed commit but before recording completion.
-  return state.status === "updating" && isUpdateCurrent(state);
-}
-
 export function isQueuedUpdateExpired(
   state: Partial<UpdateState>,
   now = Date.now(),
@@ -184,19 +175,7 @@ async function effectiveState() {
     await saveStoredState(failed);
     return failed;
   }
-  if (!shouldCompleteUpdateHandoff(state)) return state;
-  const complete = {
-    ...state,
-    status: "complete",
-    completedAt: new Date().toISOString(),
-    previousPid: undefined,
-  } as Partial<UpdateState>;
-  await saveStoredState(complete);
-  await rm(join(dataDir(), "update.lock"), {
-    recursive: true,
-    force: true,
-  }).catch(() => undefined);
-  return complete;
+  return state;
 }
 
 export async function isPanelUpdateRunning() {
@@ -471,6 +450,8 @@ export async function getUpdateState(
     completedAt: stored.completedAt,
     error: stored.error,
     previousPid: stored.previousPid,
+    recoveryStatus: stored.recoveryStatus,
+    recoveryError: stored.recoveryError,
     logFile: join(dataDir(), "update.log"),
   };
   if (!repository) {
@@ -569,9 +550,13 @@ export async function queueUpdate() {
     });
   };
   try {
+    // --fork starts and orphans the worker in a new session so PM2 cannot
+    // terminate it with the old application process tree during reload.
     const child = spawn(
-      "/usr/bin/bash",
+      "/usr/bin/setsid",
       [
+        "--fork",
+        "/usr/bin/bash",
         "-c",
         script,
         "self-update.sh",
@@ -589,8 +574,10 @@ export async function queueUpdate() {
     child.on("error", () => {
       void recordFailure().catch(() => undefined);
     });
-    child.on("exit", () => {
-      void recordFailure().catch(() => undefined);
+    child.on("exit", (code) => {
+      // A zero exit is the expected short-lived setsid launcher, not the
+      // orphaned update worker finishing.
+      if (code !== 0) void recordFailure().catch(() => undefined);
     });
     child.unref();
   } catch (error) {

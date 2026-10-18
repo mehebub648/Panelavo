@@ -56,8 +56,7 @@ function dnsReadiness(entry: DnsEntry | undefined) {
     return entry.proxied
       ? "Cloudflare proxy · origin verified"
       : "Points directly here";
-  if (entry.providerError)
-    return `${entry.providerError} Retry in a moment.`;
+  if (entry.providerError) return `${entry.providerError} Retry in a moment.`;
   if (entry.originVerified && !entry.publicResolved)
     return "Origin is correct; waiting for public DNS";
   if (entry.originVerified)
@@ -79,6 +78,7 @@ export function DomainsManager({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState<string>("");
+  const [pendingDns, setPendingDns] = useState<string[]>([]);
   const [aliasDraft, setAliasDraft] = useState("");
   const [includeWwwChoice, setIncludeWwwChoice] = useState<boolean | null>(
     null,
@@ -102,6 +102,14 @@ export function DomainsManager({
           result.error?.message || "Domain settings could not be loaded.",
         );
       setData(result.data);
+      setPendingDns((current) =>
+        current.filter((name) =>
+          (result.data as Data).dns.some(
+            (entry) => entry.name === name && !entry.pointed,
+          ),
+        ),
+      );
+      return true;
     } catch (reason) {
       setLoadError(
         reason instanceof Error
@@ -116,6 +124,18 @@ export function DomainsManager({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  async function checkDns() {
+    setBusy("check-dns");
+    try {
+      if (await refresh())
+        toast.success(
+          "DNS status checked. No DNS records or certificates changed.",
+        );
+    } finally {
+      setBusy("");
+    }
+  }
 
   async function act(
     body: Record<string, unknown>,
@@ -165,53 +185,40 @@ export function DomainsManager({
         throw new Error("No connected Cloudflare zone found for this domain.");
       }
 
-      // 2. Point it
       const doPoint = async (replace = false) => {
-        const postRes = await fetch(
-          `${apiBase}/api/sites/${encodeURIComponent(targetDomain)}/dns`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              zoneId: status.zoneId,
-              credentialId: status.credentialId,
-              replace,
-              proxied: false,
-            }),
-          },
-        );
-        const postResult = await postRes.json();
-        if (!postResult.success)
-          throw new Error(postResult.error?.message || "Failed to update DNS");
+        setBusy(`dns-${targetDomain}`);
+        try {
+          const postRes = await fetch(
+            `${apiBase}/api/sites/${encodeURIComponent(targetDomain)}/dns`,
+            {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                zoneId: status.zoneId,
+                credentialId: status.credentialId,
+                replace,
+                proxied: false,
+              }),
+            },
+          );
+          const postResult = await postRes.json();
+          if (!postResult.success)
+            throw new Error(
+              postResult.error?.message || "Failed to update DNS",
+            );
 
-        // Optimistically update the UI state so the user sees immediate feedback
-        setData((current) => {
-          if (!current) return current;
-          return {
-            ...current,
-            dns: current.dns.map((d) =>
-              d.name === targetDomain
-                ? {
-                    ...d,
-                    ip: status.serverIp,
-                    ips: [status.serverIp],
-                    publicIps: [status.serverIp],
-                    publicResolved: true,
-                    managed: true,
-                    originVerified: true,
-                    proxied: false,
-                    pointed: true,
-                    chain: [targetDomain],
-                    providerError: undefined,
-                  }
-                : d,
-            ),
-          };
-        });
-
-        toast.success("DNS record updated successfully");
-        // We delay the refresh slightly to give Cloudflare and public resolvers a moment to propagate
-        setTimeout(() => void refresh(), 3000);
+          setPendingDns((current) =>
+            Array.from(new Set([...current, targetDomain])),
+          );
+          toast.success("DNS record saved. Checking public DNS…");
+          await refresh();
+        } catch (reason) {
+          toast.error(
+            reason instanceof Error ? reason.message : "Failed to update DNS",
+          );
+        } finally {
+          setBusy("");
+        }
       };
 
       if (currentIp && currentIp !== status.serverIp) {
@@ -220,8 +227,7 @@ export function DomainsManager({
           message: `An A record already points to ${currentIp}. Do you want to replace it to point to this server (${status.serverIp})?`,
           onConfirm: () => {
             setConfirm(null);
-            setBusy(`dns-${targetDomain}`);
-            void doPoint(true).finally(() => setBusy(""));
+            void doPoint(true);
           },
         });
       } else {
@@ -230,7 +236,7 @@ export function DomainsManager({
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : "Failed to update DNS");
     } finally {
-      if (!confirm) setBusy("");
+      setBusy("");
     }
   }
 
@@ -269,8 +275,7 @@ export function DomainsManager({
     normalizedAliasDraft.includes(".") &&
     !normalizedAliasDraft.startsWith("www.");
   const includeWww =
-    canOfferWww &&
-    (includeWwwChoice ?? isApexDomain(normalizedAliasDraft));
+    canOfferWww && (includeWwwChoice ?? isApexDomain(normalizedAliasDraft));
 
   if (!meta)
     return (
@@ -291,101 +296,16 @@ export function DomainsManager({
       {loadError && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <span>{loadError}</span>
-          <Button size="sm" variant="outline" onClick={() => void refresh()}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy !== ""}
+            onClick={() => void checkDns()}
+          >
             <RefreshCw className="h-4 w-4" /> Retry
           </Button>
         </div>
       )}
-      {/* System domain */}
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
-        <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-6">
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-panel-50 text-panel-600">
-            <Globe2 className="h-5 w-5" />
-          </span>
-          <div>
-            <h3 className="font-bold">System domain</h3>
-            <p className="text-sm text-slate-500">
-              Site id {meta.id} · category {meta.category}
-            </p>
-          </div>
-        </div>
-        <div className="space-y-4 p-5 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 px-4 py-3 text-sm">
-            <b className="break-all">{domain}</b>
-            {systemDns?.pointed ? (
-              <span className="flex items-center gap-1.5 font-medium text-emerald-600">
-                <CheckCircle2 className="h-4 w-4" />
-                {dnsReadiness(systemDns)}
-              </span>
-            ) : (
-              <span className="flex items-center gap-1.5 font-medium text-amber-600">
-                <TriangleAlert className="h-4 w-4" />
-                {dnsReadiness(systemDns)}
-              </span>
-            )}
-          </div>
-          <div>
-            <Label htmlFor="blockMode">
-              When someone opens the system domain
-            </Label>
-            <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
-              <Select
-                id="blockMode"
-                value={meta.block}
-                disabled={!canWrite || busy !== ""}
-                onChange={(event) => {
-                  const block = event.target.value as Meta["block"];
-                  void act(
-                    { action: "set-block", block, redirectTo: meta.redirectTo },
-                    "block",
-                    "System domain behavior saved",
-                  );
-                }}
-                className="sm:max-w-xs"
-              >
-                <option value="none">Serve the website normally</option>
-                <option value="error" disabled={!meta.aliases.length}>
-                  Block with an error (403)
-                </option>
-                <option value="redirect" disabled={!meta.aliases.length}>
-                  Redirect to one of your domains
-                </option>
-              </Select>
-              {meta.block === "redirect" && (
-                <Select
-                  aria-label="Redirect target"
-                  value={meta.redirectTo ?? meta.aliases[0] ?? ""}
-                  disabled={!canWrite || busy !== ""}
-                  onChange={(event) =>
-                    void act(
-                      {
-                        action: "set-block",
-                        block: "redirect",
-                        redirectTo: event.target.value,
-                      },
-                      "block",
-                      "Redirect target saved",
-                    )
-                  }
-                  className="sm:max-w-xs"
-                >
-                  {meta.aliases.map((alias) => (
-                    <option key={alias} value={alias}>
-                      {alias}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </div>
-            <p className="mt-1.5 text-xs text-slate-400">
-              {meta.aliases.length
-                ? "Blocking only affects the system domain — your own domains keep working."
-                : "Add one of your own domains below to enable blocking or redirecting."}
-            </p>
-          </div>
-        </div>
-      </section>
-
       {/* Alias domains */}
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
         <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-6">
@@ -485,7 +405,9 @@ export function DomainsManager({
                         <div className="flex items-center gap-3">
                           <span className="flex items-center gap-1.5 text-amber-600">
                             <TriangleAlert className="h-4 w-4" />
-                            {dnsReadiness(dns)}
+                            {pendingDns.includes(alias) && !dns?.providerError
+                              ? "DNS record saved — waiting for verification"
+                              : dnsReadiness(dns)}
                           </span>
                           {canWrite && !dns?.providerError && (
                             <Button
@@ -537,6 +459,96 @@ export function DomainsManager({
               })}
             </ul>
           )}
+        </div>
+      </section>
+
+      {/* System domain */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
+        <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-6">
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-panel-50 text-panel-600">
+            <Globe2 className="h-5 w-5" />
+          </span>
+          <div>
+            <h3 className="font-bold">System domain</h3>
+            <p className="text-sm text-slate-500">
+              Site id {meta.id} · category {meta.category}
+            </p>
+          </div>
+        </div>
+        <div className="space-y-4 p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 px-4 py-3 text-sm">
+            <b className="break-all">{domain}</b>
+            {systemDns?.pointed ? (
+              <span className="flex items-center gap-1.5 font-medium text-emerald-600">
+                <CheckCircle2 className="h-4 w-4" />
+                {dnsReadiness(systemDns)}
+              </span>
+            ) : (
+              <span className="flex items-center gap-1.5 font-medium text-amber-600">
+                <TriangleAlert className="h-4 w-4" />
+                {dnsReadiness(systemDns)}
+              </span>
+            )}
+          </div>
+          <div>
+            <Label htmlFor="blockMode">
+              When someone opens the system domain
+            </Label>
+            <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
+              <Select
+                id="blockMode"
+                value={meta.block}
+                disabled={!canWrite || busy !== ""}
+                onChange={(event) => {
+                  const block = event.target.value as Meta["block"];
+                  void act(
+                    { action: "set-block", block, redirectTo: meta.redirectTo },
+                    "block",
+                    "System domain behavior saved",
+                  );
+                }}
+                className="sm:max-w-xs"
+              >
+                <option value="none">Serve the website normally</option>
+                <option value="error" disabled={!meta.aliases.length}>
+                  Block with an error (403)
+                </option>
+                <option value="redirect" disabled={!meta.aliases.length}>
+                  Redirect to one of your domains
+                </option>
+              </Select>
+              {meta.block === "redirect" && (
+                <Select
+                  aria-label="Redirect target"
+                  value={meta.redirectTo ?? meta.aliases[0] ?? ""}
+                  disabled={!canWrite || busy !== ""}
+                  onChange={(event) =>
+                    void act(
+                      {
+                        action: "set-block",
+                        block: "redirect",
+                        redirectTo: event.target.value,
+                      },
+                      "block",
+                      "Redirect target saved",
+                    )
+                  }
+                  className="sm:max-w-xs"
+                >
+                  {meta.aliases.map((alias) => (
+                    <option key={alias} value={alias}>
+                      {alias}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </div>
+            <p className="mt-1.5 text-xs text-slate-400">
+              {meta.aliases.length
+                ? "Blocking only affects the system domain — your own domains keep working."
+                : "Add one of your own domains below to enable blocking or redirecting."}
+            </p>
+          </div>
         </div>
       </section>
 
@@ -606,31 +618,51 @@ export function DomainsManager({
             that points to this server. Addresses still waiting for DNS remain
             attached and are reported clearly.
           </div>
-          {canWrite && (
-            <div className="flex flex-wrap items-center gap-2">
+          {pendingDns.some((name) => dnsFor(name)?.pointed === false) && (
+            <p role="status" className="text-sm text-amber-700">
+              DNS records saved — waiting for verification. Use Check DNS status
+              to check again.
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              disabled={busy !== ""}
+              onClick={() => void checkDns()}
+            >
+              {busy === "check-dns" ? (
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="h-4 w-4" />
+              )}
+              Check DNS status
+            </Button>
+            {canWrite && (
               <Button
                 disabled={busy !== ""}
                 onClick={() =>
                   void act(
                     { action: "ensure-ssl" },
                     "ensure-ssl",
-                    "DNS rechecked — certificate covers every pointed domain",
+                    "DNS and HTTPS setup finished — review any warnings",
                   )
                 }
               >
                 {busy === "ensure-ssl" ? (
                   <LoaderCircle className="h-4 w-4 animate-spin" />
                 ) : (
-                  <RefreshCw className="h-4 w-4" />
+                  <Lock className="h-4 w-4" />
                 )}
-                Recheck DNS &amp; secure
+                Configure DNS &amp; HTTPS
               </Button>
-            </div>
-          )}
-          <p className="text-xs text-slate-400">
-            Installed certificates are shown below on this page. Issuing can
-            take up to a minute. This action re-points connected Cloudflare
-            records where possible, then covers every ready address.
+            )}
+          </div>
+          <p className="text-sm text-slate-500">
+            Check DNS status only reads the current DNS configuration. Configure
+            DNS &amp; HTTPS can create missing records in connected Cloudflare
+            zones and issue or update the certificate for ready addresses.
+            Existing DNS conflicts require a separate change. Certificate
+            issuance can take up to a minute.
           </p>
         </div>
       </section>

@@ -25,7 +25,7 @@ const createSchema = z.object({
 export async function GET() {
   try {
     const session = await requireUser();
-    return ok(await listApiTokens(session.user.username));
+    return ok(await listApiTokens(String(session.user.id)));
   } catch (error) {
     return fail(error);
   }
@@ -38,6 +38,7 @@ export async function POST(request: NextRequest) {
     rateLimit(`profile:tokens:${session.user.id}`, 10, 60_000);
     const created = await createApiToken(
       session.user.username,
+      String(session.user.id),
       createSchema.parse(await request.json()),
     );
     await audit("profile.api_token.created", "success", {
@@ -58,12 +59,12 @@ export async function DELETE(request: NextRequest) {
     const id = String(((await request.json()) as { id?: unknown }).id ?? "");
     if (!/^[0-9a-f-]{36}$/.test(id))
       throw new AppError("INVALID_REQUEST", "Choose a valid token.", 400);
-    await revokeApiToken(session.user.username, id);
+    await revokeApiToken(String(session.user.id), id);
     await audit("profile.api_token.revoked", "success", {
       actor: session.user,
       target: { type: "api-token", id },
     });
-    return ok(await listApiTokens(session.user.username));
+    return ok(await listApiTokens(String(session.user.id)));
   } catch (error) {
     return fail(error);
   }

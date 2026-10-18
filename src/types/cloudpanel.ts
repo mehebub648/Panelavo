@@ -31,6 +31,7 @@ export interface CloudPanelUser {
 export interface CloudPanelSession {
   cookies: Record<string, string>;
   usernameHint?: string;
+  userId?: string;
   cliAuthenticated?: boolean;
   pendingTwoFactor?: boolean;
   twoFactorPath?: string;

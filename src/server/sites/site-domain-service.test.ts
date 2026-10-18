@@ -45,6 +45,7 @@ vi.mock("@/server/sites/site-meta", () => ({
 }));
 
 import {
+  getSiteDomainsForActor,
   getSiteDnsForActor,
   manageSiteDomainsForActor,
   pointSiteDnsForActor,
@@ -97,6 +98,23 @@ describe("actor-aware website domains", () => {
         },
       ],
     });
+  });
+
+  it("reads domain status without changing DNS, certificates or the vhost", async () => {
+    await getSiteDomainsForActor(actor, "site.example.test", "203.0.113.10");
+    expect(mocks.resolveDnsOriginStatus).toHaveBeenCalledWith(
+      actor.user.id,
+      ["site.example.test"],
+      "203.0.113.10",
+    );
+    for (const mutation of [
+      mocks.pointDns,
+      mocks.planSiteSsl,
+      mocks.issueSiteSsl,
+      mocks.manageSiteSection,
+      mocks.setSiteMeta,
+    ])
+      expect(mutation).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(
@@ -426,7 +444,7 @@ describe("actor-aware website domains", () => {
     expect(result.meta).toEqual(
       expect.objectContaining({ aliases: ["www.example.test"] }),
     );
-    expect(result.warnings.at(-1)).toContain("Recheck DNS & secure");
+    expect(result.warnings.at(-1)).toContain("Configure DNS & HTTPS");
     expect(errorLog).toHaveBeenCalledOnce();
   });
 

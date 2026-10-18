@@ -268,9 +268,9 @@ export async function revokeUserSession(
   await saveSessions();
 }
 
-export async function revokeOtherUserSessions(
+async function revokeMatchingSessions(
   username: string,
-  currentId: string,
+  currentId?: string,
 ) {
   await ensureLoaded();
   for (const [id, record] of sessions) {
@@ -279,6 +279,14 @@ export async function revokeOtherUserSessions(
       sessions.delete(id);
   }
   await saveSessions();
+}
+
+export function revokeOtherUserSessions(username: string, currentId: string) {
+  return revokeMatchingSessions(username, currentId);
+}
+
+export function revokeAllUserSessions(username: string) {
+  return revokeMatchingSessions(username);
 }
 
 export async function destroySession() {

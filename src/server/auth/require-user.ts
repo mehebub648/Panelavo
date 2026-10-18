@@ -24,6 +24,13 @@ const requireUserForRender = cache(async (allowDuringUpdate: boolean) => {
     const user = await decorateUser(
       await getCloudPanelClient().getCurrentUser(session.record.cloudPanel),
     );
+    const ownerId = session.record.cloudPanel.userId ?? session.record.user?.id;
+    if (!ownerId || String(user.id) !== String(ownerId))
+      throw new AppError(
+        "SESSION_EXPIRED",
+        "Your session has expired. Please sign in again.",
+        401,
+      );
     await updateSession(session.id, { user });
     return { ...session, user };
   } catch (error) {

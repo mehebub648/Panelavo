@@ -170,7 +170,7 @@ export async function manageSiteDomainsForActor(
     } catch (error) {
       console.error(`Let's Encrypt issuance failed for ${domain}:`, error);
       warnings.push(
-        'The domain is attached, but HTTPS could not be updated. Fix any DNS warning, then use "Recheck DNS & secure" to retry.',
+        'The domain is attached, but HTTPS could not be updated. Fix any DNS warning, then use "Configure DNS & HTTPS" to retry.',
       );
     }
   } else if (input.action === "remove-alias") {

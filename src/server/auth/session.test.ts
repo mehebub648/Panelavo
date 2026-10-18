@@ -5,6 +5,8 @@ import {
   clearSessionStoreForTests,
   listUserSessions,
   revokeUserSession,
+  revokeAllUserSessions,
+  revokeOtherUserSessions,
   updateSession,
 } from "./session";
 
@@ -17,8 +19,8 @@ vi.mock("node:fs/promises", () => ({
 }));
 vi.mock("next/headers", () => ({ cookies: vi.fn(), headers: vi.fn() }));
 vi.mock("@/server/settings/store", () => ({ getSecuritySettings: vi.fn() }));
-const record = () => ({
-  cloudPanel: { cookies: {}, usernameHint: "alice" },
+const record = (username = "alice") => ({
+  cloudPanel: { cookies: {}, usernameHint: username },
   expiresAt: Date.now() + 60_000,
 });
 function deferred<T>() {
@@ -97,4 +99,42 @@ it("cleans failed writes and retries persistence on the next refresh", async () 
   await updateSession("one", {});
   expect(rm).toHaveBeenCalledTimes(1);
   expect(rename).toHaveBeenCalledTimes(2);
+});
+
+it("revokes and persists every matching session, including pending MFA, without affecting another account", async () => {
+  vi.mocked(readFile).mockResolvedValue(
+    JSON.stringify({
+      one: record(),
+      pending: { ...record(), twoFactorPending: true },
+      other: record("bob"),
+    }),
+  );
+  await revokeAllUserSessions("ALICE");
+  expect(await listUserSessions("alice", "one")).toEqual([]);
+  expect(
+    (await listUserSessions("bob", "other")).map((item) => item.id),
+  ).toEqual(["other"]);
+  const saved = JSON.parse(String(vi.mocked(writeFile).mock.calls[0][1]));
+  expect(Object.keys(saved)).toEqual(["other"]);
+});
+
+it("keeps the current session when revoking other devices", async () => {
+  await revokeOtherUserSessions("ALICE", "one");
+  expect(
+    (await listUserSessions("alice", "one")).map((item) => item.id),
+  ).toEqual(["one"]);
+});
+
+it("does not resurrect a session revoked by an administrator during refresh", async () => {
+  await listUserSessions("alice", "one");
+  const settings = deferred<Awaited<ReturnType<typeof getSecuritySettings>>>();
+  vi.mocked(getSecuritySettings).mockReturnValueOnce(settings.promise);
+  const refreshing = updateSession("one", {});
+  await vi.waitFor(() => expect(getSecuritySettings).toHaveBeenCalled());
+  await revokeAllUserSessions("alice");
+  settings.resolve({ sessionLifetimeMinutes: 60 } as Awaited<
+    ReturnType<typeof getSecuritySettings>
+  >);
+  await refreshing;
+  expect(await listUserSessions("alice", "one")).toEqual([]);
 });

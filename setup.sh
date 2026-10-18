@@ -1254,11 +1254,12 @@ fi
 # 13. Health check + summary
 # ---------------------------------------------------------------------------
 log "Waiting for the panel to come up ..."
+HEALTH=""
 for _ in $(seq 1 30); do
   if curl -fsS -o /dev/null "http://127.0.0.1:${APP_PORT}/api/health/ready"; then HEALTH=ok; break; fi
   sleep 2
 done
-[ "${HEALTH:-}" = "ok" ] || warn "panelavo did not become ready on its private port ${APP_PORT} — check 'pm2 logs panelavo' as ${SITE_USER}."
+[ "${HEALTH}" = "ok" ] || die "panelavo did not become ready on its private port ${APP_PORT} — setup is incomplete; check 'pm2 logs panelavo' as ${SITE_USER}."
 
 cat <<EOF
 

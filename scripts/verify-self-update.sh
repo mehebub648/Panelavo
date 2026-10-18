@@ -25,7 +25,12 @@ PATH="${TEST_DIR}/missing" "${BASH_BIN}" -c 'set -e; abort() { echo "$1" >&2; ex
 grep -Fq 'PM2 is unavailable' "${TEST_DIR}/error"
 grep -Fq '"${PM2_BIN}" save' "${SCRIPT}"
 grep -Fq '"${PM2_BIN}" startOrReload "${APP_ROOT}/ecosystem.config.js" --only panelavo' "${SCRIPT}"
+grep -Fq '/usr/bin/setsid' "${ROOT}/src/server/updates/panel-updater.ts"
+grep -Fq 'http://127.0.0.1:10443/api/health/ready' "${SCRIPT}"
+grep -Fq -- '--exclude .data --exclude .env.local' "${SCRIPT}"
+grep -Fq 'write_journal activating' "${SCRIPT}"
 preflight_line="$(grep -n '^PM2_BIN=' "${SCRIPT}" | cut -d: -f1)"
 clone_line="$(grep -n '^/usr/bin/git clone' "${SCRIPT}" | cut -d: -f1)"
 [ "${preflight_line}" -lt "${clone_line}" ]
+"${BASH_BIN}" "${ROOT}/scripts/test-self-update-recovery.sh"
 echo 'Self-update PM2 preflight and reload checks passed.'

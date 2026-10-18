@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import type { PanelRole } from "@/types/cloudpanel";
 import { requireUser } from "@/server/auth/require-user";
+import { revokeAllUserSessions } from "@/server/auth/session";
 import { cloudRoleFor, setPanelAdmin } from "@/server/auth/panel-roles";
 import { createUserInvitation } from "@/server/auth/user-invitation";
 import { panelActorFromSession } from "@/server/auth/site-access";
@@ -77,11 +78,16 @@ export async function POST(request: NextRequest) {
         )
       : undefined;
     await client.manageUser(session.record.cloudPanel, body);
+    const revokeCredentials =
+      ["reset-password", "delete"].includes(action) ||
+      (action === "update" && body.status === false);
+    if (mutationTarget && revokeCredentials) {
+      await revokeAllUserSessions(mutationTarget.username);
+      await revokeAllMcpConnections(mutationTarget.id, mutationTarget.username);
+    }
+    if (mutationTarget) await revokeFleetAuthorizationForUser(mutationTarget);
     if (panelRole) await setPanelAdmin(username, panelRole === "admin");
     if (action === "delete") await setPanelAdmin(username, false);
-    if (mutationTarget && ["reset-password", "delete"].includes(action))
-      await revokeAllMcpConnections(mutationTarget.id, mutationTarget.username);
-    if (mutationTarget) await revokeFleetAuthorizationForUser(mutationTarget);
     return ok({});
   } catch (error) {
     return fail(error);

@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
 import React from "react";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { DomainsManager } from "./domains-manager";
 
 const routerMocks = vi.hoisted(() => ({ refresh: vi.fn() }));
@@ -10,11 +19,174 @@ const routerMocks = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: routerMocks.refresh }),
 }));
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+}));
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+const unverifiedData = {
+  meta: {
+    id: 21001,
+    category: "personal",
+    aliases: ["example.com"],
+    block: "none",
+  },
+  serverIp: "203.0.113.10",
+  dns: [
+    { name: "site.example.test", ip: "203.0.113.10", pointed: true },
+    { name: "example.com", ip: null, pointed: false },
+  ],
+};
+const domainResponse = (data = unverifiedData) => ({
+  json: async () => ({ success: true, data }),
+});
+
+describe("DNS checks and changes", () => {
+  it.each([true, false])(
+    "checks DNS without writing, with canWrite=%s",
+    async (canWrite) => {
+      const fetchMock = vi.fn().mockResolvedValue(domainResponse());
+      vi.stubGlobal("fetch", fetchMock);
+      render(<DomainsManager domain="site.example.test" canWrite={canWrite} />);
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Check DNS status" }),
+      );
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+      expect(
+        fetchMock.mock.calls.every(
+          ([url, options]) =>
+            url === "/api/sites/site.example.test/domains" && !options.method,
+        ),
+      ).toBe(true);
+      expect(routerMocks.refresh).not.toHaveBeenCalled();
+      expect(
+        Boolean(
+          screen.queryByRole("button", { name: "Configure DNS & HTTPS" }),
+        ),
+      ).toBe(canWrite);
+    },
+  );
+
+  it("keeps a saved record pending until a real lookup verifies it", async () => {
+    let finishVerification!: (value: unknown) => void;
+    const verification = new Promise((resolve) => {
+      finishVerification = resolve;
+    });
+    const verifiedData = {
+      ...unverifiedData,
+      dns: unverifiedData.dns.map((entry) => ({ ...entry, pointed: true })),
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(domainResponse())
+      .mockResolvedValueOnce({
+        json: async () => ({
+          success: true,
+          data: {
+            zoneId: "zone-1",
+            credentialId: "credential-1",
+            serverIp: "203.0.113.10",
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        json: async () => ({ success: true, data: { changed: true } }),
+      })
+      .mockReturnValueOnce(verification)
+      .mockResolvedValueOnce(domainResponse(verifiedData));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DomainsManager domain="site.example.test" canWrite={true} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Point to this server" }),
+    );
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    const row = screen.getByText("example.com").closest("li")!;
+    expect(
+      within(row).getByText("DNS record saved — waiting for verification"),
+    ).toBeVisible();
+    expect(
+      within(row).queryByText("Points directly here"),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      finishVerification(domainResponse());
+    });
+    expect(
+      within(row).queryByText("Points directly here"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "waiting for verification",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Check DNS status" }));
+    expect(await within(row).findByText("Points directly here")).toBeVisible();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.filter(([, options]) => options?.method === "POST"),
+    ).toHaveLength(1);
+  });
+
+  it("uses the explicit configuration action for DNS and HTTPS changes", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(domainResponse());
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DomainsManager domain="site.example.test" canWrite={true} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Configure DNS & HTTPS" }),
+    );
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][1].method).toBe("POST");
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      action: "ensure-ssl",
+    });
+  });
+
+  it("reports a failed confirmed DNS replacement without claiming it was saved", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        domainResponse({
+          ...unverifiedData,
+          dns: [{ name: "example.com", ip: "198.51.100.2", pointed: false }],
+        }),
+      )
+      .mockResolvedValueOnce({
+        json: async () => ({
+          success: true,
+          data: {
+            zoneId: "zone-1",
+            credentialId: "credential-1",
+            serverIp: "203.0.113.10",
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        json: async () => ({
+          success: false,
+          error: { message: "DNS provider unavailable" },
+        }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DomainsManager domain="site.example.test" canWrite={true} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Point to this server" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("DNS provider unavailable"),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Check DNS status" }),
+    ).toBeEnabled();
+  });
 });
 
 describe("website domains", () => {
@@ -50,9 +222,7 @@ describe("website domains", () => {
       });
     vi.stubGlobal("fetch", fetchMock);
 
-    render(
-      <DomainsManager domain="site-21001.example.test" canWrite={true} />,
-    );
+    render(<DomainsManager domain="site-21001.example.test" canWrite={true} />);
 
     expect(
       await screen.findByText("CloudPanel is temporarily unavailable."),

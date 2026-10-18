@@ -67,7 +67,10 @@ jobs:
           php scripts/cloudpanel-bridge.php --self-test-endpoints
 
       - name: Validate shell syntax
-        run: bash -n setup.sh scripts/self-update.sh scripts/verify-broker-contract.sh
+        run: bash -n setup.sh scripts/self-update.sh scripts/verify-self-update.sh scripts/test-self-update-recovery.sh scripts/verify-broker-contract.sh
+
+      - name: Verify panel update recovery
+        run: bash scripts/verify-self-update.sh
 
       - name: Verify privilege-broker contract
         run: bash scripts/verify-broker-contract.sh

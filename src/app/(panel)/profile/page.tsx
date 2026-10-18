@@ -16,7 +16,7 @@ export default async function ProfilePage() {
   const [sessions, security, tokens] = await Promise.all([
     listUserSessions(session.user.username, session.id),
     getSecuritySettings(),
-    listApiTokens(session.user.username),
+    listApiTokens(String(session.user.id)),
   ]);
   return (
     <div className="mx-auto w-full max-w-3xl space-y-5">

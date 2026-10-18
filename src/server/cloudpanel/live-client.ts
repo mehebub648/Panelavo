@@ -660,6 +660,7 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     const session: CloudPanelSession = {
       cookies: {},
       usernameHint: result.user.username,
+      userId: String(result.user.id),
       cliAuthenticated: true,
     };
     if (result.user.mfa)
@@ -674,6 +675,12 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     session: CloudPanelSession;
     code: string;
   }): Promise<CloudPanelLoginResult> {
+    if (!input.session.userId)
+      throw new AppError(
+        "SESSION_EXPIRED",
+        "The verification challenge has expired. Sign in again.",
+        401,
+      );
     const username = this.sessionUser(input.session);
     const result = await this.bridge({
       action: "mfa",
@@ -684,6 +691,12 @@ export class LiveCloudPanelClient implements CloudPanelClient {
       throw new AppError(
         "INVALID_TWO_FACTOR_CODE",
         "That verification code is not valid.",
+        401,
+      );
+    if (String(result.user.id) !== input.session.userId)
+      throw new AppError(
+        "SESSION_EXPIRED",
+        "The verification challenge has expired. Sign in again.",
         401,
       );
     return {

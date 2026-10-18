@@ -8,10 +8,17 @@ DATA_DIR="${PANEL_DATA_DIR:-${APP_ROOT}/.data}"
 STATE_FILE="${DATA_DIR}/update-state.json"
 LOG_FILE="${DATA_DIR}/update.log"
 LOCK_DIR="${DATA_DIR}/update.lock"
+RECOVERY_DIR="${DATA_DIR}/previous-release"
+RECOVERY_NEXT_DIR="${DATA_DIR}/previous-release.next"
+RECOVERY_JOURNAL="${DATA_DIR}/update-recovery.json"
 TEMP_DIR=""
 LOCK_ACQUIRED=false
+ACTIVATED=false
 BROKER_PATH="/usr/local/libexec/panelavo/panelavo-broker"
 FAILURE_MESSAGE=""
+PREVIOUS_COMMIT=""
+PREVIOUS_VERSION=""
+TARGET_COMMIT=""
 
 mkdir -p "${DATA_DIR}"
 exec >>"${LOG_FILE}" 2>&1
@@ -22,22 +29,118 @@ let old = {}; try { old = JSON.parse(fs.readFileSync(process.env.STATE_FILE, 'ut
 let version = 'unknown'; try { version = JSON.parse(fs.readFileSync(process.env.APP_ROOT + '/package.json', 'utf8')).version; } catch {}
 const next = { ...old, status: process.env.STATUS, currentVersion: version, repository: process.env.REPOSITORY, branch: process.env.BRANCH, logFile: process.env.APP_ROOT + '/.data/update.log' };
 if (process.env.ERROR_TEXT) next.error = process.env.ERROR_TEXT; else delete next.error;
-if (process.env.STATUS === 'updating') next.startedAt ||= new Date().toISOString();
+if (process.env.STATUS === 'updating') {
+  next.startedAt ||= new Date().toISOString();
+  delete next.completedAt; delete next.recoveryStatus; delete next.recoveryError;
+}
 if (process.env.STATUS === 'complete' || process.env.STATUS === 'failed') next.completedAt = new Date().toISOString();
 fs.writeFileSync(process.env.STATE_FILE + '.tmp', JSON.stringify(next), { mode: 0o600 });
 fs.renameSync(process.env.STATE_FILE + '.tmp', process.env.STATE_FILE);
 NODE
 }
 cleanup() { [ -n "${TEMP_DIR}" ] && rm -rf "${TEMP_DIR}"; [ "${LOCK_ACQUIRED}" = true ] && rmdir "${LOCK_DIR}" 2>/dev/null || true; }
-failed() { code=$?; write_state failed "${FAILURE_MESSAGE:-Update failed. Review ${LOG_FILE}.}" || true; cleanup; exit "$code"; }
+write_recovery_state() {
+  STATUS="$1" ERROR_TEXT="$2" RECOVERY_STATUS="$3" RECOVERY_ERROR="${4:-}" INSTALLED_COMMIT="${5:-}" STATE_FILE="${STATE_FILE}" APP_ROOT="${APP_ROOT}" node <<'NODE'
+const fs = require('node:fs');
+let state = {}; try { state = JSON.parse(fs.readFileSync(process.env.STATE_FILE, 'utf8')); } catch {}
+state.status = process.env.STATUS;
+state.completedAt = new Date().toISOString();
+state.error = process.env.ERROR_TEXT;
+state.recoveryStatus = process.env.RECOVERY_STATUS;
+if (process.env.RECOVERY_ERROR) state.recoveryError = process.env.RECOVERY_ERROR; else delete state.recoveryError;
+if (process.env.INSTALLED_COMMIT) state.installedCommit = process.env.INSTALLED_COMMIT;
+try { state.currentVersion = JSON.parse(fs.readFileSync(process.env.APP_ROOT + '/package.json', 'utf8')).version; } catch {}
+delete state.previousPid;
+fs.writeFileSync(process.env.STATE_FILE + '.tmp', JSON.stringify(state), { mode: 0o600 });
+fs.renameSync(process.env.STATE_FILE + '.tmp', process.env.STATE_FILE);
+NODE
+}
+write_journal() {
+  JOURNAL_STATUS="$1" JOURNAL_ERROR="${2:-}" RECOVERY_JOURNAL="${RECOVERY_JOURNAL}" RECOVERY_DIR="${RECOVERY_DIR}" TARGET_COMMIT="${TARGET_COMMIT}" PREVIOUS_COMMIT="${PREVIOUS_COMMIT}" node <<'NODE'
+const fs = require('node:fs');
+const value = { status: process.env.JOURNAL_STATUS, recoveryPath: process.env.RECOVERY_DIR, targetCommit: process.env.TARGET_COMMIT || undefined, previousCommit: process.env.PREVIOUS_COMMIT || undefined, updatedAt: new Date().toISOString() };
+if (process.env.JOURNAL_ERROR) value.error = process.env.JOURNAL_ERROR;
+fs.writeFileSync(process.env.RECOVERY_JOURNAL + '.tmp', JSON.stringify(value), { mode: 0o600 });
+fs.renameSync(process.env.RECOVERY_JOURNAL + '.tmp', process.env.RECOVERY_JOURNAL);
+NODE
+}
+panel_pid() { "${PM2_BIN}" pid panelavo 2>/dev/null | tail -n 1 | tr -d '[:space:]'; }
+ready_payload_matches() {
+  PAYLOAD="$1" EXPECTED_VERSION="$2" APP_ROOT="${APP_ROOT}" node <<'NODE'
+const fs = require('node:fs');
+const response = JSON.parse(process.env.PAYLOAD || '{}');
+const version = JSON.parse(fs.readFileSync(process.env.APP_ROOT + '/package.json', 'utf8')).version;
+if (response.status !== 'ready' || version !== process.env.EXPECTED_VERSION) process.exit(1);
+NODE
+}
+wait_for_panel() {
+  expected_version="$1" old_pid="$2" attempts="${3:-45}"
+  for _attempt in $(seq 1 "${attempts}"); do
+    current_pid="$(panel_pid || true)"
+    if [[ "${current_pid}" =~ ^[1-9][0-9]*$ ]] && [ "${current_pid}" != "${old_pid}" ]; then
+      if payload="$(/usr/bin/curl --silent --show-error --fail --max-time 3 http://127.0.0.1:10443/api/health/ready 2>/dev/null)"; then
+        if ready_payload_matches "${payload}" "${expected_version}"; then
+          return 0
+        fi
+      fi
+    fi
+    sleep 2
+  done
+  return 1
+}
+mark_update_complete() {
+  INSTALLED_COMMIT="$1" STATE_FILE="${STATE_FILE}" APP_ROOT="${APP_ROOT}" node <<'NODE'
+const fs = require('node:fs'); const state = JSON.parse(fs.readFileSync(process.env.STATE_FILE, 'utf8'));
+state.installedCommit = process.env.INSTALLED_COMMIT; state.remoteCommit = process.env.INSTALLED_COMMIT;
+state.status = 'complete'; state.completedAt = new Date().toISOString();
+try { state.currentVersion = JSON.parse(fs.readFileSync(process.env.APP_ROOT + '/package.json', 'utf8')).version; } catch {}
+delete state.error; delete state.notice; delete state.previousPid; delete state.recoveryStatus; delete state.recoveryError;
+fs.writeFileSync(process.env.STATE_FILE + '.tmp', JSON.stringify(state), { mode: 0o600 });
+fs.renameSync(process.env.STATE_FILE + '.tmp', process.env.STATE_FILE);
+NODE
+}
+recover_previous_release() {
+  original_error="${FAILURE_MESSAGE:-Update failed. Review ${LOG_FILE}.}"
+  failed_pid="$(panel_pid || true)"
+  trap - ERR TERM INT
+  set +e
+  echo "[$(date -Is)] Update activation failed; restoring the previous release"
+  /usr/bin/rsync -a --checksum --no-owner --no-group --delete --exclude .git --exclude .data --exclude .env.local "${RECOVERY_DIR}/" "${APP_ROOT}/"
+  restore_code=$?
+  if [ "${restore_code}" -eq 0 ]; then
+    "${PM2_BIN}" startOrReload "${APP_ROOT}/ecosystem.config.js" --only panelavo
+    restore_code=$?
+  fi
+  if [ "${restore_code}" -eq 0 ]; then
+    wait_for_panel "${PREVIOUS_VERSION}" "${failed_pid}"
+    restore_code=$?
+  fi
+  if [ "${restore_code}" -eq 0 ]; then
+    recovered_error="${original_error} The previous release was restored and is ready."
+    write_journal recovered "${original_error}" || true
+    write_recovery_state failed "${recovered_error}" recovered "" "${PREVIOUS_COMMIT}" || true
+    return 0
+  fi
+  recovery_error="Automatic recovery failed. The preserved release remains at ${RECOVERY_DIR}. Review ${LOG_FILE} before changing the application files."
+  write_journal recovery_failed "${recovery_error}" || true
+  write_recovery_state failed "${original_error} ${recovery_error}" recovery_failed "${recovery_error}" "${PREVIOUS_COMMIT}" || true
+  return 1
+}
+failed() { code=$?; if [ "${ACTIVATED}" = true ]; then recover_previous_release || true; else write_state failed "${FAILURE_MESSAGE:-Update failed. Review ${LOG_FILE}.}" || true; fi; cleanup; exit "$code"; }
 abort() { FAILURE_MESSAGE="$1"; echo "$1"; return 1; }
 trap failed ERR
 trap cleanup EXIT
+trap 'FAILURE_MESSAGE="The update worker was interrupted."; false' TERM INT
 
 [[ "${REPOSITORY}" =~ ^https://[^[:space:]]+\.git$ ]] || abort "The configured update repository is invalid."
 [[ "${BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]] || abort "The configured update branch is invalid."
 [ -d "${APP_ROOT}/.data" ] && [ -f "${APP_ROOT}/package.json" ] || abort "The Panelavo application root is invalid."
-mkdir "${LOCK_DIR}" 2>/dev/null || abort "An update is already running."
+if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
+  # Another worker owns both the lock and the shared state. Do not replace its
+  # status with a failure from this redundant worker.
+  echo "An update is already running."
+  exit 1
+fi
 LOCK_ACQUIRED=true
 write_state updating
 PM2_BIN="$(command -v pm2)" \
@@ -48,6 +151,14 @@ UNWRITABLE_DIR="$(find "${APP_ROOT}" -path "${APP_ROOT}/.data" -prune -o -type d
   || abort "Panelavo could not verify application directory permissions. Run 'sudo bash setup.sh' from a trusted checkout before updating."
 [ -z "${UNWRITABLE_DIR}" ] \
   || abort "Panelavo application files are not writable by the panel site user. Run 'sudo bash setup.sh' from a trusted checkout before updating."
+[ -x /usr/bin/setsid ] || abort "The update worker cannot detach safely because /usr/bin/setsid is unavailable."
+[ -x /usr/bin/curl ] || abort "The update worker cannot verify readiness because /usr/bin/curl is unavailable."
+if [ -f "${RECOVERY_JOURNAL}" ]; then
+  RECOVERY_JOURNAL_STATUS="$(RECOVERY_JOURNAL="${RECOVERY_JOURNAL}" node -e 'const fs=require("node:fs"); try { process.stdout.write(JSON.parse(fs.readFileSync(process.env.RECOVERY_JOURNAL,"utf8")).status || "invalid") } catch { process.stdout.write("invalid") }')"
+  if [ "${RECOVERY_JOURNAL_STATUS}" != complete ] && [ "${RECOVERY_JOURNAL_STATUS}" != recovered ]; then
+    abort "A previous update left recovery status '${RECOVERY_JOURNAL_STATUS}'. Preserve ${RECOVERY_DIR} and inspect ${RECOVERY_JOURNAL} before retrying."
+  fi
+fi
 TEMP_DIR="$(mktemp -d "${DATA_DIR}/update.XXXXXX")"
 SOURCE="${TEMP_DIR}/source"
 echo "[$(date -Is)] Fetching ${REPOSITORY} (${BRANCH})"
@@ -55,7 +166,10 @@ echo "[$(date -Is)] Fetching ${REPOSITORY} (${BRANCH})"
 [ "$(node -p "require('${SOURCE}/package.json').name")" = "panelavo" ] || abort "The configured repository is not a Panelavo release."
 [ -f "${SOURCE}/ecosystem.config.js" ] && [ -f "${SOURCE}/pnpm-lock.yaml" ] || abort "The release is missing required Panelavo application files."
 COMMIT="$(/usr/bin/git -C "${SOURCE}" rev-parse HEAD)"
+TARGET_COMMIT="${COMMIT}"
 CURRENT_VERSION="$(node -p "require('${APP_ROOT}/package.json').version ?? ''")"
+PREVIOUS_VERSION="${CURRENT_VERSION}"
+PREVIOUS_COMMIT="$(STATE_FILE="${STATE_FILE}" node -e 'const fs=require("node:fs"); try { process.stdout.write(JSON.parse(fs.readFileSync(process.env.STATE_FILE,"utf8")).installedCommit || "") } catch {}')"
 RELEASE_VERSION="$(node -p "require('${SOURCE}/package.json').version ?? ''")"
 VERSION_RELATION="$(CURRENT_VERSION="${CURRENT_VERSION}" RELEASE_VERSION="${RELEASE_VERSION}" node <<'NODE'
 const pattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -114,21 +228,35 @@ FAILURE_MESSAGE=""
 
 echo "[$(date -Is)] Installing and building ${COMMIT}"
 (cd "${SOURCE}" && npx -y pnpm@10.12.1 install --frozen-lockfile && npx -y pnpm@10.12.1 build)
+echo "[$(date -Is)] Saving the previous working release"
+rm -rf "${RECOVERY_NEXT_DIR}"
+mkdir -m 700 "${RECOVERY_NEXT_DIR}"
+/usr/bin/rsync -a --no-owner --no-group --delete --exclude .git --exclude .data --exclude .env.local "${APP_ROOT}/" "${RECOVERY_NEXT_DIR}/"
+rm -rf "${RECOVERY_DIR}"
+mv "${RECOVERY_NEXT_DIR}" "${RECOVERY_DIR}"
+chmod 700 "${RECOVERY_DIR}"
+write_journal prepared
+OLD_PID="$(panel_pid)"
+[[ "${OLD_PID}" =~ ^[1-9][0-9]*$ ]] || abort "Panelavo's running PM2 process could not be identified before activation."
 echo "[$(date -Is)] Deploying staged build"
+write_journal activating
+ACTIVATED=true
 /usr/bin/rsync -a --no-owner --no-group --delete --exclude .git --exclude .data --exclude .env.local "${SOURCE}/" "${APP_ROOT}/"
-INSTALLED_COMMIT="${COMMIT}" STATE_FILE="${STATE_FILE}" APP_ROOT="${APP_ROOT}" node <<'NODE'
+STATE_FILE="${STATE_FILE}" APP_ROOT="${APP_ROOT}" node <<'NODE'
 const fs = require('node:fs'); const state = JSON.parse(fs.readFileSync(process.env.STATE_FILE, 'utf8'));
-state.installedCommit = process.env.INSTALLED_COMMIT; state.remoteCommit = process.env.INSTALLED_COMMIT;
 state.status = 'reloading';
 try { state.currentVersion = JSON.parse(fs.readFileSync(process.env.APP_ROOT + '/package.json', 'utf8')).version; } catch {}
-fs.writeFileSync(process.env.STATE_FILE, JSON.stringify(state), { mode: 0o600 });
+delete state.recoveryStatus; delete state.recoveryError;
+fs.writeFileSync(process.env.STATE_FILE + '.tmp', JSON.stringify(state), { mode: 0o600 });
+fs.renameSync(process.env.STATE_FILE + '.tmp', process.env.STATE_FILE);
 NODE
 echo "[$(date -Is)] Reloading Panelavo"
-"${PM2_BIN}" save
-# PM2 terminates the old panel's process tree during reload, including this
-# worker. Clean staging first and let the new process complete the persisted
-# reloading handoff by comparing its PID with previousPid.
-cleanup
-TEMP_DIR=""
-LOCK_ACQUIRED=false
 "${PM2_BIN}" startOrReload "${APP_ROOT}/ecosystem.config.js" --only panelavo
+FAILURE_MESSAGE="Release v${RELEASE_VERSION} did not become ready after reload."
+wait_for_panel "${RELEASE_VERSION}" "${OLD_PID}"
+"${PM2_BIN}" save
+mark_update_complete "${COMMIT}"
+write_journal complete
+ACTIVATED=false
+FAILURE_MESSAGE=""
+echo "[$(date -Is)] Panelavo v${RELEASE_VERSION} is ready"

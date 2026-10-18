@@ -308,7 +308,7 @@ export async function manageDeploymentTokens(
       z.object({ action: z.literal("revoke"), id: z.string().uuid() }).strict(),
     ])
     .parse(input);
-  const tokens = (await listApiTokens(actor.user.username)).filter(
+  const tokens = (await listApiTokens(String(actor.user.id))).filter(
     (token) =>
       token.deployment?.siteId === String(site.id) &&
       token.deployment.ownerUserId === String(actor.user.id),
@@ -321,10 +321,10 @@ export async function manageDeploymentTokens(
   if (operation.action === "revoke") {
     if (!tokens.some((token) => token.id === operation.id))
       throw new AppError("SITE_NOT_FOUND", "Token not found.", 404);
-    await revokeApiToken(actor.user.username, operation.id);
+    await revokeApiToken(String(actor.user.id), operation.id);
     return { tokens: tokens.filter((token) => token.id !== operation.id) };
   }
-  return createApiToken(actor.user.username, {
+  return createApiToken(actor.user.username, String(actor.user.id), {
     name: operation.name,
     scopes: ["deployments:write"],
     expiresInDays: 90,

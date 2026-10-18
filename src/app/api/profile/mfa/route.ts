@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import QRCode from "qrcode";
 import { requireUser } from "@/server/auth/require-user";
-import { updateSession } from "@/server/auth/session";
+import { revokeOtherUserSessions, updateSession } from "@/server/auth/session";
 import {
   beginMfaEnrollment,
   clearMfaEnrollment,
@@ -61,6 +61,7 @@ export async function POST(request: NextRequest) {
       });
       await clearMfaEnrollment(username);
       await updateSession(session.id, { user });
+      await revokeOtherUserSessions(username, session.id);
       await revokeAllMcpConnections(user.id, user.username);
       await revokeFleetAuthorizationForUser(user);
       await audit("profile.mfa.enabled", "success", { actor: user });
@@ -73,6 +74,7 @@ export async function POST(request: NextRequest) {
       });
       await clearMfaEnrollment(username);
       await updateSession(session.id, { user });
+      await revokeOtherUserSessions(username, session.id);
       await revokeAllMcpConnections(user.id, user.username);
       await revokeFleetAuthorizationForUser(user);
       await audit("profile.mfa.disabled", "success", { actor: user });

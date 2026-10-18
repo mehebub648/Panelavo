@@ -71,8 +71,8 @@ export async function planSiteSsl(options: {
     .filter((status) => !status.pointed)
     .map((status) =>
       status.providerError
-        ? `${status.name}: ${status.providerError} It was left out of the SSL certificate. Retry "Recheck DNS & secure" when Cloudflare is available.`
-        : `${status.name} does not publicly reach this server (${serverIp}) yet, so it was left out of the SSL certificate. Fix its DNS, then use "Recheck DNS & secure" to include it.`,
+        ? `${status.name}: ${status.providerError} It was left out of the SSL certificate. Retry "Configure DNS & HTTPS" when Cloudflare is available.`
+        : `${status.name} does not publicly reach this server (${serverIp}) yet, so it was left out of the SSL certificate. Fix its DNS, then use "Configure DNS & HTTPS" to include it.`,
     );
   return { san, unpointed, warnings };
 }

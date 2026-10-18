@@ -67,7 +67,7 @@ it("submits the tested commit, deduplicates it, persists failure, and enforces r
     hooks: [],
     automationEnabled: true,
   });
-  const { token, record } = await createApiToken("admin", {
+  const { token, record } = await createApiToken("admin", "owner", {
     name: "CI",
     scopes: ["deployments:write"],
     deployment: { siteId: "site-1", domain: "site.test", ownerUserId: "owner" },
@@ -110,7 +110,7 @@ it("submits the tested commit, deduplicates it, persists failure, and enforces r
   ).toHaveLength(1);
   const list = await GET(new NextRequest(url, { headers }), context);
   expect((await list.json()).data.jobs).toHaveLength(1);
-  await revokeApiToken("admin", record.id);
+  await revokeApiToken("owner", record.id);
   expect((await GET(new NextRequest(url, { headers }), context)).status).toBe(
     401,
   );

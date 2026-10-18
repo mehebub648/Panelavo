@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,6 +39,11 @@ describe("API tokens", () => {
     process.env.PANEL_DATA_DIR = directory;
     process.env.SESSION_SECRET =
       "test-session-secret-with-at-least-32-characters";
+    live.user.id = "owner-1";
+    live.user.username = "admin";
+    live.user.status = true;
+    live.sites = [{ id: "site-1", domain: "site.test" }];
+    live.beforeUser = undefined;
   });
   afterEach(async () => {
     delete process.env.PANEL_DATA_DIR;
@@ -46,18 +51,65 @@ describe("API tokens", () => {
     await rm(directory, { recursive: true, force: true });
   });
   it("shows the secret once and persists only public metadata", async () => {
-    const created = await createApiToken("admin", {
+    const created = await createApiToken("admin", "owner-1", {
       name: "CI",
       scopes: ["sites:read"],
       expiresInDays: 30,
     });
     expect(created.token).toMatch(/^pnl_/);
-    await expect(listApiTokens("admin")).resolves.toEqual([created.record]);
-    await revokeApiToken("admin", created.record.id);
-    await expect(listApiTokens("admin")).resolves.toEqual([]);
+    await expect(listApiTokens("owner-1")).resolves.toEqual([created.record]);
+    const request = new Request("https://panel.test", {
+      headers: { authorization: `Bearer ${created.token}` },
+    });
+    await expect(
+      authenticateApiToken(request, "sites:read"),
+    ).resolves.toMatchObject({
+      id: created.record.id,
+    });
+    await revokeApiToken("owner-1", created.record.id);
+    await expect(listApiTokens("owner-1")).resolves.toEqual([]);
+  });
+  it.each(["sites:read", "sites:write"] as const)(
+    "rejects a %s token when the username now belongs to a different account",
+    async (scope) => {
+      const { token, record } = await createApiToken("admin", "owner-1", {
+        name: "CI",
+        scopes: [scope],
+      });
+      live.user.id = "replacement-owner";
+      const request = new Request("https://panel.test", {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      await expect(authenticateApiToken(request, scope)).rejects.toMatchObject({
+        status: 401,
+      });
+      await expect(listApiTokens("replacement-owner")).resolves.toEqual([]);
+      await revokeApiToken("replacement-owner", record.id);
+      await expect(listApiTokens("owner-1")).resolves.toEqual([record]);
+    },
+  );
+  it("rejects legacy general tokens without a trustworthy owner ID", async () => {
+    const { token } = await createApiToken("admin", "owner-1", {
+      name: "legacy",
+      scopes: ["sites:read"],
+    });
+    const path = join(directory, "api-tokens.json");
+    const value = JSON.parse(await readFile(path, "utf8")) as {
+      tokens: Array<{ ownerUserId?: string }>;
+    };
+    delete value.tokens[0].ownerUserId;
+    await writeFile(path, JSON.stringify(value));
+    const request = new Request("https://panel.test", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    await expect(
+      authenticateApiToken(request, "sites:read"),
+    ).rejects.toMatchObject({
+      status: 401,
+    });
   });
   it("does not resurrect a token revoked during live authentication", async () => {
-    const { token, record } = await createApiToken("admin", {
+    const { token, record } = await createApiToken("admin", "owner-1", {
       name: "CI",
       scopes: ["sites:read"],
     });
@@ -82,14 +134,14 @@ describe("API tokens", () => {
       status: 401,
     });
     await started;
-    await revokeApiToken("admin", record.id);
+    await revokeApiToken("owner-1", record.id);
     resume();
     await rejected;
     live.beforeUser = undefined;
-    expect(await listApiTokens("admin")).toEqual([]);
+    expect(await listApiTokens("owner-1")).toEqual([]);
   });
   it("restricts deployment tokens to one live site and stable owner", async () => {
-    const { token, record } = await createApiToken("admin", {
+    const { token, record } = await createApiToken("admin", "owner-1", {
       name: "deploy",
       scopes: ["deployments:write"],
       deployment: {
@@ -99,6 +151,12 @@ describe("API tokens", () => {
       },
     });
     expect(record.expiresAt).toBeTruthy();
+    const path = join(directory, "api-tokens.json");
+    const value = JSON.parse(await readFile(path, "utf8")) as {
+      tokens: Array<{ ownerUserId?: string }>;
+    };
+    delete value.tokens[0].ownerUserId;
+    await writeFile(path, JSON.stringify(value));
     const request = new Request("https://panel.test", {
       headers: { authorization: `Bearer ${token}` },
     });
@@ -122,9 +180,9 @@ describe("API tokens", () => {
     live.user.id = "replacement-owner";
     await expect(
       authenticateApiToken(request, "deployments:write", "site.test"),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 401 });
     live.user.id = "owner-1";
-    await revokeApiToken("admin", record.id);
+    await revokeApiToken("owner-1", record.id);
     await expect(
       assertDeploymentTokenActive(record.id, "owner-1", "site-1"),
     ).rejects.toMatchObject({ status: 403 });
