@@ -15,7 +15,9 @@ Keep the returned `serverId` with every action. If several servers could match a
 
 Show each server's returned IP address alongside its name. If IP detection is unavailable, say so; do not guess an IP from the hostname. The authenticated profile tool supplies IP-based connected-account labels. A read-only Panelavo account stays read-only; an account with website-write/create access can use the full website lifecycle. Never elevate an account to complete a task.
 
-Call `panelavo_available_actions` for that server's exact tool names, descriptions, and JSON schemas. Send read-only tools through `panelavo_read_server` and authorized changes through `panelavo_change_server`, using those schemas. Do not invent tool names, argument fields, website IDs, or available capabilities.
+Use the specific website tools exposed by the connection, such as `panelavo_list_sites` or `panelavo_get_site`, with the selected `serverId` and their declared input fields. Tool availability describes supported operations, not permission: the selected server rechecks the account's live access on every call. Do not invent tool names, argument fields, website IDs, or available capabilities.
+
+For an older private connection that exposes only gateway wrappers, call `panelavo_available_actions` for the selected server's exact tool names and schemas, then send read-only actions through `panelavo_read_server` and authorized changes through `panelavo_change_server`. Do not use this legacy flow when concrete tools are available.
 
 ## Website work
 

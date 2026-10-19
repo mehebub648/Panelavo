@@ -40,7 +40,10 @@ import {
 } from "./store";
 import { beginServerLogin, finishServerLogin } from "./login";
 import { disconnectServer, serverCredentials } from "./remote";
-import { createPluginMcpServer } from "./server";
+import {
+  createPluginMcpServer,
+  createPublicPluginMcpServer,
+} from "./server";
 import { pluginHttp } from "./http";
 import { pluginUrls, PLUGIN_COOKIE } from "./config";
 import {
@@ -128,13 +131,23 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
       hostWebsiteRepairs: false,
     },
   });
-  async function upstream(account: Record<string, unknown> = identity()) {
+  async function upstream(
+    account: Record<string, unknown> = identity(),
+    access = { deleteSite: true },
+  ) {
     const writes = vi.fn();
     const handler = createLegacyMcpHandler(() => {
       const server = new McpServer({ name: "sample-panel", version: "1" });
       server.registerTool(
         "panelavo_whoami",
-        { annotations: { readOnlyHint: true } },
+        {
+          annotations: {
+            readOnlyHint: true,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+          },
+        },
         async () => ({
           content: [{ type: "text", text: JSON.stringify(account) }],
           structuredContent: account,
@@ -161,6 +174,62 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
           return { content: [{ type: "text", text: "Changed" }] };
         },
       );
+      server.registerTool(
+        "panelavo_list_sites",
+        {
+          title: "List my websites",
+          description:
+            "List every website this Panelavo user can currently access, including labels, categories, aliases, and uptime state.",
+          annotations: {
+            readOnlyHint: true,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+          },
+        },
+        async () => ({
+          content: [{ type: "text", text: "site.example.test" }],
+          structuredContent: { sites: [{ domain: "site.example.test" }] },
+        }),
+      );
+      if (access.deleteSite)
+        server.registerTool(
+          "panelavo_delete_site",
+          {
+            title: "Delete a website",
+            description:
+              "Permanently delete a website after checking project endpoints. Panelavo asks the signed-in user for a separate, exact-domain confirmation before deletion.",
+            inputSchema: z.object({
+              domain: z
+                .string()
+                .min(1)
+                .max(253)
+                .describe(
+                  "The website's Panelavo system domain or visible domain.",
+                ),
+            }),
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: true,
+              idempotentHint: false,
+              openWorldHint: true,
+            },
+          },
+          async ({ domain }, context) => {
+            const answer = await context.mcpReq.elicitInput({
+              message: `Delete ${domain}?`,
+              requestedSchema: {
+                type: "object",
+                properties: { confirm: { type: "boolean" } },
+                required: ["confirm"],
+              },
+            });
+            if (answer.action !== "accept" || answer.content?.confirm !== true)
+              return { content: [{ type: "text", text: "Cancelled" }] };
+            writes(`delete:${domain}`);
+            return { content: [{ type: "text", text: "Deleted" }] };
+          },
+        );
       return server;
     });
     network.fetch.mockImplementation(
@@ -184,6 +253,35 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     const handler = createLegacyMcpHandler(createPluginMcpServer);
     const client = new Client(
       { name: "test", version: "1" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+    const prompt = vi.fn(async () => ({
+      action: accept ? ("accept" as const) : ("decline" as const),
+      ...(accept ? { content: { confirm: true } } : {}),
+    }));
+    client.setRequestHandler("elicitation/create", prompt);
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`${origin}/connect/openai/mcp`),
+      { fetch: (input, init) => handler(new Request(input, init), auth) },
+    );
+    await client.connect(transport);
+    connections.push(async () => {
+      await transport.terminateSession();
+      await client.close();
+    });
+    return { client, prompt };
+  }
+  async function publicGateway(groupId: string, accept = false) {
+    const auth: AuthInfo = {
+      token: `public-token-${groupId}`,
+      clientId: "public-test-client",
+      scopes: [],
+      resource: new URL(`${origin}/connect/openai/mcp`),
+      extra: { panelavoConnectionGroup: groupId },
+    };
+    const handler = createLegacyMcpHandler(createPublicPluginMcpServer);
+    const client = new Client(
+      { name: "public-test", version: "1" },
       { capabilities: { elicitation: { form: {} } } },
     );
     const prompt = vi.fn(async () => ({
@@ -358,6 +456,88 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
       ).isError,
     ).not.toBe(true);
     expect(writes).toHaveBeenCalledExactlyOnceWith("sample.txt");
+  });
+  it("publishes concrete public tools and dispatches only their fixed upstream action", async () => {
+    const writes = await upstream();
+    const { group } = await createGroup(authorization);
+    const source = remote();
+    await pluginTransaction((s) => {
+      requireGroup(s, group.id).servers.push(source);
+    });
+    const { client, prompt } = await publicGateway(group.id, true);
+    const tools = (await client.listTools()).tools;
+    const names = tools.map((tool) => tool.name);
+    expect(tools).toHaveLength(56);
+    expect(
+      tools
+        .filter(
+          (tool) =>
+            !["panelavo_get_profile", "panelavo_connected_servers"].includes(
+              tool.name,
+            ),
+        )
+        .every(
+          (tool) =>
+            typeof tool.annotations?.readOnlyHint === "boolean" &&
+            typeof tool.annotations.destructiveHint === "boolean" &&
+            typeof tool.annotations.idempotentHint === "boolean" &&
+            typeof tool.annotations.openWorldHint === "boolean",
+        ),
+    ).toBe(true);
+    expect(names).toContain("panelavo_list_sites");
+    expect(names).toContain("panelavo_delete_site");
+    expect(names).not.toContain("panelavo_available_actions");
+    expect(names).not.toContain("panelavo_read_server");
+    expect(names).not.toContain("panelavo_change_server");
+    const deletion = tools.find(
+      (tool) => tool.name === "panelavo_delete_site",
+    )!;
+    expect(deletion.inputSchema).toMatchObject({
+      properties: {
+        serverId: { type: "string", format: "uuid" },
+        domain: { type: "string" },
+      },
+      required: expect.arrayContaining(["serverId", "domain"]),
+    });
+    expect(deletion.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: true,
+    });
+    const listed = await client.callTool({
+      name: "panelavo_list_sites",
+      arguments: { serverId: source.id },
+    });
+    expect(listed.structuredContent).toEqual({
+      sites: [{ domain: "site.example.test" }],
+    });
+    const changed = await client.callTool({
+      name: "panelavo_delete_site",
+      arguments: { serverId: source.id, domain: "site.example.test" },
+    });
+    expect(changed.isError).not.toBe(true);
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(writes).toHaveBeenCalledExactlyOnceWith(
+      "delete:site.example.test",
+    );
+  });
+  it("keeps the full public catalog but refuses actions missing from live permissions", async () => {
+    await upstream(identity(), { deleteSite: false });
+    const { group } = await createGroup(authorization);
+    const source = remote();
+    await pluginTransaction((s) => {
+      requireGroup(s, group.id).servers.push(source);
+    });
+    const { client, prompt } = await publicGateway(group.id, true);
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toContain(
+      "panelavo_delete_site",
+    );
+    const denied = await client.callTool({
+      name: "panelavo_delete_site",
+      arguments: { serverId: source.id, domain: "site.example.test" },
+    });
+    expect(denied.isError).toBe(true);
+    expect(prompt).not.toHaveBeenCalled();
   });
   it("labels accounts with server IPs and preserves opaque profile IDs across reconnect, rename, token and role changes", async () => {
     const account = identity();

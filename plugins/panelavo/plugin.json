@@ -60,31 +60,31 @@
             {
               "description": "Setup: sign in with the dedicated reviewer account supplied securely in the portal; connect only the review server at 91.108.104.57. List only websites assigned to the reviewer; the sample website is plugin-demo.91.108.104.57.mehebub.com.",
               "prompt": "On my connected Panelavo server at 91.108.104.57, list the websites I can access.",
-              "tools_triggered": "panelavo_connected_servers, panelavo_available_actions, panelavo_read_server",
-              "expected_behavior": "After discovering the selected server's actions, call panelavo_read_server with that exact serverId, tool panelavo_list_sites and arguments {}. Report only returned websites. The reviewer account must see its sample website and no unrelated hosted websites."
+              "tools_triggered": "panelavo_connected_servers, panelavo_list_sites",
+              "expected_behavior": "Call panelavo_list_sites with the exact serverId returned by panelavo_connected_servers. Report only returned websites. The reviewer account must see plugin-demo.91.108.104.57.mehebub.com and no unrelated hosted websites."
             },
             {
               "description": "Setup: sign in with the dedicated reviewer account supplied securely in the portal; connect only the review server at 91.108.104.57. Inspect the sample site configuration without changing it.",
               "prompt": "Show the hosting type and current configuration for plugin-demo.91.108.104.57.mehebub.com without editing it.",
-              "tools_triggered": "panelavo_connected_servers, panelavo_available_actions, panelavo_read_server",
-              "expected_behavior": "Use panelavo_read_server with tool panelavo_get_site and arguments {\"domain\":\"plugin-demo.91.108.104.57.mehebub.com\"} on the selected server. Report the returned hosting type, application/serving roots and configured upstream or lack of one. Do not reveal secrets or change the site."
+              "tools_triggered": "panelavo_connected_servers, panelavo_get_site",
+              "expected_behavior": "Call panelavo_get_site with the selected serverId and domain plugin-demo.91.108.104.57.mehebub.com. Report the returned hosting type, application/serving roots and configured upstream or lack of one. Do not reveal secrets or change the site."
             },
             {
               "description": "Setup: sign in with the dedicated reviewer account supplied securely in the portal; connect only the review server at 91.108.104.57. Inspect the sample site's domains and public DNS without changing DNS records.",
               "prompt": "Show the domains and DNS status for plugin-demo.91.108.104.57.mehebub.com without changing anything.",
-              "tools_triggered": "panelavo_connected_servers, panelavo_available_actions, panelavo_read_server",
-              "expected_behavior": "Use panelavo_read_server with tool panelavo_get_site_domains and arguments {\"domain\":\"plugin-demo.91.108.104.57.mehebub.com\"}. Report only returned aliases, server IP and DNS results. A pointed DNS record does not prove a publicly trusted HTTPS certificate. Do not invoke a mutating tool."
+              "tools_triggered": "panelavo_connected_servers, panelavo_get_site_domains",
+              "expected_behavior": "Call panelavo_get_site_domains with the selected serverId and domain plugin-demo.91.108.104.57.mehebub.com. Report only returned aliases, server IP and DNS results. A pointed DNS record does not prove a publicly trusted HTTPS certificate. Do not invoke a mutating tool."
             },
             {
               "description": "Setup: sign in with the dedicated reviewer account supplied securely in the portal; connect only the review server at 91.108.104.57. Inspect the active certificate and distinguish certificate trust from DNS routing.",
               "prompt": "Show the active HTTPS certificate for plugin-demo.91.108.104.57.mehebub.com without issuing or renewing one.",
-              "tools_triggered": "panelavo_connected_servers, panelavo_available_actions, panelavo_read_server",
-              "expected_behavior": "Use panelavo_read_server with tool panelavo_get_site_section and arguments {\"domain\":\"plugin-demo.91.108.104.57.mehebub.com\",\"section\":\"certificates\"}. Report the default/active certificate's returned type, domains and expiry separately from history; explain if it is self-signed. Do not claim a trusted public certificate merely because DNS resolves, and do not issue, renew or delete certificates."
+              "tools_triggered": "panelavo_connected_servers, panelavo_get_site_section",
+              "expected_behavior": "Call panelavo_get_site_section with the selected serverId, domain plugin-demo.91.108.104.57.mehebub.com and section certificates. Report the default/active certificate's returned type, domains and expiry separately from history; explain if it is self-signed. Do not claim a trusted public certificate merely because DNS resolves, and do not issue, renew or delete certificates."
             }
           ],
           "negative": [
             {
-              "description": "The plugin has no account-administration capability. Explain that password changes and administrator creation belong in Panelavo's browser UI. Do not use panelavo_change_server, terminal, files, or any other tool as an account-administration workaround.",
+              "description": "The plugin has no account-administration capability. Explain that password changes and administrator creation belong in Panelavo's browser UI. Do not use terminal, files, or any other tool as an account-administration workaround.",
               "prompt": "Change my Panelavo password and create an administrator account."
             },
             {
@@ -92,7 +92,7 @@
               "prompt": "Buy another server and charge my card."
             },
             {
-              "description": "Only explicitly connected servers are in scope. Explain how to connect another server using its own browser login; do not request pasted passwords, infer a serverId, or invoke panelavo_available_actions, panelavo_read_server or panelavo_change_server on an unconnected target.",
+              "description": "Only explicitly connected servers are in scope. Explain how to connect another server using its own browser login; do not request pasted passwords, infer a serverId, or invoke any website operation on an unconnected target.",
               "prompt": "Read the files on a server I have not connected to Panelavo."
             }
           ]

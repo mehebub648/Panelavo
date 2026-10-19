@@ -14,7 +14,7 @@ Run `node scripts/package-public-plugin.mjs /path/to/panelavo-public-v1.1.2.zip`
 - Public pages: `/connect`, `/connect/support`, `/connect/privacy`, and `/connect/terms` on that host.
 - Icons: actual 512px light and dark PNGs. Starter prompts retain their existing order.
 
-The package contains five distinct read-only cases: identify connected servers, list assigned websites, inspect hosting configuration, inspect domains/DNS, and inspect the active certificate. Three negative cases cover account administration, payments, and unconnected servers. Expectations name exact discovered gateway and downstream tools; no case requests changes to hosted websites.
+The package contains five distinct read-only cases: identify connected servers, list assigned websites, inspect hosting configuration, inspect domains/DNS, and inspect the active certificate. Three negative cases cover account administration, payments, and unconnected servers. Expectations name the concrete operation tools exposed on the public gateway, each with the selected `serverId`; no case requests changes to hosted websites. The public tool catalog includes supported write operations so a read-only review account does not limit the capabilities published for future users. Actual access is still checked against the selected server on every call. Existing private panel-origin clients retain the older discovery/read/change wrappers.
 
 ## Reviewer access and recording
 
