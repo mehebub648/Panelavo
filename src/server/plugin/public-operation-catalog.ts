@@ -441,6 +441,37 @@ function sectionTools(tool: Tool): PublicOperation[] {
   });
 }
 
+const publicDescriptions: Record<string, string> = {
+  panelavo_run_node_install:
+    "Install this website's declared Node.js dependencies using the package manager and lockfile detected by Operations. Runs as the site user in its application root and can replace node_modules. Use only when Operations marks dependency installation ready.",
+  panelavo_run_node_run:
+    "Run one existing package.json script selected from this website's Operations results, using its detected package manager. Runs as the site user in the application root. The script must be ready in Operations; a build script may replace generated application files.",
+  panelavo_run_python_install:
+    "Synchronize this website's detected Python dependency definition into its isolated application environment using the manager selected by Operations. This changes installed application packages; resolve its dependency and virtual-environment blockers first.",
+  panelavo_run_prepare_rootless_migration:
+    "Prepare the single Compose service named by name for migration from rootful Docker to the site user's private rootless daemon. Pull or cold-build its image while the existing rootful website stays online. Requires a ready preparation action and Super Admin authorization.",
+  panelavo_run_cutover_rootless_migration:
+    "Switch this website's fully prepared Compose project from rootful to rootless Docker. Briefly stop the retained rootful containers, journal and translate bind-mount ownership, start the prepared private project, verify health, and restore the rootful project on failure. Super Admin only.",
+  panelavo_run_recover_rootless_migration:
+    "Recover this website after an interrupted rootless migration by restoring its saved numeric-ownership journal and restarting the retained rootful containers. Changes website availability and requires Super Admin authorization. The journal is retained until recovery is verified.",
+  panelavo_recover_recover_rootless_migration:
+    "Restore this website's saved ownership journal and restart its retained rootful containers after an interrupted rootless migration. This controlled recovery affects website availability, requires Super Admin authorization, and retains the journal until recovery succeeds.",
+  panelavo_repair_align_application_port:
+    "Align the verified .env PORT value or Compose host-port mapping shown in Operations with this website's authoritative CloudPanel application port. Keep a timestamped backup and loopback-only published ports. Does not restart the website; ambiguous settings must be resolved first.",
+  panelavo_security_add_ip:
+    "Add the supplied IP value to this website's blocked-IP list and apply its Nginx access rules. Requests from that value are blocked for this website. Inspect its current security settings before adding an entry.",
+  panelavo_security_delete_ip:
+    "Remove one existing value from this website's blocked-IP list and apply its Nginx access rules. Use the exact value returned by security inspection; removing the entry restores access for that value.",
+  panelavo_security_add_bot:
+    "Add the supplied bot name to this website's blocked-bot list and apply its Nginx rules. Use this to block that bot from the selected website after inspecting the current security settings.",
+  panelavo_security_delete_bot:
+    "Remove the supplied existing bot name from this website's blocked-bot list and apply its Nginx rules. Use the exact name returned by security inspection; the bot is no longer blocked by that entry.",
+  panelavo_security_cloudflare:
+    "Toggle CloudPanel's Allow traffic from Cloudflare only setting for this website and apply its Nginx rules. Enabling it blocks direct requests that do not arrive through Cloudflare; disabling it permits normal direct traffic again.",
+  panelavo_update_project_endpoint:
+    "Change one project endpoint to a parent-owned 127.0.0.1 port on the selected connected Panelavo server. This gateway writes to that independently operated server. Active proxy changes verify HTTP health and restore the previous upstream on failure; pending reservations remain private.",
+};
+
 export function publicOperationCatalog(tools: Tool[]) {
   const catalog = new Map(tools.map((tool) => [tool.name, tool]));
   const operations: PublicOperation[] = tools
@@ -599,5 +630,12 @@ export function publicOperationCatalog(tools: Tool[]) {
       throw new Error(`Duplicate public Panelavo tool ${operation.name}.`);
     names.add(operation.name);
   }
-  return operations;
+  return operations.map((operation) => ({
+    ...operation,
+    description: publicDescriptions[operation.name] ?? operation.description,
+    annotations:
+      operation.name === "panelavo_update_project_endpoint"
+        ? { ...operation.annotations, openWorldHint: true }
+        : operation.annotations,
+  }));
 }

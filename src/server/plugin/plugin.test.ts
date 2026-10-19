@@ -633,6 +633,10 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     expect(names).toContain("panelavo_recover_repair_site_acl");
     expect(names).toContain("panelavo_git_resolve_conflict");
     expect(names).toContain("panelavo_save_deploy_hook_plan");
+    expect(
+      tools.find((tool) => tool.name === "panelavo_update_project_endpoint")
+        ?.annotations?.openWorldHint,
+    ).toBe(true);
     expect(names).not.toContain("panelavo_available_actions");
     expect(names).not.toContain("panelavo_read_server");
     expect(names).not.toContain("panelavo_change_server");
