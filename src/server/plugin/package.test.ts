@@ -20,6 +20,34 @@ function storedFiles(archive: Buffer) {
 }
 
 describe("downloadable Panelavo plugin", () => {
+  it("exports a distinct public identity without changing the local package identity", async () => {
+    const connection = {
+      origin: "https://connect.panelavo.cloud",
+      resource: "https://connect.panelavo.cloud/connect/openai/mcp",
+    };
+    const publicFiles = storedFiles(
+      await buildPanelavoPluginZip({
+        ...connection,
+        packageName: "panelavo-cloud",
+      }),
+    );
+    expect(
+      [...publicFiles.keys()].every((name) =>
+        name.startsWith("panelavo-cloud/"),
+      ),
+    ).toBe(true);
+    expect(
+      JSON.parse(
+        publicFiles.get("panelavo-cloud/plugin.json")!.toString("utf8"),
+      ).name,
+    ).toBe("panelavo-cloud");
+    const localFiles = storedFiles(await buildPanelavoPluginZip(connection));
+    expect(
+      JSON.parse(
+        localFiles.get("panelavo-servers/plugin.json")!.toString("utf8"),
+      ).name,
+    ).toBe("panelavo-servers");
+  });
   it("packages one portable plugin with its hosted connection and guidance", async () => {
     const archive = await buildPanelavoPluginZip({
       origin: "https://selected.panel.example",

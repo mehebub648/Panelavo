@@ -2,6 +2,8 @@
 
 Maintain public-upload source in `plugins/panelavo` separately from the working private ChatGPT plugin. The public source contains one portable OAuth/DCR MCP declaration and the Panelavo skill. Never copy a private `.app.json`, non-null `apps` declarations, credentials, tokens, or generated Portal bindings into the author-supplied ZIP. Keep Portal-generated bindings in the saved submission after conversion.
 
+Run `node scripts/package-public-plugin.mjs /path/to/panelavo-public-v1.1.2.zip` after installing the project's dependencies. It reuses the tested archive builder and exports the public internal identity `panelavo-cloud`, while the existing local/private source keeps `panelavo-servers`. Both display as Panelavo. This separate public identity is necessary because OpenAI's existing `panelavo-servers` drafts have an immutable MCP URL on the older panel hostname; changing their URL is rejected. Do not restore the old public endpoint merely to bypass that validation.
+
 ## Confirmed listing
 
 - Plugin: Panelavo, portable package v1.1.2.

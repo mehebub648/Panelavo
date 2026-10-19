@@ -19,8 +19,13 @@ function crc32(input: Buffer) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function zipEntry(name: string, data: Buffer, offset: number) {
-  const fileName = Buffer.from(`panelavo-servers/${name}`, "utf8");
+function zipEntry(
+  name: string,
+  data: Buffer,
+  offset: number,
+  packageName: string,
+) {
+  const fileName = Buffer.from(`${packageName}/${name}`, "utf8");
   const checksum = crc32(data);
   const local = Buffer.alloc(30);
   local.writeUInt32LE(0x04034b50, 0);
@@ -53,7 +58,16 @@ function zipEntry(name: string, data: Buffer, offset: number) {
 export async function buildPanelavoPluginZip(connection: {
   origin: string;
   resource: string;
+  packageName?: string;
 }) {
+  const packageName = connection.packageName ?? "panelavo-servers";
+  if (
+    packageName.length > 64 ||
+    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(packageName)
+  )
+    throw new Error(
+      "The plugin package name must be a contained kebab-case name.",
+    );
   const source = path.join(process.cwd(), "plugins", "panelavo");
   const files = await Promise.all(
     packageFiles.map(async (name) => {
@@ -66,6 +80,7 @@ export async function buildPanelavoPluginZip(connection: {
         data = Buffer.from(`${JSON.stringify(config, null, 2)}\n`);
       } else if (name === "plugin.json") {
         const manifest = JSON.parse(data.toString("utf8")) as {
+          name: string;
           homepage: string;
           extensions: {
             "com.openai": {
@@ -74,6 +89,7 @@ export async function buildPanelavoPluginZip(connection: {
           };
         };
         const base = `${connection.origin}/connect`;
+        manifest.name = packageName;
         manifest.homepage = base;
         Object.assign(manifest.extensions["com.openai"].interface, {
           websiteURL: base,
@@ -91,7 +107,7 @@ export async function buildPanelavoPluginZip(connection: {
   const centralParts: Buffer[] = [];
   let offset = 0;
   for (const file of files) {
-    const entry = zipEntry(file.name, file.data, offset);
+    const entry = zipEntry(file.name, file.data, offset, packageName);
     localParts.push(entry.local);
     centralParts.push(entry.central);
     offset += entry.local.length;
