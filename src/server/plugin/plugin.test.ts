@@ -8,9 +8,14 @@ import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { McpServer, type AuthInfo } from "@modelcontextprotocol/server";
+import {
+  InMemoryTransport,
+  McpServer,
+  type AuthInfo,
+} from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import { createLegacyMcpHandler } from "@/server/mcp/legacy-handler";
+import { operationCommands, operationFixCommands } from "@/schemas/operations";
 
 const network = vi.hoisted(() => ({ json: vi.fn(), fetch: vi.fn() }));
 vi.mock("./network", () => ({
@@ -40,10 +45,9 @@ import {
 } from "./store";
 import { beginServerLogin, finishServerLogin } from "./login";
 import { disconnectServer, serverCredentials } from "./remote";
-import {
-  createPluginMcpServer,
-  createPublicPluginMcpServer,
-} from "./server";
+import { createPluginMcpServer, createPublicPluginMcpServer } from "./server";
+import { publicOperationCatalog } from "./public-operation-catalog";
+import { createPanelavoMcpServer } from "@/server/mcp/server";
 import { pluginHttp } from "./http";
 import { pluginUrls, PLUGIN_COOKIE } from "./config";
 import {
@@ -133,7 +137,7 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
   });
   async function upstream(
     account: Record<string, unknown> = identity(),
-    access = { deleteSite: true },
+    access = { deleteSite: true, recovery: true },
   ) {
     const writes = vi.fn();
     const handler = createLegacyMcpHandler(() => {
@@ -230,6 +234,76 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
             return { content: [{ type: "text", text: "Deleted" }] };
           },
         );
+      if (access.recovery)
+        server.registerTool(
+          "panelavo_run_site_recovery",
+          {
+            title: "Run a controlled website recovery",
+            description:
+              "Run one strict allow-listed recovery: reapply the site-user ACL invariant, restart only this site's private rootless Docker runtime, or recover a journaled rootful-to-rootless migration. Migration recovery remains live Super Admin-only in the broker.",
+            inputSchema: z.object({
+              domain: z
+                .string()
+                .min(1)
+                .max(253)
+                .describe(
+                  "The website's Panelavo system domain or visible domain.",
+                ),
+              action: z.enum([
+                "repair-site-acl",
+                "restart-rootless-runtime",
+                "recover-rootless-migration",
+              ]),
+              timeoutSeconds: z
+                .number()
+                .int()
+                .min(30)
+                .max(1_800)
+                .default(1_800),
+            }),
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: true,
+              idempotentHint: true,
+              openWorldHint: true,
+            },
+          },
+          async ({ domain, action, timeoutSeconds }) => {
+            writes(`${action}:${domain}:${timeoutSeconds}`);
+            return { content: [{ type: "text", text: "Recovered" }] };
+          },
+        );
+      server.registerTool(
+        "panelavo_run_site_operation",
+        {
+          title: "Run a safe website operation",
+          description:
+            "Run an allow-listed Panelavo operation or repair. Inspect operations first and use only a command or fix currently marked ready. Host repairs remain Super Admin-only.",
+          inputSchema: z.object({
+            domain: z
+              .string()
+              .min(1)
+              .max(253)
+              .describe(
+                "The website's Panelavo system domain or visible domain.",
+              ),
+            command: z.enum(operationCommands).optional(),
+            fix: z.enum(operationFixCommands).optional(),
+            script: z.string().max(64).optional(),
+            name: z.string().max(100).optional(),
+          }),
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: true,
+            idempotentHint: false,
+            openWorldHint: true,
+          },
+        },
+        async (argumentsValue) => {
+          writes(JSON.stringify(argumentsValue));
+          return { content: [{ type: "text", text: "Operated" }] };
+        },
+      );
       return server;
     });
     network.fetch.mockImplementation(
@@ -300,6 +374,76 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     });
     return { client, prompt };
   }
+  it("keeps public nested and background dispatch fixed before input filtering", async () => {
+    const canonical = createPanelavoMcpServer({
+      user: {
+        id: "catalog-test",
+        username: "catalog-test",
+        panelRole: "super-admin",
+        role: "admin",
+        canCreateSites: true,
+        status: true,
+      },
+      cloudPanel: { cookies: {} },
+      authentication: "mcp",
+      credentialId: "catalog-test",
+    });
+    const client = new Client({ name: "catalog-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    try {
+      await canonical.connect(serverTransport);
+      await client.connect(clientTransport);
+      const catalog = publicOperationCatalog((await client.listTools()).tools);
+      const dispatch = (name: string, input: Record<string, unknown>) =>
+        catalog.find((operation) => operation.name === name)!.dispatch(input);
+      expect(
+        dispatch("panelavo_domains_add_alias", {
+          domain: "site.example.test",
+          operation: { action: "remove-alias", domain: "alias.example.test" },
+        }),
+      ).toEqual({
+        name: "panelavo_manage_site_domains",
+        arguments: {
+          domain: "site.example.test",
+          operation: { action: "add-alias", domain: "alias.example.test" },
+        },
+      });
+      expect(
+        dispatch("panelavo_file_manager_new_folder", {
+          domain: "site.example.test",
+          section: "backups",
+          operation: { action: "delete", path: "public", name: "folder" },
+        }),
+      ).toEqual({
+        name: "panelavo_manage_site_section",
+        arguments: {
+          domain: "site.example.test",
+          section: "file-manager",
+          operation: { action: "new-folder", path: "public", name: "folder" },
+        },
+      });
+      expect(
+        dispatch("panelavo_run_npm_ci", {
+          domain: "site.example.test",
+          background: true,
+          timeoutSeconds: 60,
+          kind: "backup",
+          command: "compose-down",
+        }),
+      ).toEqual({
+        name: "panelavo_start_site_job",
+        arguments: {
+          domain: "site.example.test",
+          timeoutSeconds: 60,
+          job: { kind: "operation", command: "npm-ci" },
+        },
+      });
+    } finally {
+      await client.close();
+      await canonical.close();
+    }
+  });
   it("keeps browser cookies hashed and upstream credentials encrypted", async () => {
     const first = await createGroup(authorization);
     const second = await createGroup(authorization);
@@ -467,7 +611,7 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     const { client, prompt } = await publicGateway(group.id, true);
     const tools = (await client.listTools()).tools;
     const names = tools.map((tool) => tool.name);
-    expect(tools).toHaveLength(56);
+    expect(tools).toHaveLength(168);
     expect(
       tools
         .filter(
@@ -486,9 +630,23 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     ).toBe(true);
     expect(names).toContain("panelavo_list_sites");
     expect(names).toContain("panelavo_delete_site");
+    expect(names).toContain("panelavo_recover_repair_site_acl");
+    expect(names).toContain("panelavo_git_resolve_conflict");
+    expect(names).toContain("panelavo_save_deploy_hook_plan");
     expect(names).not.toContain("panelavo_available_actions");
     expect(names).not.toContain("panelavo_read_server");
     expect(names).not.toContain("panelavo_change_server");
+    for (const hidden of [
+      "panelavo_start_site_job",
+      "panelavo_run_site_recovery",
+      "panelavo_configure_deploy_hooks",
+      "panelavo_configure_offsite_backup",
+      "panelavo_manage_offsite_backup",
+      "panelavo_manage_site_domains",
+      "panelavo_manage_site_section",
+      "panelavo_run_site_operation",
+    ])
+      expect(names).not.toContain(hidden);
     const deletion = tools.find(
       (tool) => tool.name === "panelavo_delete_site",
     )!;
@@ -511,18 +669,58 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     expect(listed.structuredContent).toEqual({
       sites: [{ domain: "site.example.test" }],
     });
+    const recovered = await client.callTool({
+      name: "panelavo_recover_repair_site_acl",
+      arguments: {
+        serverId: source.id,
+        domain: "site.example.test",
+        timeoutSeconds: 60,
+      },
+    });
+    expect(recovered.isError).not.toBe(true);
+    expect(writes).toHaveBeenCalledWith("repair-site-acl:site.example.test:60");
+    const override = await client.callTool({
+      name: "panelavo_recover_repair_site_acl",
+      arguments: {
+        serverId: source.id,
+        domain: "site.example.test",
+        timeoutSeconds: 60,
+        action: "recover-rootless-migration",
+      },
+    });
+    expect(override.isError).not.toBe(true);
+    expect(writes).toHaveBeenCalledTimes(2);
+    expect(writes).not.toHaveBeenCalledWith(
+      "recover-rootless-migration:site.example.test:60",
+    );
+    const operation = await client.callTool({
+      name: "panelavo_run_npm_ci",
+      arguments: {
+        serverId: source.id,
+        domain: "site.example.test",
+        command: "compose-down",
+      },
+    });
+    expect(operation.isError).not.toBe(true);
+    expect(writes).toHaveBeenCalledWith(
+      JSON.stringify({ domain: "site.example.test", command: "npm-ci" }),
+    );
+    expect(writes).not.toHaveBeenCalledWith(
+      JSON.stringify({
+        domain: "site.example.test",
+        command: "compose-down",
+      }),
+    );
     const changed = await client.callTool({
       name: "panelavo_delete_site",
       arguments: { serverId: source.id, domain: "site.example.test" },
     });
     expect(changed.isError).not.toBe(true);
     expect(prompt).toHaveBeenCalledOnce();
-    expect(writes).toHaveBeenCalledExactlyOnceWith(
-      "delete:site.example.test",
-    );
+    expect(writes).toHaveBeenCalledWith("delete:site.example.test");
   });
   it("keeps the full public catalog but refuses actions missing from live permissions", async () => {
-    await upstream(identity(), { deleteSite: false });
+    await upstream(identity(), { deleteSite: false, recovery: false });
     const { group } = await createGroup(authorization);
     const source = remote();
     await pluginTransaction((s) => {
