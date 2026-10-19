@@ -174,9 +174,9 @@ export function McpSetupGuide({
                 Add Panelavo to ChatGPT
               </h2>
               <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
-                Add this panel as a custom MCP server in ChatGPT, then sign in
-                in your browser. Your Panelavo password and access tokens never
-                need to be pasted into chat.
+                Install the Panelavo plugin, choose Connect, then sign in to
+                your servers in your browser. Your Panelavo password and access
+                tokens never need to be pasted into chat.
               </p>
             </div>
           </div>
@@ -200,37 +200,34 @@ export function McpSetupGuide({
             <Plug className="h-4 w-4 text-panel-600" /> Connect ChatGPT
           </h3>
           <p className="mt-1 text-sm text-slate-500">
-            Use ChatGPT on the web to create your private Panelavo connection.
+            Install once, then connect the servers you want to manage.
           </p>
         </div>
         <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
           <ol className="space-y-5">
-            <NumberedStep number={1} title="Copy the server address">
-              Use this exact address when ChatGPT asks for the MCP server URL.
+            <NumberedStep number={1} title="Install Panelavo">
+              Open the plugin in ChatGPT and choose <b>Install</b>. If it is
+              already installed, continue to Connect.
               <div className="mt-3">
-                {pluginServerUrl ? (
-                  <CopyValue
-                    value={pluginServerUrl}
-                    className="hover:border-panel-300 w-full justify-between rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-700"
+                <Button asChild>
+                  <a
+                    href="https://chatgpt.com/plugins/plugins_6ad50276c7f481918f92695de84dc6e7"
+                    target="_blank"
+                    rel="noopener noreferrer"
                   >
-                    {pluginServerUrl}
-                  </CopyValue>
-                ) : (
-                  <p className="text-xs text-slate-400">
-                    Preparing the secure server address…
-                  </p>
-                )}
+                    <Plug className="h-4 w-4" /> Open Panelavo plugin
+                  </a>
+                </Button>
               </div>
+              <p className="mt-2 text-xs leading-5 text-slate-400">
+                The plugin is currently private. Use a ChatGPT account with
+                access, or use manual setup under Advanced below.
+              </p>
             </NumberedStep>
-            <NumberedStep number={2} title="Add the server in ChatGPT">
-              Open ChatGPT Plugins, choose <b>Add custom MCP server</b>, name it
-              Panelavo, paste the address, and choose <b>OAuth</b>. If ChatGPT
-              asks for a registration method, choose dynamic registration.
-            </NumberedStep>
-            <NumberedStep number={3} title="Create and connect">
-              Review the warning, create and install the private plugin, then
-              choose Connect. The secure browser page lets you add each Panelavo
-              server with its normal sign-in and approve the ChatGPT connection.
+            <NumberedStep number={2} title="Connect your servers">
+              Choose <b>Connect</b> in ChatGPT. On the secure browser page, add
+              each Panelavo server, sign in with your usual account, and approve
+              the connection. Return to ChatGPT to start using Panelavo.
             </NumberedStep>
           </ol>
           <div className="max-w-sm rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-sm leading-6 text-emerald-800">
@@ -246,33 +243,62 @@ export function McpSetupGuide({
 
       <details className="rounded-2xl border border-white/60 bg-white/70 shadow-card backdrop-blur-md">
         <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-4 font-semibold text-slate-700 sm:px-6">
-          <Download className="h-4 w-4 text-panel-600" /> Advanced: Codex
-          desktop or local plugin package
+          <Download className="h-4 w-4 text-panel-600" /> Advanced: manual MCP
+          setup and local plugin
         </summary>
-        <div className="border-t border-slate-200/70 px-5 py-5 text-sm leading-6 text-slate-500 sm:px-6">
-          <p>
-            Download this portable package for Codex desktop or a local plugin
-            marketplace. ChatGPT on the web uses the custom MCP server steps
-            above instead of importing this ZIP.
-          </p>
-          <div className="mt-4">
-            <Button
-              type="button"
-              disabled={downloading}
-              onClick={() => void downloadPlugin()}
-            >
-              {downloading ? (
-                <LoaderCircle className="h-4 w-4 animate-spin" />
+        <div className="space-y-6 border-t border-slate-200/70 px-5 py-5 text-sm leading-6 text-slate-500 sm:px-6">
+          <div>
+            <h4 className="font-semibold text-slate-800">Manual ChatGPT setup</h4>
+            <p className="mt-1">
+              If the plugin is unavailable to your ChatGPT account, open ChatGPT
+              Plugins and choose <b>Add custom MCP server</b>. Name it Panelavo,
+              paste this address, and choose <b>OAuth</b>. If asked, choose
+              dynamic registration. Create and install your private plugin,
+              then choose Connect and complete the browser sign-in.
+            </p>
+            <div className="mt-3">
+              {pluginServerUrl ? (
+                <CopyValue
+                  value={pluginServerUrl}
+                  className="hover:border-panel-300 w-full justify-between rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-700"
+                >
+                  {pluginServerUrl}
+                </CopyValue>
               ) : (
-                <Download className="h-4 w-4" />
+                <p className="text-xs text-slate-400">
+                  Preparing the secure server address…
+                </p>
               )}
-              Download local plugin package
-            </Button>
+            </div>
           </div>
-          <p className="mt-2 text-xs leading-5 text-slate-400">
-            Panelavo verifies that this panel&apos;s hosted connection service
-            is enabled before creating the ZIP.
-          </p>
+          <div>
+            <h4 className="font-semibold text-slate-800">
+              Codex desktop or local plugin
+            </h4>
+            <p>
+              Download this portable package for Codex desktop or a local plugin
+              marketplace. For ChatGPT on the web, use Install → Connect above or
+              the manual setup in this section.
+            </p>
+            <div className="mt-4">
+              <Button
+                type="button"
+                disabled={downloading}
+                onClick={() => void downloadPlugin()}
+              >
+                {downloading ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                Download local plugin package
+              </Button>
+            </div>
+            <p className="mt-2 text-xs leading-5 text-slate-400">
+              Panelavo verifies that this panel&apos;s hosted connection service
+              is enabled before creating the ZIP.
+            </p>
+          </div>
         </div>
       </details>
 

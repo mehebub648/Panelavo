@@ -50,7 +50,7 @@ describe("AI access guide", () => {
     expect(mcpAccessSummary("user").detail).toContain("view-only");
   });
 
-  it("shows the ChatGPT web connection first and keeps the local package advanced", async () => {
+  it("leads with Install and Connect and keeps manual MCP setup collapsed", async () => {
     render(
       <McpSetupGuide
         user={user("admin")}
@@ -60,6 +60,21 @@ describe("AI access guide", () => {
     );
 
     expect(screen.getByText("Add Panelavo to ChatGPT")).toBeInTheDocument();
+    expect(screen.getByText("Install Panelavo")).toBeVisible();
+    expect(screen.getByText("Connect your servers")).toBeVisible();
+    const pluginLink = screen.getByRole("link", { name: "Open Panelavo plugin" });
+    expect(pluginLink).toHaveAttribute(
+      "href",
+      "https://chatgpt.com/plugins/plugins_6ad50276c7f481918f92695de84dc6e7",
+    );
+    expect(pluginLink).toHaveAttribute("target", "_blank");
+    expect(pluginLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getByText(/The plugin is currently private/)).toBeVisible();
+    const advanced = screen.getByText(/Advanced: manual MCP/).closest("details")!;
+    expect(advanced.open).toBe(false);
+    expect(screen.getByText("Manual ChatGPT setup")).not.toBeVisible();
+    fireEvent.click(screen.getByText(/Advanced: manual MCP/));
+    expect(advanced.open).toBe(true);
     expect(
       await screen.findByText("http://localhost:3000/connect/openai/mcp"),
     ).toBeInTheDocument();
@@ -68,7 +83,7 @@ describe("AI access guide", () => {
     expect(
       screen.getByRole("button", { name: "Download local plugin package" }),
     ).toBeEnabled();
-    expect(screen.getByText(/custom MCP server steps/)).toBeInTheDocument();
+    expect(screen.getByText("Manual ChatGPT setup")).toBeVisible();
     expect(screen.getByText(/site 20004/)).toHaveTextContent(
       "site 20004 starts on port 20004",
     );

@@ -1,6 +1,6 @@
 # Production readiness and recovery
 
-Current candidate: Panelavo **0.1.182**, broker protocol **31**. Run one panel process on one host. CloudPanel remains the account and website authority. Existing site IDs and assigned ports are unchanged.
+Current candidate: Panelavo **0.1.183**, broker protocol **31**. Run one panel process on one host. CloudPanel remains the account and website authority. Existing site IDs and assigned ports are unchanged.
 
 ## Supported and tested boundary
 
@@ -54,10 +54,10 @@ The main navigation leads with Websites, AI access and Resources. Other host too
 
 ## ChatGPT and Codex support
 
-ChatGPT web setup uses **Plugins → Add custom MCP server**, the panel's `/connect/openai/mcp` address and OAuth with dynamic registration. The portable ZIP remains available for Codex desktop and local marketplaces; a raw remote-MCP package is not a registered ChatGPT web app. A fresh test of the previous ZIP reproduced a generic ChatGPT web upload rejection; Plugin Creator accepted that same package as a desktop plugin. Do not present ZIP creation as proof of a working web connection.
+AI Access leads with the registered Panelavo web plugin's **Install → Connect** flow. The plugin remains private and requires ChatGPT account access. Manual **Plugins → Add custom MCP server** setup with the panel's `/connect/openai/mcp` address and OAuth dynamic registration remains under Advanced, alongside the portable Codex desktop/local-marketplace ZIP. A raw remote-MCP ZIP is not a registered ChatGPT web app. The fresh private web-plugin acceptance test on 2026-10-19 completed both OAuth screens as `mukut`, listed the target server's websites in ChatGPT, and read a site's details and domains without mutations. Public availability and submission remain separate acceptance steps.
 
 Direct MCP and the portable Panelavo plugin retain OAuth/DCR/PKCE, refresh replay protection, live role/site authorization, server isolation and destructive-action confirmation. The portable package explicitly declares OAuth, dynamic registration and the `panelavo:access` scope. Account security and panel settings stay UI-only. Existing plugin tests verify package structure, tool discovery and server forwarding; the target's existing MCP connection is checked separately from package validation.
 
 The transport and authorization contract follows the [official OpenAI MCP guidance](https://developers.openai.com/api/docs/guides/tools-connectors-mcp). The production dependency audit must pass for the locked release before activation; package updates remain limited to the patched dependency paths identified by that audit.
 
-A plugin ZIP or successful MCP test does not prove a new ChatGPT installation, app-directory acceptance or publication. Existing connections should continue working; new ChatGPT-side installation/OAuth acceptance and public review remain separate acceptance steps. No plugin is published or submitted by this release. VPN, Fleet brokerage, public database exposure, rootful migration and selective datastores remain advanced capabilities with their own acceptance requirements.
+A plugin ZIP or successful MCP test alone does not prove a new ChatGPT installation, app-directory acceptance or publication. The private fresh installation and OAuth acceptance are verified above; public review remains separate. No plugin is published or submitted by this release. VPN, Fleet brokerage, public database exposure, rootful migration and selective datastores remain advanced capabilities with their own acceptance requirements.
