@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { getPanelAddressState } from "@/server/settings/panel-address-store";
+import { getConfiguredPluginOrigin } from "@/server/plugin/origin";
 
 // The panel itself runs inside a CloudPanel site (setup.sh deploys it to
 // /home/<site-user>/htdocs/<panel-domain>), so the basename of the working
@@ -19,7 +20,11 @@ export function getPanelSelfDomain(): string | null {
 }
 
 export function isPanelSelfDomain(domain: string): boolean {
-  return getPanelKnownDomains().includes(domain.trim().toLowerCase());
+  const normalized = domain.trim().toLowerCase();
+  return (
+    getPanelKnownDomains().includes(normalized) ||
+    getConfiguredPluginOrigin()?.hostname.toLowerCase() === normalized
+  );
 }
 
 export function getPanelPublicDomain(): string | null {

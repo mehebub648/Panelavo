@@ -1,0 +1,29 @@
+# Panelavo public plugin preparation
+
+Maintain public-upload source in `plugins/panelavo` separately from the working private ChatGPT plugin. The public source contains one portable OAuth/DCR MCP declaration and the Panelavo skill. Never copy a private `.app.json`, non-null `apps` declarations, credentials, tokens, or generated Portal bindings into the author-supplied ZIP. Keep Portal-generated bindings in the saved submission after conversion.
+
+## Confirmed listing
+
+- Plugin: Panelavo, portable package v1.1.2.
+- Intended publisher: Mehebub Mukut; verify the selected developer identity and saved public name in the submission portal.
+- Countries: all available countries (`publication.countries: []`).
+- Commerce: no payments, purchases, or paid access through the plugin.
+- Endpoint: `https://connect.panelavo.cloud/connect/openai/mcp`.
+- Public pages: `/connect`, `/connect/support`, `/connect/privacy`, and `/connect/terms` on that host.
+- Icons: actual 512px light and dark PNGs. Starter prompts retain their existing order.
+
+The package contains five distinct read-only cases: identify connected servers, list assigned websites, inspect hosting configuration, inspect domains/DNS, and inspect the active certificate. Three negative cases cover account administration, payments, and unconnected servers. Expectations name exact discovered gateway and downstream tools; no case requests changes to hosted websites.
+
+## Reviewer access and recording
+
+The dedicated `panelavo-plugin-review` account on `91.108.104.57` is read-only and assigned only `plugin-demo.91.108.104.57.mehebub.com`. Keep its existing credentials and access instructions in secure portal fields only. Never give reviewers the operator's administrator account. Confirm sign-in, one-site visibility, and the saved draft's cases before submission. The sample site's self-signed certificate is an expected inspection result; do not claim it is publicly trusted or bypass a browser warning.
+
+The motion walkthrough uses actual captured development-preview browser/ChatGPT steps with explanatory title and boundary cards. It is evidence of that captured flow, not a new public installation or a demonstration of write operations. Keep recording provenance with the preparation evidence, verify playback and reviewer access, and host the recording outside the panel release tree. Rehearsal results do not replace testing the exact saved submission.
+
+## Finish the public release
+
+Use the [official submission workflow](https://developers.openai.com/plugins/deploy/submission). Verify all four public pages, the actual recording, ZIP inventory, PNG dimensions, listing limits, review cases, and publication fields before upload. Select the intended organization/project and verified developer identity; reuse the existing eligible public draft where supported rather than creating confusing duplicate private plugins.
+
+After an authorized draft upload, verify imported metadata, connect the declared MCP endpoint through OAuth, complete the exact domain challenge, enter reviewer access securely, and resolve required tool/skill scans. Run five positive and three negative cases on that saved version. The authorized developer must complete legal/policy attestations. Submission for review and publication after approval are separate actions.
+
+After publication, verify the returned public install URL, update AI Access to that URL, and remove its private-availability notice. Do not substitute a private preview URL or claim public availability before approval and publication.

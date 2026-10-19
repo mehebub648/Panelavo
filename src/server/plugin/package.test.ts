@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildPanelavoPluginZip } from "./package";
 
 function storedFiles(archive: Buffer) {
-  const files = new Map<string, string>();
+  const files = new Map<string, Buffer>();
   let offset = 0;
   while (archive.readUInt32LE(offset) === 0x04034b50) {
     const size = archive.readUInt32LE(offset + 18);
@@ -12,7 +12,7 @@ function storedFiles(archive: Buffer) {
     const dataStart = nameStart + nameLength + extraLength;
     files.set(
       archive.subarray(nameStart, dataStart - extraLength).toString("utf8"),
-      archive.subarray(dataStart, dataStart + size).toString("utf8"),
+      archive.subarray(dataStart, dataStart + size),
     );
     offset = dataStart + size;
   }
@@ -29,16 +29,19 @@ describe("downloadable Panelavo plugin", () => {
 
     expect(Array.from(files.keys()).sort()).toEqual(
       [
-        "panelavo-servers/assets/icon.svg",
+        "panelavo-servers/assets/icon.png",
+        "panelavo-servers/assets/icon-dark.png",
         "panelavo-servers/mcp.json",
         "panelavo-servers/plugin.json",
         "panelavo-servers/skills/panelavo/SKILL.md",
       ].sort(),
     );
-    expect(files.get("panelavo-servers/mcp.json")).toContain(
+    expect(files.get("panelavo-servers/mcp.json")!.toString("utf8")).toContain(
       "https://selected.panel.example/connect/openai/mcp",
     );
-    expect(JSON.parse(files.get("panelavo-servers/mcp.json")!)).toMatchObject({
+    expect(
+      JSON.parse(files.get("panelavo-servers/mcp.json")!.toString("utf8")),
+    ).toMatchObject({
       mcpServers: {
         panelavo: {
           extensions: {
@@ -53,12 +56,86 @@ describe("downloadable Panelavo plugin", () => {
         },
       },
     });
-    expect(files.get("panelavo-servers/plugin.json")).toContain(
-      "https://selected.panel.example/connect/privacy",
-    );
-    expect(files.get("panelavo-servers/skills/panelavo/SKILL.md")).toContain(
-      "default application port matches the site id",
-    );
+    expect(
+      files.get("panelavo-servers/plugin.json")!.toString("utf8"),
+    ).toContain("https://selected.panel.example/connect/privacy");
+    expect(
+      files.get("panelavo-servers/skills/panelavo/SKILL.md")!.toString("utf8"),
+    ).toContain("default application port matches the site id");
     expect(archive.readUInt32LE(archive.length - 22)).toBe(0x06054b50);
+  });
+
+  it("keeps public upload metadata portable, complete where confirmed, and free of private bindings", async () => {
+    const files = storedFiles(
+      await buildPanelavoPluginZip({
+        origin: "https://selected.panel.example",
+        resource: "https://selected.panel.example/connect/openai/mcp",
+      }),
+    );
+    const manifest = JSON.parse(
+      files.get("panelavo-servers/plugin.json")!.toString("utf8"),
+    );
+    const openai = manifest.extensions["com.openai"];
+    const listing = openai.interface;
+    expect(manifest.apps).toBeUndefined();
+    expect(openai.apps).toBeUndefined();
+    expect(manifest.hooks).toBeUndefined();
+    expect(files.has("panelavo-servers/.app.json")).toBe(false);
+    expect(files.has("panelavo-servers/.codex-plugin/plugin.json")).toBe(false);
+    expect(listing.shortDescription.length).toBeLessThanOrEqual(30);
+    expect(listing.developerName).toBe("Mehebub Mukut");
+    expect(openai.publication.countries).toEqual([]);
+    expect(openai.publication.release_notes).toContain("Install → Connect");
+    expect(openai.review.commerce).toBe(false);
+    expect(openai.review.demo_recording_url).toBe(
+      "https://connect.panelavo.cloud/panelavo-review-v1.1.2.mp4",
+    );
+    expect(openai.review.test_cases.positive).toHaveLength(5);
+    expect(openai.review.test_cases.negative).toHaveLength(3);
+    for (const test of openai.review.test_cases.positive) {
+      for (const field of [
+        "description",
+        "prompt",
+        "tools_triggered",
+        "expected_behavior",
+      ])
+        expect(test[field]).toEqual(expect.any(String));
+      expect(test.expected_behavior).not.toContain("my sample website");
+    }
+    for (const field of [
+      "websiteURL",
+      "supportURL",
+      "privacyPolicyURL",
+      "termsOfServiceURL",
+    ])
+      expect(listing[field]).toMatch(
+        /^https:\/\/selected\.panel\.example\/connect(?:\/|$)/,
+      );
+    const config = JSON.parse(
+      files.get("panelavo-servers/mcp.json")!.toString("utf8"),
+    );
+    expect(Object.keys(config.mcpServers)).toEqual(["panelavo"]);
+    expect(config.mcpServers.panelavo.headers).toBeUndefined();
+    expect(
+      config.mcpServers.panelavo.extensions["com.openai"].auth.client,
+    ).toEqual({ mode: "dcr" });
+    const icon = files.get(
+      `panelavo-servers/${listing.logo.replace(/^\.\//, "")}`,
+    )!;
+    expect(listing.composerIcon).toBe(listing.logo);
+    expect(icon.subarray(0, 8)).toEqual(
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    );
+    expect(icon.readUInt32BE(16)).toBe(512);
+    expect(icon.readUInt32BE(20)).toBe(512);
+    expect(icon.length).toBeLessThan(5 * 1024 * 1024);
+    expect(listing.composerIconDark).toBe(listing.logoDark);
+    const darkIcon = files.get(
+      `panelavo-servers/${listing.logoDark.replace(/^\.\//, "")}`,
+    )!;
+    expect(darkIcon.subarray(0, 8)).toEqual(icon.subarray(0, 8));
+    expect(darkIcon.readUInt32BE(16)).toBe(512);
+    expect(darkIcon.readUInt32BE(20)).toBe(512);
+    expect(darkIcon.equals(icon)).toBe(false);
   });
 });

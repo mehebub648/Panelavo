@@ -398,6 +398,8 @@ The portable source package remains in `plugins/panelavo` for Codex desktop and 
 
 The plugin connection service uses each source server's existing browser OAuth flow. Live account permissions still apply on every request; passwords remain on those servers. Connections expire after 30 days and can be disconnected in the setup browser or revoked on the originating server's AI Access page. Existing compatible OAuth grants and personal-token clients remain supported by the underlying MCP transport.
 
+The portable v1.1.2 public-review source uses the stable `https://connect.panelavo.cloud/connect/openai/mcp` endpoint, light/dark PNG icons, five read-only review cases, and three negative cases. Public installation still requires OpenAI's saved-draft checks, review, and publication; the current private plugin link is not public availability. See [public review preparation](docs/PLUGIN-PUBLIC-REVIEW.md).
+
 Connected-account labels and the server list include detected server IPs. Read-only accounts remain read-only; website-write accounts can create, host, deploy, edit and delete sites and manage domains, SSL, files, databases, environment, cron and backups within their live permissions. Destructive or disruptive actions retain confirmation.
 
 The service does not call a paid OpenAI API or collect payments. It uses the operator's existing hosting resources; users' ChatGPT/Codex plans and limits still apply. The downloaded ZIP is a private package; it is not a public directory publication.

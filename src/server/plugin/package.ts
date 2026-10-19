@@ -4,7 +4,8 @@ import path from "node:path";
 const packageFiles = [
   "plugin.json",
   "mcp.json",
-  "assets/icon.svg",
+  "assets/icon.png",
+  "assets/icon-dark.png",
   "skills/panelavo/SKILL.md",
 ] as const;
 

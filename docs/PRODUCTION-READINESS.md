@@ -1,6 +1,6 @@
 # Production readiness and recovery
 
-Current candidate: Panelavo **0.1.183**, broker protocol **31**. Run one panel process on one host. CloudPanel remains the account and website authority. Existing site IDs and assigned ports are unchanged.
+Current candidate: Panelavo **0.1.184**, broker protocol **31**. Run one panel process on one host. CloudPanel remains the account and website authority. Existing site IDs and assigned ports are unchanged.
 
 ## Supported and tested boundary
 
@@ -59,5 +59,7 @@ AI Access leads with the registered Panelavo web plugin's **Install → Connect*
 Direct MCP and the portable Panelavo plugin retain OAuth/DCR/PKCE, refresh replay protection, live role/site authorization, server isolation and destructive-action confirmation. The portable package explicitly declares OAuth, dynamic registration and the `panelavo:access` scope. Account security and panel settings stay UI-only. Existing plugin tests verify package structure, tool discovery and server forwarding; the target's existing MCP connection is checked separately from package validation.
 
 The transport and authorization contract follows the [official OpenAI MCP guidance](https://developers.openai.com/api/docs/guides/tools-connectors-mcp). The production dependency audit must pass for the locked release before activation; package updates remain limited to the patched dependency paths identified by that audit.
+
+The v1.1.2 public-review package uses `connect.panelavo.cloud` through the same panel process while retaining original panel-host connections. Listing and review preparation are tracked in [PLUGIN-PUBLIC-REVIEW.md](PLUGIN-PUBLIC-REVIEW.md). A prepared portable ZIP, hosted walkthrough, or successful direct transport test does not make the private install link public; the saved public draft still needs its own connection checks, scans, attestations, review, and publication.
 
 A plugin ZIP or successful MCP test alone does not prove a new ChatGPT installation, app-directory acceptance or publication. The private fresh installation and OAuth acceptance are verified above; public review remains separate. No plugin is published or submitted by this release. VPN, Fleet brokerage, public database exposure, rootful migration and selective datastores remain advanced capabilities with their own acceptance requirements.

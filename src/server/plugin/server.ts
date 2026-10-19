@@ -172,7 +172,7 @@ export function createPluginMcpServer(auth: AuthInfo) {
 const handle = createLegacyMcpHandler(createPluginMcpServer);
 export async function servePluginMcp(request: Request) {
   const urls = pluginUrls(request);
-  const rejected = validateMcpRequestOrigin(request);
+  const rejected = validateMcpRequestOrigin(request, urls);
   if (rejected) return rejected;
   const authenticate = requireBearerAuth({
     verifier: createMcpTokenVerifier({
