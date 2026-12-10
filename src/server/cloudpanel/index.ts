@@ -7,12 +7,10 @@ import { decorateUser, isPanelAdmin } from "@/server/auth/panel-roles";
 import {
   getSiteTypeOverrides,
   isSiteActionAllowed,
-  removeSiteTypeOverride,
   setSiteTypeOverride,
 } from "@/server/sites/site-type-overlay";
-import { getSiteMeta, removeSiteMeta } from "@/server/sites/site-meta";
-import { removeSiteRootOverride } from "@/server/sites/site-root-overlay";
-import { setDeployHooks } from "@/server/deploy/hooks";
+import { getSiteMeta } from "@/server/sites/site-meta";
+import { forgetDeletedSite } from "@/server/sites/site-cleanup";
 import { isPanelSelfDomain } from "@/server/sites/panel-self";
 import { isDatabaseManagerDomain } from "@/server/sites/database-manager";
 import { normalizeOperationsData } from "@/server/sites/site-operations";
@@ -154,12 +152,9 @@ function withPanelRoles(inner: CloudPanelClient): CloudPanelClient {
     deleteSite: async (session, domain) => {
       assertNotPanelSelf(domain);
       await inner.deleteSite(session, domain);
-      await removeSiteTypeOverride(domain).catch(() => undefined);
-      // Release the reserved site id and clean up the system-subdomain DNS
-      // record (best-effort; the site itself is already gone).
-      await removeSiteMeta(domain).catch(() => undefined);
-      await removeSiteRootOverride(domain).catch(() => undefined);
-      await setDeployHooks(domain, []).catch(() => undefined);
+      // Every deletion path (user delete, create rollback, project endpoint)
+      // releases the reserved id and the rest of the site's local state here.
+      await forgetDeletedSite(domain);
     },
     assignSite: async (session, domain) => {
       assertNotPanelSelf(domain);

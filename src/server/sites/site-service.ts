@@ -2,12 +2,10 @@ import type { PanelActor } from "@/server/auth/site-access";
 import { writableSiteForActor } from "@/server/auth/site-access";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
-import { getAllUptimeStates, removeUptime } from "@/server/monitoring/store";
+import { getAllUptimeStates } from "@/server/monitoring/store";
 import { autoDeleteDns } from "@/server/network/auto-dns";
 import { getServerPublicIp } from "@/server/network/server-ip";
 import { getBaseDomain } from "@/server/settings/store";
-import { removeBackupSchedule } from "@/server/backups/schedule";
-import { removeOffsiteDestination } from "@/server/backups/offsite";
 import { secureCreatedSite } from "@/server/sites/initial-site-ssl";
 import {
   getLabelsForSites,
@@ -29,7 +27,6 @@ import {
 } from "@/server/sites/site-meta";
 import {
   getSiteRootOverride,
-  removeSiteRootOverride,
   setSiteRootOverride,
 } from "@/server/sites/site-root-overlay";
 import {
@@ -367,15 +364,8 @@ export async function deleteManagedSite(
       409,
     );
 
+  // The CloudPanel client clears the site's local state after deleting it.
   await client.deleteSite(actor.cloudPanel, domain);
-  await Promise.all([
-    removeSiteMeta(domain).catch(() => undefined),
-    removeSiteRootOverride(domain).catch(() => undefined),
-    removeBackupSchedule(domain).catch(() => undefined),
-    removeOffsiteDestination(domain).catch(() => undefined),
-    removeUptime(domain).catch(() => undefined),
-    removeSiteLabel(domain).catch(() => undefined),
-  ]);
 
   void (async () => {
     try {
