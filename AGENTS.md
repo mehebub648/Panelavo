@@ -42,6 +42,10 @@ The canonical version is in `package.json`. Each logical change increments it an
 
 Self-updates must run as the panel site user, preserve `.data` and `.env.local`, build successfully before deployment, and reload only the `panelavo` PM2 process. Do not give a configurable update repository root privileges. Root-only broker upgrades are installed by `setup.sh`; the in-panel updater must refuse a release before deployment when its declared broker protocol is missing, unhealthy, or incompatible.
 
+## Environments
+
+- **Staging: `91.108.104.57`** (named staging by the user on 2026-12-10; it also hosts real sites and the `connect.panelavo.cloud` gateway, so treat host-wide steps as disruptive). SSH `root@91.108.104.57` with local keys. Panel `https://panel.91.108.104.57.mehebub.com` (custom base domain `mehebub.com`), app root `/home/panelavo/htdocs/panel.91.108.104.57.mehebub.com` (site user `panelavo`, PM2 process `panelavo`). Source checkout `/root/panelavo-release-0.1.227` on branch `codex/site-usability` (`/root/Panelavo` is an old v0.1.114 checkout). Deploy: push, then `cd /root/panelavo-release-0.1.227 && git pull --ff-only && setsid nohup bash setup.sh </dev/null >/root/panelavo-setup-<version>.log 2>&1 &`; check `curl http://127.0.0.1:10443/api/health/ready`. `setup.sh` restarts MySQL and may upgrade Docker/ProxySQL. ProxySQL being inactive is normal there; the gateway is `panelavo-database-gateway`. Pre-deploy backups live in `/root/panelavo-deploy-backups/`.
+
 ## Learned
 
 - Change `.data` stores only through `store.mutate(...)` (both `jsonStore` and `encryptedJsonStore`); a bare `load()` then `save()` loses concurrent updates. Keep slow network checks outside `mutate`.
