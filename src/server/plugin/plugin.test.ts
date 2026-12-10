@@ -673,7 +673,7 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     const { client, prompt } = await publicGateway(group.id, true);
     const tools = (await client.listTools()).tools;
     const names = tools.map((tool) => tool.name);
-    expect(tools).toHaveLength(172);
+    expect(tools).toHaveLength(177);
     expect(names).toContain("panelavo_report_issue");
     expect(
       tools
@@ -697,6 +697,14 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     expect(names).toContain("panelavo_git_resolve_conflict");
     expect(names).toContain("panelavo_save_deploy_hook_plan");
     expect(names).toContain("panelavo_backups_recover");
+    expect(
+      tools.find((tool) => tool.name === "panelavo_cron_jobs_history")
+        ?.annotations,
+    ).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(
+      tools.find((tool) => tool.name === "panelavo_cron_jobs_run")?.annotations
+        ?.readOnlyHint,
+    ).toBe(false);
     expect(
       tools.find((tool) => tool.name === "panelavo_update_project_endpoint")
         ?.annotations?.openWorldHint,

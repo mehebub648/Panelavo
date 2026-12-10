@@ -37,6 +37,7 @@ import {
   type DatabaseGatewaySummary,
 } from "@/components/sites/database-exposure";
 import { EmptyState } from "@/components/ui/empty-state";
+import { CronManager, type CronData } from "@/components/sites/cron-manager";
 import { LogsManager, type LogsData } from "@/components/sites/logs-manager";
 
 type DatabaseItem = DatabaseExposureItem;
@@ -48,7 +49,6 @@ type CertificateItem = {
   default?: boolean;
 };
 type FtpItem = { username: string; home?: string };
-type CronItem = { id: string; expression: string; command: string };
 type Data = Record<string, unknown> & {
   content?: string;
   items?: unknown[];
@@ -1004,138 +1004,12 @@ export function SiteSectionManager({
 
     if (section === "cron-jobs")
       return (
-        <div className="grid gap-5">
-          <section className={card}>
-            <div className="mb-4 flex items-center justify-between gap-3">
-              <h2 className="font-bold">Scheduled jobs</h2>
-              <Button
-                size="sm"
-                onClick={() => setOpenForm(openForm === "cron" ? null : "cron")}
-              >
-                <Plus className="h-4 w-4" /> Add cron job
-              </Button>
-            </div>
-            {((data.items as CronItem[]) ?? []).map((job) => (
-              <div
-                key={job.id}
-                className="group -mx-2 flex justify-between rounded-lg border-b border-slate-100 px-2 py-4 transition-colors hover:bg-slate-50/50"
-              >
-                <div>
-                  <code className="rounded bg-panel-50 px-1.5 py-0.5 text-xs text-panel-700">
-                    {job.expression}
-                  </code>
-                  <p className="mt-1.5 text-sm">{job.command}</p>
-                </div>
-                <button
-                  aria-label={`Delete cron job ${job.expression}`}
-                  className="rounded-lg p-2 opacity-100 transition-opacity hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
-                  onClick={() => act({ action: "delete", id: job.id })}
-                >
-                  <Trash2 className="h-4 w-4 text-red-500" />
-                </button>
-              </div>
-            ))}
-          </section>
-          {openForm === "cron" && (
-            <FormModal title="Add cron job" onClose={() => setOpenForm(null)}>
-              <form
-                className="space-y-4"
-                onSubmit={(e) => {
-                  submit("add", e);
-                  setOpenForm(null);
-                }}
-              >
-                <h2 className="font-bold">Add cron job</h2>
-                <div>
-                  <Label>Schedule</Label>
-                  <Input
-                    name="schedule"
-                    defaultValue="*/5 * * * *"
-                    placeholder="*/5 * * * *"
-                    required
-                  />
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <span className="w-full text-xs font-medium text-slate-500">
-                    Quick schedules
-                  </span>
-                  {[
-                    ["Every 5 minutes", "*/5 * * * *"],
-                    ["Hourly", "0 * * * *"],
-                    ["Daily at midnight", "0 0 * * *"],
-                    ["Weekly", "0 0 * * 0"],
-                  ].map(([label, value]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium hover:bg-panel-50"
-                      onClick={(event) => {
-                        const form = event.currentTarget.closest("form");
-                        const input = form?.elements.namedItem(
-                          "schedule",
-                        ) as HTMLInputElement | null;
-                        if (input) input.value = value;
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <textarea
-                  name="command"
-                  placeholder="php artisan schedule:run"
-                  className="min-h-24 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none ring-panel-500 focus:ring-2"
-                  required
-                />
-                <p className="-mt-2 text-xs text-slate-500">
-                  Enter one command per line. Commands run in order and stop if
-                  one fails.
-                </p>
-                <div className="grid gap-2">
-                  <span className="text-xs font-medium text-slate-500">
-                    Command templates
-                  </span>
-                  {[
-                    [
-                      "Laravel scheduler",
-                      `cd ${data.sitePath ?? "site"} && php artisan schedule:run`,
-                    ],
-                    [
-                      "WordPress cron",
-                      `cd ${data.sitePath ?? "site"} && wp cron event run --due-now`,
-                    ],
-                    [
-                      "Node.js task",
-                      `cd ${data.sitePath ?? "site"} && npm run cron`,
-                    ],
-                  ].map(([label, command]) => (
-                    <button
-                      key={label}
-                      type="button"
-                      className="hover:border-panel-300 rounded-lg border border-slate-200 bg-slate-50 p-3 text-left text-sm hover:bg-panel-50"
-                      onClick={(event) => {
-                        const form = event.currentTarget.closest("form");
-                        const input = form?.elements.namedItem(
-                          "command",
-                        ) as HTMLTextAreaElement | null;
-                        if (input) input.value = command;
-                      }}
-                    >
-                      <b className="block text-xs text-slate-700">{label}</b>
-                      <code className="mt-1 block truncate text-xs text-slate-500">
-                        {command}
-                      </code>
-                    </button>
-                  ))}
-                </div>
-                {feedback}
-                <Button>
-                  <Plus className="h-4 w-4" /> Add job
-                </Button>
-              </form>
-            </FormModal>
-          )}
-        </div>
+        <CronManager
+          domain={domain}
+          initialData={data as CronData}
+          apiBase={apiBase}
+          canWrite={canWrite}
+        />
       );
 
     if (section === "logs")

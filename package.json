@@ -1,6 +1,6 @@
 {
   "name": "panelavo",
-  "version": "0.1.277",
+  "version": "0.1.278",
   "private": true,
   "engines": {
     "node": ">=20.9.0"
@@ -67,7 +67,7 @@
   },
   "packageManager": "pnpm@10.12.1",
   "panelavo": {
-    "brokerProtocolVersion": 37,
+    "brokerProtocolVersion": 38,
     "fleetProtocolVersion": 1
   }
 }

@@ -32,7 +32,7 @@ use App\Site\Updater\StaticSite as StaticSiteUpdater;
 use Symfony\Component\Dotenv\Dotenv;
 
 const CLOUDPANEL_ROOT = '/home/clp/htdocs/app/files';
-const PANELAVO_BROKER_PROTOCOL_VERSION = 37;
+const PANELAVO_BROKER_PROTOCOL_VERSION = 38;
 const PANELAVO_BROKER_MAX_INPUT_BYTES = 100663296;
 const PANELAVO_OPERATION_ROOT = '/var/lib/panelavo/operations';
 const PANELAVO_OPERATION_MAX_RESULT_BYTES = 1048576;
@@ -8537,7 +8537,7 @@ function siteSectionData(Site $site, User $user, string $section): array
             'root' => siteRootPath($site),
         ],
         'cloud-ssh-host' => cloudSshHostIdentity(),
-        'cron-jobs' => ['sitePath' => siteRootPath($site), 'items' => array_map(fn($item) => ['id' => (string) $item->getId(), 'schedule' => $item->getSchedule(), 'command' => $item->getCommand(), 'expression' => $item->getCrontabExpression()], $site->getCronJobs()->toArray())],
+        'cron-jobs' => ['sitePath' => siteRootPath($site), 'items' => array_map('cronJobView', $site->getCronJobs()->toArray())],
         'logs' => (function () use ($site) {
             $listing = siteLogs($site, 'list');
             $files = is_array($listing['files'] ?? null) ? $listing['files'] : [];
@@ -8550,6 +8550,197 @@ function siteSectionData(Site $site, User $user, string $section): array
         })(),
         default => ['site' => publicSite($site)],
     };
+}
+
+/**
+ * A cron command's paused state. CloudPanel has no paused flag, so a paused
+ * job keeps its line in /etc/cron.d with the command commented out: cron
+ * still starts /bin/sh, which ignores the comment. Returns [paused, the
+ * command without the comment mark].
+ */
+function cronCommandState(string $command): array
+{
+    $paused = str_starts_with(ltrim($command), '#');
+    return [$paused, $paused ? ltrim(substr(ltrim($command), 1)) : $command];
+}
+
+/**
+ * The five schedule fields and the command lines joined with &&, or null
+ * when either is invalid. Fields hold only cron syntax (digits, names, *,
+ * commas, slashes, hyphens), and neither can carry a line break, so no input
+ * can add a line to the site's crontab.
+ */
+function cronJobInput(array $operation): ?array
+{
+    if (!is_string($operation['schedule'] ?? null) || !is_string($operation['command'] ?? null)) return null;
+    if (str_contains($operation['schedule'] . $operation['command'], "\0")) return null;
+    $fields = preg_split('/\s+/', trim($operation['schedule'])) ?: [];
+    if (count($fields) !== 5) return null;
+    foreach ($fields as $field) {
+        if (preg_match('#^[0-9A-Za-z*,/-]{1,64}$#', $field) !== 1) return null;
+    }
+    $lines = array_values(array_filter(array_map('trim', preg_split('/\R/', $operation['command']) ?: []), static fn(string $line): bool => $line !== ''));
+    $command = implode(' && ', $lines);
+    if ($lines === [] || count($lines) > 20 || strlen($command) > 10000) return null;
+    return [$fields, $command];
+}
+
+/**
+ * Newest start per job in `journalctl -t CRON -o short-unix -r` output for
+ * $user. $jobs maps job id => the command as cron logs it; a long command may
+ * be logged cut short, so a logged prefix of 200 bytes or more also matches.
+ * Returns [['id' => id, 'startedAt' => Unix time], ...].
+ */
+function cronRunsFromJournal(string $output, string $user, array $jobs): array
+{
+    $pattern = '/^(\d+)(?:\.\d+)? \S+ CRON\[\d+\]: \(' . preg_quote($user, '/') . '\) CMD \((.*)\)$/';
+    $runs = [];
+    foreach (explode("\n", $output) as $line) {
+        if (count($runs) === count($jobs)) break;
+        if (preg_match($pattern, rtrim($line, "\r"), $match) !== 1) continue;
+        foreach ($jobs as $id => $command) {
+            if (isset($runs[$id])) continue;
+            if ($match[2] === $command || (strlen($match[2]) >= 200 && str_starts_with($command, $match[2]))) $runs[$id] = (int) $match[1];
+        }
+    }
+    return array_map(static fn($id, int $at): array => ['id' => (string) $id, 'startedAt' => $at], array_keys($runs), array_values($runs));
+}
+
+/**
+ * A crontab command as cron runs it: an unescaped % ends the command and the
+ * rest is sent on standard input with each further % read as a line break;
+ * \% stands for a literal %. Returns [command, standard input or null].
+ */
+function cronShellCommand(string $command): array
+{
+    $parts = [''];
+    $length = strlen($command);
+    for ($index = 0; $index < $length; $index++) {
+        $character = $command[$index];
+        $last = count($parts) - 1;
+        if ($character === '\\' && ($command[$index + 1] ?? '') === '%') {
+            $parts[$last] .= '%';
+            $index++;
+        } elseif ($character === '%') {
+            $parts[] = '';
+        } else {
+            $parts[$last] .= $character;
+        }
+    }
+    $shell = array_shift($parts);
+    return [$shell, $parts === [] ? null : implode("\n", $parts) . "\n"];
+}
+
+/** A cron job as the panel shows it; a paused job's command is shown without its comment mark. */
+function cronJobView(CronJob $job): array
+{
+    [$paused, $command] = cronCommandState((string) $job->getCommand());
+    return [
+        'id' => (string) $job->getId(),
+        'schedule' => $job->getSchedule(),
+        'command' => $command,
+        'expression' => $job->getCrontabExpression(),
+        'paused' => $paused,
+    ];
+}
+
+/** The cron job with this id when it belongs to $site. */
+function siteCronJob($manager, Site $site, mixed $id): CronJob
+{
+    $job = is_int($id) || (is_string($id) && ctype_digit($id)) ? $manager->getRepository(CronJob::class)->find((int) $id) : null;
+    if (!$job instanceof CronJob || $job->getSite()?->getId() !== $site->getId()) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'That cron job no longer exists. Refresh the list.']);
+    }
+    return $job;
+}
+
+/**
+ * Runs a job's command once now, as cron would: /bin/sh -c as the site user,
+ * from its home folder, with cron's default PATH. Output is capped at 64 KiB
+ * and the run at five minutes.
+ */
+function runCronJobNow(Site $site, string $command): array
+{
+    $home = realSiteDirectory($site);
+    if ($home === null) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $started = microtime(true);
+    [$shell, $input] = cronShellCommand($command);
+    $result = runSiteCommand($site, ['/bin/sh', '-c', $shell], 300, false, ['SHELL' => '/bin/sh', 'PATH' => '/usr/bin:/bin'], $home, $input, 65536);
+    return ['run' => [
+        'exitCode' => $result['code'],
+        'timedOut' => $result['timedOut'],
+        'stdout' => $result['stdout'],
+        'stderr' => $result['stderr'],
+        'durationMs' => (int) round((microtime(true) - $started) * 1000),
+    ]];
+}
+
+/** When cron last started each of the site's jobs in the past eight days, from the system journal. */
+function cronJobRuns(Site $site): array
+{
+    $user = (string) $site->getUser();
+    $journal = array_values(array_filter(['/usr/bin/journalctl', '/bin/journalctl'], 'is_executable'))[0] ?? null;
+    $jobs = [];
+    // Cron logs the shell part of a command (see cronShellCommand()). A paused
+    // job still starts /bin/sh with its commented line, so match the command
+    // without the mark: the last start shown is the last real run.
+    foreach ($site->getCronJobs() as $job) $jobs[(string) $job->getId()] = cronShellCommand(cronCommandState((string) $job->getCommand())[1])[0];
+    if ($journal === null || $jobs === [] || preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user) !== 1) return [];
+    $result = runAsAccount(null, '', [
+        '/usr/bin/timeout', '--signal=KILL', '30s', $journal, '-t', 'CRON', '--since', '-192h', '-r', '-n', '5000', '-o', 'short-unix', '-q', '--no-pager',
+        '--grep', '^\(' . preg_quote($user, '/') . '\) CMD \(',
+    ], '', 30, 8388608);
+    return cronRunsFromJournal($result['stdout'], $user, $jobs);
+}
+
+function runCronSelfTest(): never
+{
+    $assert = static function (bool $condition, string $message): void {
+        if (!$condition) throw new RuntimeException($message);
+    };
+    $assert(cronCommandState('# php artisan schedule:run') === [true, 'php artisan schedule:run'], 'a commented command is paused');
+    $assert(cronCommandState('  #php a') === [true, 'php a'], 'leading space and no gap still pause');
+    $assert(cronCommandState('php a # note') === [false, 'php a # note'], 'a trailing comment does not pause');
+
+    $valid = cronJobInput(['schedule' => ' */5  1-5 * jan mon-fri ', 'command' => "cd /home/site/htdocs/app\r\n\nphp artisan schedule:run\n0"]);
+    $assert($valid === [['*/5', '1-5', '*', 'jan', 'mon-fri'], 'cd /home/site/htdocs/app && php artisan schedule:run && 0'], 'valid input must normalize: ' . json_encode($valid));
+    foreach ([
+        ['schedule' => '* * * *', 'command' => 'true'],
+        ['schedule' => '* * * * * *', 'command' => 'true'],
+        ['schedule' => '* * * * ;rm', 'command' => 'true'],
+        ['schedule' => '* * * * *', 'command' => " \n "],
+        ['schedule' => '* * * * *', 'command' => implode("\n", array_fill(0, 21, 'true'))],
+        ['schedule' => '* * * * *', 'command' => str_repeat('x', 10001)],
+        ['schedule' => '* * * * *', 'command' => "true\0"],
+        ['schedule' => '* * * * *', 'command' => "tr\0ue"],
+        ['schedule' => "* * * * *\0", 'command' => 'true'],
+        ['schedule' => ['*'], 'command' => 'true'],
+        ['schedule' => '* * * * *'],
+    ] as $invalid) {
+        $assert(cronJobInput($invalid) === null, 'invalid input must be refused: ' . json_encode($invalid));
+    }
+
+    $assert(cronShellCommand('php a.php') === ['php a.php', null], 'a plain command has no input');
+    $assert(cronShellCommand('date +\\%F > out') === ['date +%F > out', null], 'an escaped % stays in the command');
+    $assert(cronShellCommand('mail -s hi root%line one%line \\%2') === ['mail -s hi root', "line one\nline %2\n"], 'an unescaped % starts the input');
+    $assert(cronShellCommand('a \\b') === ['a \\b', null], 'other backslashes are kept');
+
+    $long = '/bin/sh -c ' . str_repeat('a', 300);
+    $journal = implode("\n", [
+        '1796942701.917362 host CRON[3]: (site-1) CMD (/bin/sh run.sh > /dev/null 2>&1)',
+        '1796942700.100000 host CRON[2]: (site-10) CMD (php artisan schedule:run)',
+        '1796942600.100000 host CRON[2]: (site-1) CMD (' . substr($long, 0, 250) . ')',
+        '1796942401.803028 host CRON[1]: (site-1) CMD (/bin/sh run.sh > /dev/null 2>&1)',
+        '1796942000.000000 host CRON[1]: (site-1) CMD (php artisan schedule:run)',
+    ]);
+    $runs = cronRunsFromJournal($journal, 'site-1', ['7' => '/bin/sh run.sh > /dev/null 2>&1', '8' => 'php artisan schedule:run', '9' => $long, '10' => 'never']);
+    $assert($runs === [
+        ['id' => '7', 'startedAt' => 1796942701],
+        ['id' => '9', 'startedAt' => 1796942600],
+        ['id' => '8', 'startedAt' => 1796942000],
+    ], 'the newest start per job, for this user only, with long commands matched by prefix: ' . json_encode($runs));
+    echo "Cron job self-test passed.\n";
+    exit(0);
 }
 
 function invalidBrokerRequest(): never
@@ -11866,6 +12057,7 @@ if (($argv[1] ?? '') === '--self-test-scaffold') runFreshSiteScaffoldSelfTest();
 if (($argv[1] ?? '') === '--self-test-git') runGitBrokerSelfTest((string) ($argv[2] ?? ''));
 if (($argv[1] ?? '') === '--self-test-env') runEnvSelfTest();
 if (($argv[1] ?? '') === '--self-test-logs') runSiteLogsSelfTest();
+if (($argv[1] ?? '') === '--self-test-cron') runCronSelfTest();
 if (($argv[1] ?? '') === '--self-test-rootless') runRootlessSelfTest();
 if (($argv[1] ?? '') === '--self-test-datastore') runDatastoreSelfTest();
 if (($argv[1] ?? '') === '--self-test-backups') runBackupSelfTest();
@@ -12745,14 +12937,27 @@ try {
                 $class = $action === 'delete-ssh' ? SshUser::class : FtpUser::class;
                 $entity = $manager->getRepository($class)->findOneBy(['site' => $site, 'userName' => (string) $operation['username']]);
                 if ($entity) { $updater->deleteUser($entity->getUserName()); $manager->remove($entity); }
-            } elseif ($section === 'cron-jobs' && $action === 'add') {
-                $parts = preg_split('/\s+/', trim((string) $operation['schedule']));
-                if (count($parts) !== 5) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $commands = array_values(array_filter(array_map('trim', preg_split('/\R/', (string) ($operation['command'] ?? '')) ?: [])));
-                if (!$commands || count($commands) > 20 || strlen(implode(' && ', $commands)) > 10000) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $entity = new CronJob(); $entity->setSite($site);
-                $entity->setMinute($parts[0]); $entity->setHour($parts[1]); $entity->setDay($parts[2]); $entity->setMonth($parts[3]); $entity->setWeekday($parts[4]);
-                $entity->setCommand(implode(' && ', $commands)); $site->addCronJob($entity); $manager->persist($entity); $updater->updateUserCrontab();
+            } elseif ($section === 'cron-jobs' && in_array($action, ['add', 'edit'], true)) {
+                [$fields, $command] = cronJobInput($operation) ?? respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+                $entity = $action === 'add' ? new CronJob() : siteCronJob($manager, $site, $operation['id'] ?? null);
+                // Editing a paused job keeps it paused.
+                if ($action === 'edit' && cronCommandState((string) $entity->getCommand())[0] && !cronCommandState($command)[0]) $command = '# ' . $command;
+                $entity->setMinute($fields[0]); $entity->setHour($fields[1]); $entity->setDay($fields[2]); $entity->setMonth($fields[3]); $entity->setWeekday($fields[4]);
+                $entity->setCommand($command);
+                if ($action === 'add') { $entity->setSite($site); $site->addCronJob($entity); $manager->persist($entity); }
+                $updater->updateUserCrontab();
+            } elseif ($section === 'cron-jobs' && in_array($action, ['pause', 'resume'], true)) {
+                $entity = siteCronJob($manager, $site, $operation['id'] ?? null);
+                [$paused, $command] = cronCommandState((string) $entity->getCommand());
+                if ($paused !== ($action === 'pause')) {
+                    $entity->setCommand($action === 'pause' ? '# ' . $command : $command);
+                    $updater->updateUserCrontab();
+                }
+            } elseif ($section === 'cron-jobs' && $action === 'run') {
+                $entity = siteCronJob($manager, $site, $operation['id'] ?? null);
+                respond(['ok' => true, 'data' => runCronJobNow($site, cronCommandState((string) $entity->getCommand())[1])]);
+            } elseif ($section === 'cron-jobs' && $action === 'history') {
+                respond(['ok' => true, 'data' => ['runs' => cronJobRuns($site)]]);
             } elseif ($section === 'cron-jobs' && $action === 'delete') {
                 $entity = $manager->getRepository(CronJob::class)->find((int) $operation['id']);
                 if ($entity && $entity->getSite()->getId() === $site->getId()) { $site->removeCronJob($entity); $manager->remove($entity); $updater->updateUserCrontab(); }

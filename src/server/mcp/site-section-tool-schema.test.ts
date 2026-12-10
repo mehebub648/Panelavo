@@ -204,6 +204,16 @@ describe("MCP site-section tool schema", () => {
           schedule: "*/5 * * * *",
           command: "php artisan schedule:run",
         },
+        {
+          action: "edit",
+          id: "12",
+          schedule: "0 3 * * mon-fri",
+          command: "php artisan backup:run",
+        },
+        { action: "pause", id: 12 },
+        { action: "resume", id: 12 },
+        { action: "run", id: 12 },
+        { action: "history" },
         { action: "delete", id: 12 },
       ],
       logs: [
@@ -365,6 +375,14 @@ describe("MCP site-section tool schema", () => {
       schedule: "* * * *",
       command: "echo wrong schedule",
     });
+    rejects("cron-jobs", {
+      action: "edit",
+      id: 12,
+      schedule: "* * * * ;reboot",
+      command: "true",
+    });
+    rejects("cron-jobs", { action: "run" });
+    rejects("cron-jobs", { action: "history", id: 12 });
     rejects("cron-jobs", {
       action: "add",
       schedule: "* * * * *",

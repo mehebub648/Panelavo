@@ -104,7 +104,12 @@ function acquireOperation(
   section: string,
   action: string,
 ) {
-  if (!LONG_RUNNING_SECTIONS.has(section)) return () => undefined;
+  // Running a cron job now can take minutes; its other actions are quick.
+  if (
+    !LONG_RUNNING_SECTIONS.has(section) &&
+    !(section === "cron-jobs" && action === "run")
+  )
+    return () => undefined;
   const key = operationKey(domain);
   const current = inFlightOperations.get(key);
   if (current && current.expiresAt > Date.now())

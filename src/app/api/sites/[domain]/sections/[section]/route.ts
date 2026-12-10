@@ -17,12 +17,13 @@ import {
 
 const readableSections = new Set(["git", "users", "logs", "cron-jobs"]);
 
-function isLogRead(section: string, submitted: unknown) {
+// Actions that only read: a log read, and when each cron job last started.
+function isQuietRead(section: string, submitted: unknown) {
+  if (typeof submitted !== "object" || submitted === null) return false;
+  const action = (submitted as { action?: unknown }).action;
   return (
-    section === "logs" &&
-    typeof submitted === "object" &&
-    submitted !== null &&
-    (submitted as { action?: unknown }).action === "read"
+    (section === "logs" && action === "read") ||
+    (section === "cron-jobs" && action === "history")
   );
 }
 
@@ -69,9 +70,9 @@ async function handlePOST(
       section,
       submitted,
     );
-    // Reading a log changes nothing, and the log viewer polls while it
-    // follows a log, so only failed reads reach the audit log.
-    if (isLogRead(section, submitted)) return ok(data);
+    // Reads change nothing, and the log viewer polls while it follows a
+    // log, so only failed reads reach the audit log.
+    if (isQuietRead(section, submitted)) return ok(data);
     await audit(
       "sites.section.mutated",
       "success",

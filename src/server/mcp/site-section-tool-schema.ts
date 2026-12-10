@@ -573,20 +573,51 @@ const cronCommandSchema = z.string().superRefine((value, context) => {
     });
 });
 
+const cronScheduleSchema = z
+  .string()
+  .refine((value) => {
+    const fields = value.trim().split(/\s+/);
+    return (
+      fields.length === 5 &&
+      fields.every((field) => /^[0-9A-Za-z*,/-]{1,64}$/.test(field))
+    );
+  }, "A cron schedule must contain exactly five cron fields, such as */5 * * * *.");
+
 const cronOperationSchema = limitedOperation(
   z.discriminatedUnion("action", [
     z
       .object({
         action: z.literal("add"),
-        schedule: z
-          .string()
-          .refine(
-            (value) => value.trim().split(/\s+/).length === 5,
-            "A cron schedule must contain exactly five fields.",
-          ),
+        schedule: cronScheduleSchema,
         command: cronCommandSchema,
       })
       .strict(),
+    z
+      .object({
+        action: z.literal("edit"),
+        id: resourceIdSchema,
+        schedule: cronScheduleSchema,
+        command: cronCommandSchema,
+      })
+      .strict()
+      .describe("Replace a job's schedule and command. A paused job stays paused."),
+    z
+      .object({ action: z.literal("pause"), id: resourceIdSchema })
+      .strict()
+      .describe("Stop a job from running without deleting it."),
+    z.object({ action: z.literal("resume"), id: resourceIdSchema }).strict(),
+    z
+      .object({ action: z.literal("run"), id: resourceIdSchema })
+      .strict()
+      .describe(
+        "Run a job's command once now as the site user, the way cron would, and return its exit code and output (5-minute limit, 64 KiB of output).",
+      ),
+    z
+      .object({ action: z.literal("history") })
+      .strict()
+      .describe(
+        "When cron last started each job in the past eight days, read from the system journal. Changes nothing.",
+      ),
     z.object({ action: z.literal("delete"), id: resourceIdSchema }).strict(),
   ]),
 );
@@ -673,7 +704,11 @@ export const siteSectionToolSchema = z
       backupOperationSchema,
       "On-server website backups.",
     ),
-    sectionInput("cron-jobs", cronOperationSchema, "Website cron jobs."),
+    sectionInput(
+      "cron-jobs",
+      cronOperationSchema,
+      "Website cron jobs: add, edit, pause, resume, run once now, delete, or read when each last started (history).",
+    ),
     sectionInput(
       "logs",
       logOperationSchema,

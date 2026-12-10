@@ -70,7 +70,7 @@ const sectionActions = {
   ],
   env: ["save", "upsert"],
   backups: ["delete", "restore", "recover"],
-  "cron-jobs": ["add", "delete"],
+  "cron-jobs": ["add", "edit", "pause", "resume", "run", "history", "delete"],
   logs: ["clear"],
 } as const;
 
@@ -397,6 +397,9 @@ function backgroundJob(start: Tool, kind: "deploy" | "backup") {
   } satisfies PublicOperation;
 }
 
+// Fixed section actions that only read, though the section tool can write.
+const readOnlySectionActions = new Set(["cron-jobs:history"]);
+
 function sectionTools(tool: Tool): PublicOperation[] {
   const source = tool.inputSchema as JsonObject;
   return Object.entries(sectionActions).flatMap(([section, actions]) => {
@@ -420,7 +423,14 @@ function sectionTools(tool: Tool): PublicOperation[] {
               ["operation"],
             )
           : without(sectionSchema, ["section", "operation"]),
-        annotations: annotations(tool),
+        annotations: readOnlySectionActions.has(`${section}:${action}`)
+          ? {
+              ...annotations(tool),
+              readOnlyHint: true,
+              destructiveHint: false,
+              idempotentHint: true,
+            }
+          : annotations(tool),
         sourceNames: [tool.name],
         dispatch: (values) => {
           const { operation: operationValue, ...rest } = values;

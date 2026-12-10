@@ -521,7 +521,7 @@ When clone preserves an existing root ACME directory, its private Git exclusion 
 
 The bounded Git graph uses topological ordering, so branch tips and children appear before their shared parents even when commit timestamps tie.
 
-Authenticated browser section reads support Git refresh, deployment public keys, scheduled jobs and logs with standard JSON errors. Git reads reuse current website access; keys, jobs and logs require live website-write permission. Log contents are read with the section POST action `read` (a byte `offset`, `limit` and `follow` are optional), which is not audited when it succeeds. Other sections are not exposed through this GET endpoint. Connected-server proxy reads retain the same actor-aware service boundary.
+Authenticated browser section reads support Git refresh, deployment public keys, scheduled jobs and logs with standard JSON errors. Git reads reuse current website access; keys, jobs and logs require live website-write permission. Log contents are read with the section POST action `read` (a byte `offset`, `limit` and `follow` are optional), and cron start times with the cron-jobs action `history`; neither is audited when it succeeds. Cron jobs also accept `edit`, `pause`, `resume` and `run` (once now, as the site user). Other sections are not exposed through this GET endpoint. Connected-server proxy reads retain the same actor-aware service boundary.
 
 Git mutation dialogs display failed-action messages inside the open form. Duplicate or invalid refs link to Branches; protected local files and a missing initial commit link to Changes. Repository refresh after a rejected action keeps the failure visible.
 
