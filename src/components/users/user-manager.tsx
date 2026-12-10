@@ -129,7 +129,7 @@ export function UserManager({
   }, [users, searchQuery]);
 
   return (
-    <div className="animate-in fade-in mx-auto max-w-7xl space-y-8 duration-300">
+    <div className="animate-fade-in mx-auto max-w-7xl space-y-8 duration-300">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-3xl font-bold tracking-tight text-slate-900">
@@ -1125,7 +1125,7 @@ export function UserModal({
 
   return createPortal(
     <div
-      className="animate-in fade-in fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-3 backdrop-blur-sm duration-200 sm:p-6"
+      className="animate-fade-in fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-3 backdrop-blur-sm duration-200 sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close();
       }}
@@ -1136,7 +1136,7 @@ export function UserModal({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="animate-in zoom-in-95 flex max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl duration-200 sm:max-h-[calc(100dvh-3rem)]"
+        className="animate-zoom-in flex max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl duration-200 sm:max-h-[calc(100dvh-3rem)]"
       >
         <div className="flex shrink-0 items-center justify-between border-b border-slate-100 bg-white px-6 py-5">
           <h3 id={titleId} className="text-xl font-bold text-slate-900">

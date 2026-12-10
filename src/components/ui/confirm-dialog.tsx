@@ -33,14 +33,14 @@ export function ConfirmDialog({
     confirmationPhrase === undefined || confirmation === confirmationPhrase;
 
   return (
-    <div className="animate-in fade-in fixed inset-0 z-[100] grid place-items-center bg-slate-950/40 p-4 duration-200">
+    <div className="animate-fade-in fixed inset-0 z-[100] grid place-items-center bg-slate-950/40 p-4 duration-200">
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-busy={busy}
         aria-label={title}
-        className="animate-in zoom-in-95 max-h-[90vh] w-full max-w-md overflow-auto rounded-2xl bg-white p-6 shadow-2xl duration-200"
+        className="animate-zoom-in max-h-[90vh] w-full max-w-md overflow-auto rounded-2xl bg-white p-6 shadow-2xl duration-200"
       >
         <h3 className="text-lg font-bold text-slate-900">{title}</h3>
         <div className="mt-2 text-sm text-slate-500">{message}</div>
@@ -50,7 +50,7 @@ export function ConfirmDialog({
             <input
               autoComplete="off"
               autoFocus
-              className="focus:border-brand focus:ring-brand/15 mt-2 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none transition focus:ring-2"
+              className="focus:border-panel-500 focus:ring-panel-500/15 mt-2 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none transition focus:ring-2"
               value={confirmation}
               disabled={busy}
               onChange={(event) => setConfirmation(event.target.value)}

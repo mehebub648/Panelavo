@@ -318,7 +318,7 @@ export function SiteSettings({
       )}
 
       {error && (
-        <div className="animate-in fade-in zoom-in-95 rounded-xl border border-red-200/60 bg-red-50/40 p-4 text-sm text-red-600">
+        <div className="animate-zoom-in rounded-xl border border-red-200/60 bg-red-50/40 p-4 text-sm text-red-600">
           <div className="flex items-center gap-2 font-bold">
             <AlertTriangle className="h-4 w-4" /> Error
           </div>

@@ -9,9 +9,14 @@ export default {
         panel: {
           50: "#f4f8fb",
           100: "#e9f1f7",
+          200: "#cfe1ef",
+          300: "#a5c8e3",
+          400: "#6aa3d0",
           500: "#2878b5",
           600: "#17689f",
           700: "#135681",
+          800: "#0f4466",
+          900: "#0b324b",
         },
       },
       boxShadow: {
@@ -22,6 +27,7 @@ export default {
       animation: {
         "slide-up-fade": "slide-up-fade 0.4s cubic-bezier(0.16, 1, 0.3, 1)",
         "fade-in": "fade-in 0.3s ease-out",
+        "zoom-in": "zoom-in 0.2s ease-out",
       },
       keyframes: {
         "slide-up-fade": {
@@ -31,6 +37,10 @@ export default {
         "fade-in": {
           "0%": { opacity: "0" },
           "100%": { opacity: "1" },
+        },
+        "zoom-in": {
+          "0%": { opacity: "0", transform: "scale(0.95)" },
+          "100%": { opacity: "1", transform: "scale(1)" },
         },
       },
     },

@@ -191,7 +191,7 @@ export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
   const filteredZones = zones.filter(z => z.name.toLowerCase().includes(searchQuery.toLowerCase()));
 
   return (
-    <div className="mx-auto max-w-7xl space-y-8 animate-in fade-in duration-300">
+    <div className="mx-auto max-w-7xl space-y-8 animate-fade-in duration-300">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-3xl font-bold tracking-tight text-slate-900">
@@ -299,7 +299,7 @@ export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
           {/* Main Content */}
           <div className="flex-1 w-full min-w-0">
              {selected ? (
-                <div className="bg-white rounded-2xl shadow-card border border-white/40 overflow-hidden min-h-[500px] flex flex-col animate-in fade-in slide-in-from-bottom-4 duration-300">
+                <div className="bg-white rounded-2xl shadow-card border border-white/40 overflow-hidden min-h-[500px] flex flex-col animate-slide-up-fade duration-300">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 border-b border-slate-100">
                     <div>
                       <h3 className="text-xl font-bold text-slate-900 flex items-center gap-2">
@@ -430,7 +430,7 @@ export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
 
       {/* Modals and dialogs stay exactly the same */}
       {busy && (
-        <div className="fixed bottom-6 right-6 flex items-center gap-3 rounded-xl bg-slate-900 px-5 py-3.5 text-sm font-medium text-white shadow-2xl animate-in slide-in-from-bottom-4 duration-300 z-50">
+        <div className="fixed bottom-6 right-6 flex items-center gap-3 rounded-xl bg-slate-900 px-5 py-3.5 text-sm font-medium text-white shadow-2xl animate-slide-up-fade duration-300 z-50">
           <LoaderCircle className="h-4 w-4 animate-spin text-slate-400" /> Syncing with Cloudflare…
         </div>
       )}
@@ -550,8 +550,8 @@ function Modal({
   children: React.ReactNode;
 }) {
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl animate-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 backdrop-blur-sm animate-fade-in duration-200">
+      <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl animate-zoom-in duration-200">
         <div className="mb-6 flex justify-between items-center border-b border-slate-100 pb-4">
           <h3 className="text-lg font-bold text-slate-900">{title}</h3>
           <button onClick={close} className="text-slate-400 hover:text-slate-600 transition-colors rounded-full p-1 hover:bg-slate-100"><Trash2 className="h-0 w-0" /> {/* Just for close icon size... let's use text instead since lucide X isn't passed */} <span className="text-xl leading-none block h-6 w-6 text-center">&times;</span></button>
