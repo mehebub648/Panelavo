@@ -17,8 +17,9 @@ describe("managed artifact release broker contract", () => {
     expect(source).toContain("function assertReleaseRootHasNoMounts(");
     expect(source).toContain("function switchManagedRelease(");
     expect(source).toContain("function runManagedReleasePlan(");
-    expect(source).toContain("switchManagedRelease($paths['root'], $previous)");
-    expect(source).toContain("retainManagedReleases($paths, $destination)");
+    expect(source).toContain("switchManagedRelease($site, $paths['root'], $previous)");
+    expect(source).toContain("retainManagedReleases($site, $paths, $destination)");
+    expect(source).toContain("['/usr/bin/tar', 'xzf', '-', '--no-same-owner', '--no-same-permissions']");
     expect(source).toContain("'https://' . $domain . $healthPath");
     expect(source).toContain("/^(node|static-build|php|python)$/");
   });
