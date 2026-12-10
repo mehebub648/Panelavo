@@ -105,6 +105,9 @@ function parseBrokerOutput(output: string): BridgeResult {
   }
 }
 
+const BROKER_STDOUT_LIMIT = 5_000_000;
+const BROKER_PIPE_GRACE_MS = 5_000;
+
 function invokeBroker(
   input: Record<string, unknown>,
   timeout = 15_000,
@@ -138,13 +141,15 @@ function invokeBroker(
     const abort = () => stop("cancel");
     execution.signal?.addEventListener("abort", abort, { once: true });
     let stdout = "";
+    let stdoutOverflow = false;
     let stderr = "";
     let eventBuffer = "";
     const stdoutDecoder = new StringDecoder("utf8");
     const stderrDecoder = new StringDecoder("utf8");
     let progressQueue: Promise<unknown> = Promise.resolve();
     child.stdout.on("data", (chunk: Buffer) => {
-      if (stdout.length < 5_000_000) stdout += stdoutDecoder.write(chunk);
+      if (stdout.length < BROKER_STDOUT_LIMIT) stdout += stdoutDecoder.write(chunk);
+      else stdoutOverflow = true;
     });
     child.stderr.on("data", (chunk: Buffer) => {
       const text = stderrDecoder.write(chunk);
@@ -169,8 +174,20 @@ function invokeBroker(
       }),
     );
     const timer = setTimeout(() => stop("timeout"), timeout);
+    let pipeTimer: NodeJS.Timeout | undefined;
+    // "close" waits for every stdio pipe. A descendant that escaped the
+    // killed process group could hold them open forever, so release the pipes
+    // shortly after the broker itself has exited.
+    child.on("exit", () => {
+      pipeTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, BROKER_PIPE_GRACE_MS);
+      pipeTimer.unref?.();
+    });
     child.on("error", () => {
       clearTimeout(timer);
+      clearTimeout(pipeTimer);
       execution.signal?.removeEventListener("abort", abort);
       reject(
         new AppError(
@@ -183,6 +200,7 @@ function invokeBroker(
     child.on("close", async (code, signal) => {
       await progressQueue;
       clearTimeout(timer);
+      clearTimeout(pipeTimer);
       execution.signal?.removeEventListener("abort", abort);
       if (stoppedBy === "cancel") {
         reject(
@@ -200,6 +218,16 @@ function invokeBroker(
             "REQUEST_TIMEOUT",
             "The privileged server service took too long to respond.",
             504,
+          ),
+        );
+        return;
+      }
+      if (code === 0 && stdoutOverflow) {
+        reject(
+          new AppError(
+            "CLOUDPANEL_UNAVAILABLE",
+            "The privileged server response exceeded the 5 MB limit.",
+            502,
           ),
         );
         return;

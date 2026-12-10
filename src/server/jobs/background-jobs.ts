@@ -18,6 +18,7 @@ const MAX_OWNER_JOBS = 100;
 const MAX_LOG_ENTRIES = 100;
 const MAX_LOG_LENGTH = 2_000;
 const MAX_RESULT_BYTES = 64 * 1024;
+const JOB_HARD_STOP_GRACE_MS = 30_000;
 
 export type McpJobStatus =
   | "queued"
@@ -126,8 +127,22 @@ function isActive(status: McpJobStatus) {
   return ["queued", "running", "cancelling"].includes(status);
 }
 
-function blocksNewWork(status: McpJobStatus) {
+function isUnresolved(status: McpJobStatus) {
   return isActive(status) || status === "unknown" || status === "interrupted";
+}
+
+// An unresolved job blocks new work on its website while it could still be
+// running. Once its own timeout plus a grace period has passed, no Panelavo
+// process can still own it, so it stays in history as unresolved but stops
+// blocking (the bridge's per-site lock still guards real overlap).
+const UNRESOLVED_GRACE_MS = 15 * 60_000;
+
+function blocksNewWork(job: McpJobRecord, now = Date.now()) {
+  if (isActive(job.status)) return true;
+  if (job.status !== "unknown" && job.status !== "interrupted") return false;
+  const started = Date.parse(job.startedAt ?? job.createdAt);
+  if (!Number.isFinite(started)) return true;
+  return now < started + job.timeoutSeconds * 1000 + UNRESOLVED_GRACE_MS;
 }
 
 function matchingJob(state: McpJobStore, actor: PanelActor, id: string) {
@@ -148,14 +163,14 @@ function trimState(state: McpJobStore) {
   const cutoff = Date.now() - JOB_TTL_MS;
   state.jobs = state.jobs.filter(
     (job) =>
-      blocksNewWork(job.status) || new Date(job.updatedAt).getTime() >= cutoff,
+      blocksNewWork(job) || new Date(job.updatedAt).getTime() >= cutoff,
   );
   const counts = new Map<string, number>();
   state.jobs = [...state.jobs]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .filter((job) => {
       const count = counts.get(job.ownerUserId) ?? 0;
-      if (count >= MAX_OWNER_JOBS && !blocksNewWork(job.status)) return false;
+      if (count >= MAX_OWNER_JOBS && !blocksNewWork(job)) return false;
       counts.set(job.ownerUserId, count + 1);
       return true;
     })
@@ -228,15 +243,21 @@ async function applyReconciliation(
     if (!job || !job.durableOperation || runtimes.has(id)) return;
     const now = new Date().toISOString();
     if (status?.status === "running") {
+      if (job.status === "running" && !job.error && !job.finishedAt) return;
       job.status = "running";
       job.updatedAt = now;
       delete job.finishedAt;
       delete job.error;
     } else {
+      const error = reconciliationError(status?.status ?? "unknown");
+      // An unchanged verdict is not new activity: rewriting it on every poll
+      // would keep the job from ever expiring.
+      if (job.status === "unknown" && job.error === error && !job.finishedAt)
+        return;
       job.status = "unknown";
       job.updatedAt = now;
       delete job.finishedAt;
-      job.error = reconciliationError(status?.status ?? "unknown");
+      job.error = error;
     }
     await store.save(state);
   });
@@ -253,7 +274,7 @@ async function reconcileDurableJobs(filter?: {
       .filter(
         (job) =>
           job.durableOperation === true &&
-          blocksNewWork(job.status) &&
+          blocksNewWork(job) &&
           !runtimes.has(job.id) &&
           (!filter?.domain || job.domain === filter.domain) &&
           (!filter?.id || job.id === filter.id) &&
@@ -409,7 +430,7 @@ async function finishJob(
     const state = await store.load();
     const job = state.jobs.find((candidate) => candidate.id === id);
     if (!job) return;
-    if (update.onlyIfUnresolved && !blocksNewWork(job.status)) return;
+    if (update.onlyIfUnresolved && !isUnresolved(job.status)) return;
     const now = new Date().toISOString();
     job.status = update.status;
     job.updatedAt = now;
@@ -437,9 +458,28 @@ async function executeJob(
   work: JobWork,
 ) {
   let timedOut = false;
+  let rejectDeadline: (error: AppError) => void = () => undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    rejectDeadline = reject;
+  });
+  deadline.catch(() => undefined);
+  let hardStop: NodeJS.Timeout | undefined;
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
+    // Work that ignores the abort signal must not leave the job "running"
+    // forever: settle it as timed out after a short grace period.
+    hardStop = setTimeout(
+      () =>
+        rejectDeadline(
+          new AppError(
+            "REQUEST_TIMEOUT",
+            "The job exceeded its configured timeout.",
+            504,
+          ),
+        ),
+      JOB_HARD_STOP_GRACE_MS,
+    );
   }, record.timeoutSeconds * 1000);
   try {
     await mutate(async () => {
@@ -460,12 +500,15 @@ async function executeJob(
         "The operation was cancelled.",
         409,
       );
-    const value = await work({
-      operationId: record.id,
-      signal: controller.signal,
-      log: (message) => appendLog(record.id, message),
-      progress: (event) => appendProgress(record.id, event),
-    });
+    const value = await Promise.race([
+      work({
+        operationId: record.id,
+        signal: controller.signal,
+        log: (message) => appendLog(record.id, message),
+        progress: (event) => appendProgress(record.id, event),
+      }),
+      deadline,
+    ]);
     if (controller.signal.aborted)
       throw new AppError(
         "REQUEST_CANCELLED",
@@ -504,6 +547,7 @@ async function executeJob(
     });
   } finally {
     clearTimeout(timer);
+    clearTimeout(hardStop);
     runtimes.delete(record.id);
   }
 }
@@ -558,7 +602,7 @@ export async function startBackgroundJob(
       }
     }
     const collision = state.jobs.find(
-      (job) => job.domain === domain && blocksNewWork(job.status),
+      (job) => job.domain === domain && blocksNewWork(job),
     );
     if (collision)
       throw new AppError(

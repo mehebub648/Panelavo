@@ -277,4 +277,82 @@ describe("shared deployment jobs", () => {
       ),
     ).rejects.toMatchObject({ code: "OPERATION_BUSY" });
   });
+  it("stops blocking a website once an unresolved job is past its timeout and grace", async () => {
+    const longAgo = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+    await writeFile(
+      join(directory, "mcp-jobs.json"),
+      JSON.stringify({
+        jobs: [
+          {
+            ...input,
+            id: "11111111-1111-4111-8111-111111111111",
+            ownerUserId: actor.user.id,
+            credentialId: "connection",
+            actorName: actor.user.username,
+            durableOperation: true,
+            status: "unknown",
+            error: "outcome is unknown",
+            createdAt: longAgo,
+            startedAt: longAgo,
+            updatedAt: longAgo,
+            logs: [],
+          },
+        ],
+      }),
+    );
+    const job = await startBackgroundJob(
+      actor,
+      { ...input, idempotencyKey: "after-expiry" },
+      async () => ({}),
+    );
+    expect(job.status).toBe("queued");
+    expect(mocks.operationStatus).not.toHaveBeenCalled();
+    const jobs = await listSiteJobs("site-1", "site.test");
+    expect(jobs.find((item) => item.id === "11111111-1111-4111-8111-111111111111")?.status).toBe("unknown");
+  });
+  it("does not rewrite an unchanged unresolved verdict on every poll", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const createdAt = new Date().toISOString();
+    await writeFile(
+      join(directory, "mcp-jobs.json"),
+      JSON.stringify({
+        jobs: [
+          {
+            ...input,
+            id,
+            ownerUserId: actor.user.id,
+            credentialId: "connection",
+            actorName: actor.user.username,
+            durableOperation: true,
+            status: "running",
+            createdAt,
+            updatedAt: createdAt,
+            logs: [],
+          },
+        ],
+      }),
+    );
+    mocks.operationStatus.mockResolvedValue({ operationId: id, siteId: "site-1", status: "missing" });
+    const [first] = await listSiteJobs("site-1", "site.test");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const [second] = await listSiteJobs("site-1", "site.test");
+    expect(second.status).toBe("unknown");
+    expect(second.updatedAt).toBe(first.updatedAt);
+  });
+  it("settles a job as timed out even when its work ignores cancellation", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await startBackgroundJob(
+        actor,
+        { ...input, idempotencyKey: "hung" },
+        () => new Promise(() => undefined),
+      );
+      await vi.advanceTimersByTimeAsync(30_000 + 30_000 + 10);
+    } finally {
+      vi.useRealTimers();
+    }
+    const job = await finished();
+    expect(job.status).toBe("timed-out");
+    expect(job.error).toContain("configured timeout");
+  });
 });
