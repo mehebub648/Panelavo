@@ -10,6 +10,7 @@ import {
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
 import { fail, ok } from "@/server/http";
+import { reportBlockedSignIn } from "@/server/security/sign-in-alerts";
 import { audit } from "@/server/security/log";
 import { markCloudInterfaceSsoReady } from "@/server/cloud-interface/context";
 import {
@@ -25,7 +26,12 @@ async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     assertSecureAuthenticationRequest(request);
-    rateLimit(`mfa:${clientKey(request)}`, 8, 10 * 60_000);
+    try {
+      rateLimit(`mfa:${clientKey(request)}`, 8, 10 * 60_000);
+    } catch (error) {
+      reportBlockedSignIn(clientKey(request), "two-factor");
+      throw error;
+    }
     pending = await getSession({ allowPending: true });
     if (!pending?.record.twoFactorPending)
       throw new AppError(

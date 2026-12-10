@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import type { CloudPanelSession } from "@/types/cloudpanel";
 import { redeemInviteToken, verifyInviteToken } from "@/server/auth/invites";
 import { cloudRoleFor, setPanelAdmin } from "@/server/auth/panel-roles";
+import { notifySuperAdminAdded } from "@/server/administration/user-service";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
 import { audit } from "@/server/security/log";
@@ -69,6 +70,11 @@ async function handlePOST(request: NextRequest) {
         timezone: reserved.timezone,
       });
       await setPanelAdmin(reserved.username, reserved.role === "admin");
+      if (reserved.role === "super-admin")
+        notifySuperAdminAdded(
+          reserved.username,
+          `${reserved.username} accepted an invitation from ${reserved.invitedBy}.`,
+        );
       return reserved.username;
     });
     audit("users.invite.redeem", "success", {

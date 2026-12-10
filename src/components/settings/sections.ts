@@ -40,9 +40,9 @@ export const settingsSections = {
   },
   notifications: {
     icon: BellRing,
-    title: "Notification channels",
+    title: "Notifications",
     description:
-      "Panel-wide email and generic webhook delivery for alerts and recoveries.",
+      "Email and webhook channels, which alerts they send, and recent deliveries.",
   },
   monitoring: {
     icon: Activity,

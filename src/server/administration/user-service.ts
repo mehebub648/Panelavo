@@ -5,6 +5,7 @@ import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
 import { revokeFleetAuthorizationForUser } from "@/server/fleet/service";
 import { revokeAllMcpConnections } from "@/server/mcp/oauth";
+import { sendNotification } from "@/server/notifications/send";
 import type { CloudPanelUser, PanelRole } from "@/types/cloudpanel";
 
 const PANEL_ROLES: PanelRole[] = ["super-admin", "manager", "admin", "user"];
@@ -40,4 +41,21 @@ export async function managePanelUser(actor: PanelActor, submitted: Record<strin
   if (target) await revokeFleetAuthorizationForUser(target);
   if (panelRole) await setPanelAdmin(username, panelRole === "admin");
   if (action === "delete") await setPanelAdmin(username, false);
+  const wasSuperAdmin =
+    target?.panelRole === "super-admin" || target?.role === "admin";
+  if (panelRole === "super-admin" && (action === "add" || !wasSuperAdmin))
+    notifySuperAdminAdded(
+      username,
+      `${actor.user.username} ${action === "add" ? "created" : "promoted"} ${username} as a Super Admin.`,
+    );
+}
+
+/** Alerts that an account gained full control of the panel and server. */
+export function notifySuperAdminAdded(username: string, message: string) {
+  void sendNotification({
+    title: `New Super Admin: ${username}`,
+    message: `${message} Super Admins control every website, user and server setting. If this was not expected, remove the role in Users.`,
+    severity: "warning",
+    event: "security.super-admin.added",
+  }).catch(() => undefined);
 }

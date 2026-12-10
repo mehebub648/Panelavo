@@ -30,10 +30,12 @@ import {
 } from "@/server/auth/api-tokens";
 import { AppError } from "@/server/cloudpanel/errors";
 import {
+  executionFailure,
   listSiteJobs,
   startBackgroundJob,
   type McpJob,
 } from "@/server/jobs/background-jobs";
+import { sendNotification } from "@/server/notifications/send";
 import { assertDiskGrowthAllowed } from "@/server/system/storage-hygiene";
 import { getSiteMeta } from "@/server/sites/site-meta";
 import type { RawOperationsData } from "@/types/operations";
@@ -299,22 +301,57 @@ export async function startDeployment(
           403,
         );
       await assertDiskGrowthAllowed();
-      return access.client.manageSiteSection(
-        actor.cloudPanel,
-        domain,
-        "actions",
-        {
-          action: "deployment",
-          source: input.source,
-          branch: request.branch,
-          expectedCommit: input.expectedCommit,
-          healthPath: settings.healthPath,
-          deployOperations: settings.hooks,
-        },
-        { operationId, signal, onProgress: progress },
-      );
+      let failure: string | undefined;
+      try {
+        const result = await access.client.manageSiteSection(
+          actor.cloudPanel,
+          domain,
+          "actions",
+          {
+            action: "deployment",
+            source: input.source,
+            branch: request.branch,
+            expectedCommit: input.expectedCommit,
+            healthPath: settings.healthPath,
+            deployOperations: settings.hooks,
+          },
+          { operationId, signal, onProgress: progress },
+        );
+        failure = executionFailure(result);
+        return result;
+      } catch (error) {
+        // Deployments cannot be cancelled, so an abort means the job timed out.
+        failure = signal.aborted
+          ? "The deployment timed out and its server process was stopped."
+          : error instanceof AppError
+            ? error.message
+            : "The deployment failed unexpectedly.";
+        throw error;
+      } finally {
+        if (failure)
+          notifyDeploymentFailure(actor, domain, request.branch, failure);
+      }
     },
   );
+}
+
+function notifyDeploymentFailure(
+  actor: PanelActor,
+  domain: string,
+  branch: string | undefined,
+  failure: string,
+) {
+  const by =
+    actor.authentication === "api-token"
+      ? "a deployment token"
+      : actor.user.username;
+  void sendNotification({
+    title: `Deployment failed for ${domain}`,
+    message: `${failure} Started by ${by}${branch ? ` from branch ${branch}` : ""}. Open the website's Deploy tab for the step output.`,
+    severity: "critical",
+    event: "deployments.failed",
+    site: domain,
+  }).catch(() => undefined);
 }
 
 export async function manageDeploymentTokens(

@@ -322,6 +322,14 @@ Restore remains deliberately honest: it overwrites files in place rather than re
 
 Super Admins can configure panel-wide SMTP email and a generic HTTPS webhook from Settings. Webhook payloads include generic fields plus Slack-compatible `text` and Discord-compatible `content`. SMTP passwords and webhook URLs are stored in the AES-256-GCM encrypted `.data/notification-settings.enc` store; saved passwords are never returned to the browser. The Settings card can send a live test before monitoring rules are enabled.
 
+Alerts are grouped by topic, and each topic can be switched off:
+
+- **Websites:** a website down or back up, a TLS certificate expiring, a failed deployment (including ones started by a deployment token), a failed scheduled backup.
+- **Server:** CPU, memory or disk over its threshold, low disk space, pending security updates or a reboot, a degraded database gateway, an available Panelavo update.
+- **Security:** sign-in or two-factor attempts blocked by the rate limit (at most one alert per address every 15 minutes), and a new Super Admin, whether created, promoted or invited.
+
+Test notifications always send. **Recent deliveries** lists the newest notifications with each channel's result and error. A failed channel is tried again after 1 and 5 minutes, and can be retried by hand.
+
 The existing one-minute resource sampler evaluates panel-wide CPU, memory, and root-disk thresholds by default, with disk warning at 75%. A threshold must remain breached for the configured number of samples before an alert is sent; the same debounce applies before a recovery notice. Each website can enable a 1–60 minute HTTPS uptime check from its Settings tab. The sites list shows the last persisted up/down state, and repeated failures plus recovery produce notifications. Enabled checks also inspect the live TLS certificate every six hours and warn before the configured expiry window. Panel update availability and host security-maintenance state are checked every six hours, storage protection checks every fifteen minutes, and scheduled backup failures notify immediately. Monitoring configuration and state survive restarts in `.data/monitoring.json`. The Resources page charts either the last 24 hours of one-minute samples or 30 days of hourly averages.
 
 ### Site terminal

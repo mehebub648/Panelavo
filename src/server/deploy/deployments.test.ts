@@ -24,6 +24,10 @@ const mocks = vi.hoisted(() => ({
   jobInput: undefined as Record<string, unknown> | undefined,
   getSection: vi.fn(),
   listJobs: vi.fn(),
+  notify: vi.fn(async () => ({ configured: true })),
+}));
+vi.mock("@/server/notifications/send", () => ({
+  sendNotification: mocks.notify,
 }));
 vi.mock("@/server/cloudpanel", () => ({
   getCloudPanelClient: () => ({
@@ -57,7 +61,10 @@ vi.mock("@/server/sites/site-meta", () => ({ getSiteMeta: async () => null }));
 vi.mock("@/server/system/storage-hygiene", () => ({
   assertDiskGrowthAllowed: async () => undefined,
 }));
-vi.mock("@/server/jobs/background-jobs", () => ({
+vi.mock("@/server/jobs/background-jobs", async (importOriginal) => ({
+  executionFailure: (
+    await importOriginal<typeof import("@/server/jobs/background-jobs")>()
+  ).executionFailure,
   startBackgroundJob: async (
     _actor: unknown,
     input: Record<string, unknown>,
@@ -205,6 +212,50 @@ describe("deployment service", () => {
       }),
     );
   });
+  it("alerts when a deployment fails, and not when it succeeds", async () => {
+    const run = () =>
+      mocks.work!({
+        operationId: "11111111-1111-4111-8111-111111111111",
+        signal: new AbortController().signal,
+        progress: async () => undefined,
+        log: async () => undefined,
+      });
+    await startDeployment(actor, "site.test", { source: "current" }, "request-ok-1");
+    await run();
+    expect(mocks.notify).not.toHaveBeenCalled();
+
+    mocks.manage.mockResolvedValueOnce({
+      run: {
+        exitCode: 1,
+        steps: [{ label: "Install dependencies", exitCode: 1 }],
+      },
+    });
+    await startDeployment(actor, "site.test", { source: "current" }, "request-bad-1");
+    await run();
+    expect(mocks.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        event: "deployments.failed",
+        severity: "critical",
+        site: "site.test",
+        message: expect.stringContaining(
+          "Install dependencies failed. Review the step output before retrying. Started by admin",
+        ),
+      }),
+    );
+
+    mocks.manage.mockRejectedValueOnce(new Error("bridge crashed"));
+    await startDeployment(actor, "site.test", { source: "current" }, "request-bad-2");
+    await expect(run()).rejects.toThrow("bridge crashed");
+    expect(mocks.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining(
+          "The deployment failed unexpectedly.",
+        ),
+      }),
+    );
+    expect(mocks.notify).toHaveBeenCalledTimes(2);
+  });
+
   it("polls with summaries plus one full job", async () => {
     const full = (id: string, commit: string) => ({
       id,

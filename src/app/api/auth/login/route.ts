@@ -17,13 +17,19 @@ import {
   rateLimit,
 } from "@/server/security/request";
 import { fail, ok } from "@/server/http";
+import { reportBlockedSignIn } from "@/server/security/sign-in-alerts";
 
 async function handlePOST(request: NextRequest) {
   const requestId = randomUUID();
   try {
     assertWriteRequest(request);
     assertSecureAuthenticationRequest(request);
-    rateLimit(`login:${clientKey(request)}`, 10, 15 * 60_000);
+    try {
+      rateLimit(`login:${clientKey(request)}`, 10, 15 * 60_000);
+    } catch (error) {
+      reportBlockedSignIn(clientKey(request), "password");
+      throw error;
+    }
     const input = loginSchema.parse(await request.json());
     await assertCloudInterfaceAuthenticationAllowed();
     await destroySession();

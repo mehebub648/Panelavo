@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/card";
 import { UpdateManager } from "@/components/settings/update-manager";
 import type { UpdateState } from "@/server/updates/panel-updater";
+import type { NotificationDelivery } from "@/server/notifications/history";
 import {
   NotificationManager,
   type PublicNotificationSettings,
@@ -45,6 +46,7 @@ export function PanelSettingsForm({
   categories,
   update,
   notifications,
+  notificationDeliveries,
   monitoring,
   security,
   registration,
@@ -58,6 +60,7 @@ export function PanelSettingsForm({
   categories: Category[];
   update: UpdateState;
   notifications: PublicNotificationSettings;
+  notificationDeliveries: NotificationDelivery[];
   monitoring: MonitoringSettings;
   security: SecuritySettings;
   registration: PublicRegistrationState;
@@ -98,7 +101,10 @@ export function PanelSettingsForm({
         description="Alert delivery, resource thresholds and background service health."
       >
         <CardSection {...settingsSections.notifications}>
-          <NotificationManager initialSettings={notifications} />
+          <NotificationManager
+            initialSettings={notifications}
+            initialDeliveries={notificationDeliveries}
+          />
         </CardSection>
         <CardSection {...settingsSections.monitoring}>
           <MonitoringManager initialSettings={monitoring} />
