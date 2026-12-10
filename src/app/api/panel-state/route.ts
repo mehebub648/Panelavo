@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { exportPanelState } from "../../../../scripts/panel-state.mjs";
@@ -8,7 +9,7 @@ import { fail } from "@/server/http";
 import { audit, auditContext } from "@/server/security/log";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   let actor;
   try {
     assertWriteRequest(request);
@@ -58,3 +59,5 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

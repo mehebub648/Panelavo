@@ -1,10 +1,11 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { requireUser } from "@/server/auth/require-user";
 import { fail } from "@/server/http";
 import { pluginUrls } from "@/server/plugin/config";
 import { buildPanelavoPluginZip } from "@/server/plugin/package";
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   try {
     await requireUser({ allowDuringUpdate: true });
     const urls = pluginUrls(request);
@@ -20,3 +21,5 @@ export async function GET(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);

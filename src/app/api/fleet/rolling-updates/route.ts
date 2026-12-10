@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { panelActorFromSession } from "@/server/auth/site-access";
@@ -16,7 +17,7 @@ const schema = z
   })
   .strict();
 
-export async function GET() {
+async function handleGET() {
   try {
     await requireFleetSuperAdmin({ allowDuringUpdate: true });
     return ok(await resumeFleetRollingUpdates());
@@ -25,7 +26,7 @@ export async function GET() {
   }
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireFleetSuperAdmin();
@@ -42,3 +43,6 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

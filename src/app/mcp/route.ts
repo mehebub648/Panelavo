@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import {
   authenticateMcpBearer,
@@ -55,11 +56,11 @@ async function handle(request: NextRequest) {
   return serveMcpRequest(request, authenticated.authInfo);
 }
 
-export const GET = handle;
-export const POST = handle;
-export const DELETE = handle;
+export const GET = withRequestScope(handle);
+export const POST = withRequestScope(handle);
+export const DELETE = withRequestScope(handle);
 
-export function OPTIONS() {
+function handleOPTIONS() {
   return new Response(null, {
     status: 204,
     headers: {
@@ -68,3 +69,5 @@ export function OPTIONS() {
     },
   });
 }
+
+export const OPTIONS = withRequestScope(handleOPTIONS);

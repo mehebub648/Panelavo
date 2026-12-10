@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { NextResponse } from "next/server";
 import {
   CLOUD_INTERFACE_CONTEXT_COOKIE,
@@ -27,7 +28,7 @@ function clearCloudCookies(response: NextResponse) {
     });
 }
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   const panelDomain = getPanelPublicDomain();
   const expectedOrigin = panelDomain ? `https://${panelDomain}` : null;
   if (!expectedOrigin || request.headers.get("origin") !== expectedOrigin)
@@ -78,3 +79,5 @@ export async function POST(request: Request) {
   clearCloudCookies(response);
   return response;
 }
+
+export const POST = withRequestScope(handlePOST);

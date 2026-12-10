@@ -46,4 +46,5 @@ Self-updates must run as the panel site user, preserve `.data` and `.env.local`,
 
 - Change `.data` stores only through `store.mutate(...)` (both `jsonStore` and `encryptedJsonStore`); a bare `load()` then `save()` loses concurrent updates. Keep slow network checks outside `mutate`.
 - Windows dev box: Node is in `C:\Program Files\nodejs` (not on Git Bash `PATH`, no WSL). Prefix `export PATH="/c/Program Files/nodejs:$PATH"`, then run tools directly, e.g. `node node_modules/vitest/vitest.mjs run <files>` and `node node_modules/typescript/bin/tsc --noEmit`.
+- Export every new route handler as `export const GET = withRequestScope(handleGET)`; `src/server/request-scope.test.ts` fails otherwise. `React.cache` does nothing in route handlers, MCP or schedulers.
 - `setup.sh` heredocs that must expand shell variables (ProxySQL/MySQL SQL) must be unquoted; pass DB passwords via `MYSQL_PWD`, never `-p<password>`.

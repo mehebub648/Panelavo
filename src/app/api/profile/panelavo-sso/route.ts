@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { z } from "zod";
 import type { NextRequest } from "next/server";
 import { requireUser } from "@/server/auth/require-user";
@@ -11,7 +12,7 @@ import { AppError } from "@/server/cloudpanel/errors";
 import { fail, ok } from "@/server/http";
 import { assertWriteRequest } from "@/server/security/request";
 
-export async function DELETE(request: NextRequest) {
+async function handleDELETE(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireUser({ allowDuringUpdate: true });
@@ -28,3 +29,5 @@ export async function DELETE(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const DELETE = withRequestScope(handleDELETE);

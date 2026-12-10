@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { loginSchema } from "@/schemas/auth";
@@ -17,7 +18,7 @@ import {
 } from "@/server/security/request";
 import { fail, ok } from "@/server/http";
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   const requestId = randomUUID();
   try {
     assertWriteRequest(request);
@@ -57,3 +58,5 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

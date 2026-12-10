@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { OAuthErrorCode } from "@modelcontextprotocol/server";
 import type { NextRequest } from "next/server";
 import { AppError } from "@/server/cloudpanel/errors";
@@ -12,7 +13,7 @@ import { clientKey, rateLimit } from "@/server/security/request";
 
 export const runtime = "nodejs";
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const urls = getMcpPublicUrls(request);
     if (request.headers.has("authorization"))
@@ -39,3 +40,5 @@ export async function POST(request: NextRequest) {
     return mcpOAuthErrorResponse(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

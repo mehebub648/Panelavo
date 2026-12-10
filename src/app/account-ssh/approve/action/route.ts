@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { NextResponse } from "next/server";
 import { panelActorFromSession } from "@/server/auth/site-access";
 import { requireUser } from "@/server/auth/require-user";
@@ -7,7 +8,7 @@ import { getPanelPublicDomain } from "@/server/sites/panel-self";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { rateLimit } from "@/server/security/request";
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   const panelDomain = getPanelPublicDomain();
   const origin = panelDomain ? `https://${panelDomain}` : null;
   if (!origin || request.headers.get("origin") !== origin) return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
@@ -36,3 +37,5 @@ export async function POST(request: Request) {
   }
   return NextResponse.redirect(new URL(`/account-ssh/approve?done=${decision === "approve" ? "approved" : "denied"}`, origin), 303);
 }
+
+export const POST = withRequestScope(handlePOST);

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { panelActorFromSession } from "@/server/auth/site-access";
 import { AppError } from "@/server/cloudpanel/errors";
@@ -327,8 +328,8 @@ async function handle(request: NextRequest, context: Context) {
   }
 }
 
-export const GET = handle;
-export const POST = handle;
-export const PUT = handle;
-export const PATCH = handle;
-export const DELETE = handle;
+export const GET = withRequestScope(handle);
+export const POST = withRequestScope(handle);
+export const PUT = withRequestScope(handle);
+export const PATCH = withRequestScope(handle);
+export const DELETE = withRequestScope(handle);

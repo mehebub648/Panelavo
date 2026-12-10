@@ -1,7 +1,8 @@
+import { withRequestScope } from "@/server/request-scope";
 import { getSession } from "@/server/auth/session";
 import { fail, ok } from "@/server/http";
 
-export async function GET() {
+async function handleGET() {
   try {
     const session = await getSession({ allowPending: true });
     return ok({
@@ -13,3 +14,5 @@ export async function GET() {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);

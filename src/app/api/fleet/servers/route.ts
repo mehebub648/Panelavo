@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { panelActorFromSession } from "@/server/auth/site-access";
 import { requireFleetSuperAdmin } from "@/server/fleet/auth";
@@ -7,7 +8,7 @@ import {
 } from "@/server/fleet/service";
 import { fail, ok } from "@/server/http";
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   try {
     const session = await requireFleetSuperAdmin({ allowDuringUpdate: true });
     const refresh = request.nextUrl.searchParams.get("refresh") !== "false";
@@ -21,3 +22,5 @@ export async function GET(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { updateSiteSchema } from "@/schemas/sites";
@@ -14,7 +15,7 @@ import {
 
 type Context = { params: Promise<{ domain: string }> };
 
-export async function PATCH(request: NextRequest, context: Context) {
+async function handlePATCH(request: NextRequest, context: Context) {
   const requestId = randomUUID();
   let session: Awaited<ReturnType<typeof requireUser>> | undefined;
   let domain: string | undefined;
@@ -59,7 +60,7 @@ export async function PATCH(request: NextRequest, context: Context) {
   }
 }
 
-export async function DELETE(request: NextRequest, context: Context) {
+async function handleDELETE(request: NextRequest, context: Context) {
   const requestId = randomUUID();
   let session: Awaited<ReturnType<typeof requireUser>> | undefined;
   let domain: string | undefined;
@@ -103,3 +104,6 @@ export async function DELETE(request: NextRequest, context: Context) {
     return fail(error);
   }
 }
+
+export const PATCH = withRequestScope(handlePATCH);
+export const DELETE = withRequestScope(handleDELETE);

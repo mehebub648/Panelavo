@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { requireUser } from "@/server/auth/require-user";
 import {
@@ -10,7 +11,7 @@ import { fail, ok } from "@/server/http";
 import { audit } from "@/server/security/log";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
 
-export async function GET() {
+async function handleGET() {
   try {
     const session = await requireUser({ allowDuringUpdate: true });
     return ok(await listUserSessions(session.user.username, session.id));
@@ -19,7 +20,7 @@ export async function GET() {
   }
 }
 
-export async function DELETE(request: NextRequest) {
+async function handleDELETE(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireUser({ allowDuringUpdate: true });
@@ -45,3 +46,6 @@ export async function DELETE(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const DELETE = withRequestScope(handleDELETE);

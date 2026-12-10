@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { NextResponse } from "next/server";
 import { panelActorFromSession } from "@/server/auth/site-access";
 import { requireUser } from "@/server/auth/require-user";
@@ -12,7 +13,7 @@ function continueUrl(origin: string, id: string, token: string) {
   return url;
 }
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   const panelDomain = getPanelPublicDomain();
   const expectedOrigin = panelDomain ? `https://${panelDomain}` : null;
   if (!expectedOrigin || request.headers.get("origin") !== expectedOrigin)
@@ -49,3 +50,5 @@ export async function POST(request: Request) {
     303,
   );
 }
+
+export const POST = withRequestScope(handlePOST);

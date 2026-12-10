@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { requireUser } from "@/server/auth/require-user";
@@ -12,7 +13,7 @@ import { managePanelUser } from "@/server/administration/user-service";
 import { audit, auditContext } from "@/server/security/log";
 import { listInvitations, revokeInvitation } from "@/server/auth/invites";
 
-export async function GET() {
+async function handleGET() {
   try {
     const session = await requireUser();
     if (session.user.panelRole !== "super-admin")
@@ -30,7 +31,7 @@ export async function GET() {
   }
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   const requestId = randomUUID();
   let session: Awaited<ReturnType<typeof requireUser>> | undefined;
   let action = "unknown";
@@ -143,3 +144,6 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

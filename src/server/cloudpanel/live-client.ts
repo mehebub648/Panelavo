@@ -32,6 +32,7 @@ import {
 } from "@/server/sites/site-root-overlay";
 import { getSiteTypeOverrides } from "@/server/sites/site-type-overlay";
 import { AppError } from "./errors";
+import { clearScopedReads, scopedRead } from "@/server/request-scope";
 
 export const CLOUDPANEL_BROKER_PROTOCOL_VERSION = 35;
 export const CLOUDPANEL_BROKER_PATH =
@@ -683,14 +684,20 @@ export function vpnBridgeError(result: BridgeResult) {
   );
 }
 
-// React limits this memoization to a single server render. Every new request
+// React memoizes within one server render; `scopedRead` memoizes within one
+// route-handler request (React's cache is inactive there). Every new request
 // still checks live CloudPanel authority; writes never use this path.
 const readForRender = cache(
-  async (action: "user" | "sites", username: string) => {
-    await checkCloudPanelBroker();
-    return invokeBroker({ action, username });
-  },
+  async (action: "user" | "sites", username: string) =>
+    scopedRead(`${action}:${username}`, async () => {
+      await checkCloudPanelBroker();
+      return invokeBroker({ action, username });
+    }),
 );
+
+// Bridge actions that cannot change accounts, roles or site assignments. Any
+// other privileged call clears the request's memoized identity reads.
+const IDENTITY_NEUTRAL_ACTIONS = new Set(["site-section"]);
 
 let serverInfoSnapshot: { value: ServerInfo; expiresAt: number } | undefined;
 let pendingServerInfo: Promise<ServerInfo> | undefined;
@@ -702,7 +709,14 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     execution?: SiteSectionExecutionOptions,
   ): Promise<BridgeResult> {
     await checkCloudPanelBroker();
-    return invokeBroker(input, timeout, execution);
+    if (IDENTITY_NEUTRAL_ACTIONS.has(String(input.action)))
+      return invokeBroker(input, timeout, execution);
+    clearScopedReads();
+    try {
+      return await invokeBroker(input, timeout, execution);
+    } finally {
+      clearScopedReads();
+    }
   }
 
   private privilegedError(result: BridgeResult, fallback: string) {

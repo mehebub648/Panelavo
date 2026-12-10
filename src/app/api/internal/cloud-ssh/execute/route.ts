@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { executeCloudSshCommand } from "@/server/cloud-ssh";
 import { fail, ok } from "@/server/http";
@@ -21,7 +22,7 @@ function directLoopbackRequest(request: NextRequest) {
   );
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     if (!directLoopbackRequest(request))
       return Response.json({ error: "not_found" }, { status: 404 });
@@ -44,3 +45,5 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

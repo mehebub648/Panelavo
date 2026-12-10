@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/server/auth/require-user";
@@ -32,7 +33,7 @@ const actionSchema = z.discriminatedUnion("action", [
     .strict(),
 ]);
 
-export async function GET(
+async function handleGET(
   _request: NextRequest,
   { params }: { params: Promise<{ domain: string }> },
 ) {
@@ -48,7 +49,7 @@ export async function GET(
   }
 }
 
-export async function PUT(
+async function handlePUT(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string }> },
 ) {
@@ -69,7 +70,7 @@ export async function PUT(
   }
 }
 
-export async function POST(
+async function handlePOST(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string }> },
 ) {
@@ -90,7 +91,7 @@ export async function POST(
   }
 }
 
-export async function DELETE(
+async function handleDELETE(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string }> },
 ) {
@@ -107,3 +108,8 @@ export async function DELETE(
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const PUT = withRequestScope(handlePUT);
+export const POST = withRequestScope(handlePOST);
+export const DELETE = withRequestScope(handleDELETE);

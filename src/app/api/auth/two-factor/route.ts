@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { twoFactorSchema } from "@/schemas/auth";
@@ -18,7 +19,7 @@ import {
   rateLimit,
 } from "@/server/security/request";
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   const requestId = randomUUID();
   let pending: Awaited<ReturnType<typeof getSession>> = null;
   try {
@@ -83,3 +84,5 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

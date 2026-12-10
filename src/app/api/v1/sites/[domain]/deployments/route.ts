@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { authenticateApiToken } from "@/server/auth/api-tokens";
 import { listDeployments, startDeployment } from "@/server/deploy/deployments";
@@ -19,7 +20,7 @@ async function deploymentActor(request: NextRequest, domain: string) {
     credentialId: token.id,
   };
 }
-export async function GET(
+async function handleGET(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string }> },
 ) {
@@ -32,7 +33,7 @@ export async function GET(
     return fail(error);
   }
 }
-export async function POST(
+async function handlePOST(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string }> },
 ) {
@@ -56,3 +57,6 @@ export async function POST(
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { requireFleetSuperAdmin } from "@/server/fleet/auth";
 import { panelActorFromSession } from "@/server/auth/site-access";
@@ -9,7 +10,7 @@ import { getMcpPublicUrls } from "@/server/mcp/public-url";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
 import { fail, ok } from "@/server/http";
 
-export async function GET() {
+async function handleGET() {
   try {
     await requireFleetSuperAdmin({ allowDuringUpdate: true });
     return ok(await listServerConnections());
@@ -17,7 +18,7 @@ export async function GET() {
     return fail(error);
   }
 }
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireFleetSuperAdmin();
@@ -33,3 +34,6 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { panelActorFromSession } from "@/server/auth/site-access";
@@ -10,7 +11,7 @@ import { assertWriteRequest, rateLimit } from "@/server/security/request";
 const schema = z
   .object({ action: z.enum(FLEET_ACTION_NAMES), input: z.unknown().optional() })
   .strict();
-export async function POST(
+async function handlePOST(
   request: NextRequest,
   { params }: { params: Promise<{ serverId: string }> },
 ) {
@@ -31,3 +32,5 @@ export async function POST(
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

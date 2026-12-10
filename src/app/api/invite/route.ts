@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import type { CloudPanelSession } from "@/types/cloudpanel";
 import { redeemInviteToken, verifyInviteToken } from "@/server/auth/invites";
@@ -16,7 +17,7 @@ import {
 // is created with exactly the access the issuing super admin signed into the
 // token. The creation runs under the issuer's authority (their username is
 // part of the signed payload), so a revoked or demoted issuer voids the link.
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const ip =
@@ -80,3 +81,5 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

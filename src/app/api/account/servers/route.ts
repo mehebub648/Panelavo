@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/server/auth/require-user";
@@ -8,7 +9,7 @@ import {
 import { fail, ok } from "@/server/http";
 import { assertWriteRequest } from "@/server/security/request";
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   try {
     const session = await requireUser({ allowDuringUpdate: true });
     return ok(
@@ -23,7 +24,7 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireUser({ allowDuringUpdate: true });
@@ -46,3 +47,6 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { assertWriteRequest } from "@/server/security/request";
@@ -16,7 +17,7 @@ import {
 
 const readableSections = new Set(["git", "users", "logs", "cron-jobs"]);
 
-export async function GET(
+async function handleGET(
   _request: NextRequest,
   { params }: { params: Promise<{ domain: string; section: string }> },
 ) {
@@ -38,7 +39,7 @@ export async function GET(
   }
 }
 
-export async function POST(
+async function handlePOST(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string; section: string }> },
 ) {
@@ -97,3 +98,6 @@ export async function POST(
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

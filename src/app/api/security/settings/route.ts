@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/server/auth/require-user";
@@ -30,7 +31,7 @@ async function requireSuperAdmin() {
   return session;
 }
 
-export async function GET() {
+async function handleGET() {
   try {
     await requireSuperAdmin();
     return ok(await getSecuritySettings());
@@ -39,7 +40,7 @@ export async function GET() {
   }
 }
 
-export async function PUT(request: NextRequest) {
+async function handlePUT(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireSuperAdmin();
@@ -50,3 +51,6 @@ export async function PUT(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const PUT = withRequestScope(handlePUT);

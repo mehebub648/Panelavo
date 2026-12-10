@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import {
@@ -22,7 +23,7 @@ const createSchema = z.object({
     .optional(),
 });
 
-export async function GET() {
+async function handleGET() {
   try {
     const session = await requireUser();
     return ok(await listApiTokens(String(session.user.id)));
@@ -31,7 +32,7 @@ export async function GET() {
   }
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireUser();
@@ -52,7 +53,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function DELETE(request: NextRequest) {
+async function handleDELETE(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireUser();
@@ -69,3 +70,7 @@ export async function DELETE(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);
+export const DELETE = withRequestScope(handleDELETE);

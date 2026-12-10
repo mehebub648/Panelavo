@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { writableSiteForActor } from "@/server/auth/site-access";
 import { AppError } from "@/server/cloudpanel/errors";
@@ -42,7 +43,7 @@ function contentRange(request: NextRequest) {
   };
 }
 
-export async function GET(
+async function handleGET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -60,7 +61,7 @@ export async function GET(
   }
 }
 
-export async function HEAD(
+async function handleHEAD(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -87,7 +88,7 @@ export async function HEAD(
   }
 }
 
-export async function PUT(
+async function handlePUT(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -122,7 +123,7 @@ export async function PUT(
   }
 }
 
-export async function DELETE(
+async function handleDELETE(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -138,3 +139,7 @@ export async function DELETE(
   }
 }
 
+export const GET = withRequestScope(handleGET);
+export const HEAD = withRequestScope(handleHEAD);
+export const PUT = withRequestScope(handlePUT);
+export const DELETE = withRequestScope(handleDELETE);

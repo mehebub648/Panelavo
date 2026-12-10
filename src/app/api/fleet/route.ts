@@ -1,10 +1,11 @@
+import { withRequestScope } from "@/server/request-scope";
 import { requireFleetSuperAdmin } from "@/server/fleet/auth";
 import { getFleetPublicState } from "@/server/fleet/service";
 import { fail, ok } from "@/server/http";
 import { AppError } from "@/server/cloudpanel/errors";
 
 // Read compatibility for older open tabs; trust configuration now lives in Settings.
-export async function GET() {
+async function handleGET() {
   try {
     await requireFleetSuperAdmin();
     return ok(await getFleetPublicState());
@@ -12,7 +13,7 @@ export async function GET() {
     return fail(error);
   }
 }
-export async function POST() {
+async function handlePOST() {
   try {
     await requireFleetSuperAdmin();
     throw new AppError(
@@ -24,3 +25,6 @@ export async function POST() {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

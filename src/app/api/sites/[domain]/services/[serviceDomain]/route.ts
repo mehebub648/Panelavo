@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { requireUser } from "@/server/auth/require-user";
@@ -24,7 +25,7 @@ async function requestContext(context: Context) {
   };
 }
 
-export async function POST(request: NextRequest, context: Context) {
+async function handlePOST(request: NextRequest, context: Context) {
   const requestId = randomUUID();
   try {
     assertWriteRequest(request);
@@ -52,7 +53,7 @@ export async function POST(request: NextRequest, context: Context) {
   }
 }
 
-export async function PATCH(request: NextRequest, context: Context) {
+async function handlePATCH(request: NextRequest, context: Context) {
   const requestId = randomUUID();
   try {
     assertWriteRequest(request);
@@ -80,7 +81,7 @@ export async function PATCH(request: NextRequest, context: Context) {
   }
 }
 
-export async function DELETE(request: NextRequest, context: Context) {
+async function handleDELETE(request: NextRequest, context: Context) {
   const requestId = randomUUID();
   try {
     assertWriteRequest(request);
@@ -104,3 +105,7 @@ export async function DELETE(request: NextRequest, context: Context) {
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);
+export const PATCH = withRequestScope(handlePATCH);
+export const DELETE = withRequestScope(handleDELETE);

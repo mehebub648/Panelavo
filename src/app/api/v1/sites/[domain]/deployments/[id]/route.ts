@@ -1,9 +1,10 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { authenticateApiToken } from "@/server/auth/api-tokens";
 import { getDeployment } from "@/server/deploy/deployments";
 import { fail, ok } from "@/server/http";
 import { rateLimit } from "@/server/security/request";
-export async function GET(
+async function handleGET(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string; id: string }> },
 ) {
@@ -32,3 +33,5 @@ export async function GET(
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);

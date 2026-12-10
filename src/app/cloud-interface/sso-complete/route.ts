@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { CLOUD_INTERFACE_CONTEXT_COOKIE } from "@/lib/cloud-interface-cookie";
@@ -13,7 +14,7 @@ import {
 import { loadRegistrationState } from "@/server/registration/store";
 import { getPanelPublicDomain } from "@/server/sites/panel-self";
 
-export async function GET() {
+async function handleGET() {
   const domain = getPanelPublicDomain();
   if (!domain) return new Response("Panel address unavailable", { status: 503 });
   const origin = `https://${domain}`;
@@ -45,3 +46,5 @@ export async function GET() {
   });
   return NextResponse.redirect(`${origin}/sites`);
 }
+
+export const GET = withRequestScope(handleGET);

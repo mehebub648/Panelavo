@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createSession, TWO_FACTOR_CHALLENGE_SECONDS } from "@/server/auth/session";
@@ -45,7 +46,7 @@ function loginResult(
   return clearTransaction(NextResponse.redirect(url));
 }
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   const url = new URL(request.url);
   const panelDomain = getPanelPublicDomain();
   const nativeOrigin = panelDomain ? `https://${panelDomain}` : null;
@@ -142,3 +143,5 @@ export async function GET(request: Request) {
     return loginResult(nativeOrigin, reason);
   }
 }
+
+export const GET = withRequestScope(handleGET);

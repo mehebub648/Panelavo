@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/server/auth/require-user";
@@ -25,7 +26,7 @@ async function requireSuperAdmin() {
 
 // Anyone signed in may read the readiness status (the /setup screen shows it to
 // every role); only super admins may change the base domain or register DNS.
-export async function GET() {
+async function handleGET() {
   try {
     await requireUser();
     return ok({ status: await getSystemStatus({ refresh: true }) });
@@ -55,7 +56,7 @@ const actionSchema = z.union([
     .strict(),
 ]);
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireSuperAdmin();
@@ -85,3 +86,6 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

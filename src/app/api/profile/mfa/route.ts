@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import QRCode from "qrcode";
 import { requireUser } from "@/server/auth/require-user";
@@ -15,7 +16,7 @@ import { audit } from "@/server/security/log";
 import { revokeAllMcpConnections } from "@/server/mcp/oauth";
 import { revokeFleetAuthorizationForUser } from "@/server/fleet/service";
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   let username: string | undefined;
   let action = "unknown";
   try {
@@ -89,3 +90,5 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

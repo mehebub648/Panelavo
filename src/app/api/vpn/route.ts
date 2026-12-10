@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import QRCode from "qrcode";
 import { requireUser } from "@/server/auth/require-user";
@@ -19,7 +20,7 @@ async function requireSuperAdmin(allowDuringUpdate = false) {
   return session;
 }
 
-export async function GET() {
+async function handleGET() {
   try {
     const session = await requireSuperAdmin(true);
     return ok(
@@ -30,7 +31,7 @@ export async function GET() {
   }
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   let actor: string | undefined;
   let action = "unknown";
   try {
@@ -66,3 +67,6 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

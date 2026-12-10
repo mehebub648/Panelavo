@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { NextResponse } from "next/server";
 import {
   CLOUD_INTERFACE_CONTEXT_COOKIE,
@@ -15,7 +16,7 @@ import {
 } from "@/server/cloud-interface/context";
 import { getPanelPublicDomain } from "@/server/sites/panel-self";
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   const url = new URL(request.url);
   const panelDomain = getPanelPublicDomain();
   if (!panelDomain)
@@ -81,3 +82,5 @@ export async function GET(request: Request) {
     });
   return response;
 }
+
+export const GET = withRequestScope(handleGET);

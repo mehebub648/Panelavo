@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import {
@@ -50,7 +51,7 @@ function redirectWithTransaction(
   return response;
 }
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   try {
     assertSecureAuthenticationRequest(request);
     rateLimit(`panelavo-sso-login:${clientKey(request)}`, 30, 15 * 60_000);
@@ -96,7 +97,7 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     assertSecureAuthenticationRequest(request);
@@ -127,3 +128,6 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);
