@@ -23,7 +23,7 @@ vi.mock("@/server/monitoring/store", async (original) => ({
   getMonitoringSettings: async () => ({ sslDays: 14 }),
 }));
 
-import { getHealthSummary } from "./site-health";
+import { getHealthSummary, getSiteOverview } from "./site-health";
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
 const days = (count: number) =>
@@ -188,5 +188,86 @@ describe("website health summary", () => {
     mocks.schedules.mockClear();
     expect((await getHealthSummary(actor(false), NOW)).issues).toEqual([]);
     expect(mocks.schedules).not.toHaveBeenCalled();
+  });
+});
+
+describe("website overview", () => {
+  beforeEach(() => {
+    mocks.sites = [
+      {
+        id: 3,
+        domain: "Shop.example.test",
+        certificate: { type: "lets-encrypt", expiresAt: days(9.5) },
+        uptime: {
+          status: "up",
+          lastCheckAt: days(-0.01),
+          sslExpiresAt: days(80),
+        },
+      },
+      {
+        id: 4,
+        domain: "other.example.test",
+        uptime: { status: "down", lastCheckAt: days(-0.01) },
+      },
+    ];
+    mocks.jobs.set("3:shop.example.test", {
+      kind: "Deploy latest changes",
+      status: "failed",
+      error: "npm ci exited with code 1",
+      createdAt: days(-1),
+    });
+    mocks.schedules.mockResolvedValue({
+      "shop.example.test": {
+        enabled: true,
+        frequency: "daily",
+        hour: 2,
+        retention: 7,
+        lastRunAt: days(-0.5),
+        lastOutcome: "success",
+        leaseToken: "secret-lease",
+      },
+    });
+  });
+
+  it("covers one website, with errors and backups for writers", async () => {
+    const overview = await getSiteOverview(
+      actor(true),
+      "shop.EXAMPLE.test",
+      NOW,
+    );
+    expect(overview.site.domain).toBe("Shop.example.test");
+    expect(overview.issues.map((issue) => issue.title)).toEqual([
+      "Last deployment failed",
+      "TLS certificate expires in 9 days",
+    ]);
+    expect(overview.certificateExpiresAt).toBe(days(9.5));
+    expect(overview.deployment?.error).toBe("npm ci exited with code 1");
+    expect(overview.backups).toEqual({
+      enabled: true,
+      frequency: "daily",
+      hour: 2,
+      weekday: undefined,
+      lastRunAt: days(-0.5),
+      lastOutcome: "success",
+      lastMessage: undefined,
+    });
+  });
+
+  it("leaves out failure messages and backups for read-only users", async () => {
+    const overview = await getSiteOverview(
+      actor(false),
+      "shop.example.test",
+      NOW,
+    );
+    expect(overview.deployment).toMatchObject({ status: "failed" });
+    expect(overview.deployment?.error).toBeUndefined();
+    expect(overview.backups).toBeUndefined();
+    expect(mocks.schedules).not.toHaveBeenCalled();
+  });
+
+  it("rejects a website the user cannot open", async () => {
+    await expect(
+      getSiteOverview(actor(true), "missing.example.test", NOW),
+    ).rejects.toMatchObject({ code: "SITE_NOT_FOUND" });
   });
 });

@@ -30,6 +30,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { SITE_TYPE_LABELS } from "@/lib/format";
 
 type ListedSite = CloudPanelSite;
 type CreationNotice = {
@@ -38,14 +39,7 @@ type CreationNotice = {
   port?: number;
 };
 
-const typeLabels: Record<SiteType, string> = {
-  php: "PHP",
-  nodejs: "Node.js",
-  static: "Static HTML",
-  python: "Python",
-  "reverse-proxy": "Reverse proxy",
-  docker: "Docker",
-};
+const typeLabels = SITE_TYPE_LABELS;
 const typeVisuals: Record<SiteType, { icon: typeof Globe2; color: string }> = {
   php: { icon: Code2, color: "bg-violet-50 text-violet-600" },
   nodejs: { icon: Braces, color: "bg-emerald-50 text-emerald-600" },

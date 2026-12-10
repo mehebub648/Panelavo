@@ -1,3 +1,5 @@
+import type { SiteType } from "@/types/cloudpanel";
+
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 
 /** Formats a byte count with binary units ("1.5 MB"); `empty` is shown for 0. */
@@ -17,6 +19,16 @@ export function formatBytes(bytes: number, empty = "0 B") {
  * Formats a time relative to `now`: "just now", "5 min ago", "3 h ago",
  * "2 days ago", or "in 4 days" for future times.
  */
+/** Display names for CloudPanel site types. */
+export const SITE_TYPE_LABELS: Record<SiteType, string> = {
+  php: "PHP",
+  nodejs: "Node.js",
+  static: "Static HTML",
+  python: "Python",
+  "reverse-proxy": "Reverse proxy",
+  docker: "Docker",
+};
+
 export function formatRelative(at: string | number | Date, now = Date.now()) {
   const time = new Date(at).getTime();
   if (!Number.isFinite(time)) return "";

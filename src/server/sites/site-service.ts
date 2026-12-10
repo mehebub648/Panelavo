@@ -2,7 +2,7 @@ import type { PanelActor } from "@/server/auth/site-access";
 import { writableSiteForActor } from "@/server/auth/site-access";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
-import { getAllUptimeStates } from "@/server/monitoring/store";
+import { getAllUptimeStates, type UptimeState } from "@/server/monitoring/store";
 import { autoDeleteDns } from "@/server/network/auto-dns";
 import { getServerPublicIp } from "@/server/network/server-ip";
 import { getBaseDomain } from "@/server/settings/store";
@@ -73,7 +73,8 @@ export async function listManagedSites(actor: PanelActor) {
       categoryOrder:
         categoryIndex >= 0 ? categoryIndex : SITE_CATEGORIES.length,
       ...(siteMeta ? { meta: siteMeta } : {}),
-      uptime: uptime[site.domain.toLowerCase()],
+      // Websites without uptime checks have no state.
+      uptime: uptime[site.domain.toLowerCase()] as UptimeState | undefined,
     };
   });
 }

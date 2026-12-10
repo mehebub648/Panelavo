@@ -37,7 +37,7 @@ describe("site section navigation", () => {
       name: "example.test tools",
     });
     expect(linkText(groups)).toEqual([
-      "Settings",
+      "Overview",
       "Deploy",
       "Files",
       "Data",
@@ -64,12 +64,39 @@ describe("site section navigation", () => {
     );
   });
 
-  it("marks a one-section group as the page without a second row", () => {
+  it("opens on the Overview, with Settings beside it", () => {
     render(<SiteSectionNav domain="example.test" />);
-    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute(
-      "aria-current",
-      "page",
+    const groups = screen.getByRole("navigation", {
+      name: "example.test tools",
+    });
+    const overview = within(groups).getByRole("link", { name: "Overview" });
+    expect(overview).toHaveAttribute("href", "/sites/example.test/overview");
+    expect(overview).toHaveAttribute("aria-current", "true");
+    const sections = screen.getByRole("navigation", {
+      name: "Overview sections",
+    });
+    expect(linkText(sections)).toEqual(["Overview", "Settings"]);
+    expect(
+      within(sections).getByRole("link", { name: "Settings" }),
+    ).toHaveAttribute("aria-current", "page");
+  });
+
+  it("names a tab after its only page and drops the second row", () => {
+    pathname = "/servers/node-a/sites/example.test/settings";
+    render(
+      <SiteSectionNav
+        domain="example.test"
+        routeBase="/servers/node-a/sites"
+        overview={false}
+      />,
     );
+    const settings = screen.getByRole("link", { name: "Settings" });
+    expect(settings).toHaveAttribute("aria-current", "page");
+    expect(settings).toHaveAttribute(
+      "href",
+      "/servers/node-a/sites/example.test/settings",
+    );
+    expect(screen.queryByRole("link", { name: "Overview" })).toBeNull();
     expect(
       screen.queryByRole("navigation", { name: /sections$/ }),
     ).not.toBeInTheDocument();
@@ -99,7 +126,7 @@ describe("site section navigation", () => {
     const groups = screen.getByRole("navigation", {
       name: "service.example.test tools",
     });
-    expect(linkText(groups)).toEqual(["Settings", "Domains", "Access"]);
+    expect(linkText(groups)).toEqual(["Overview", "Domains", "Access"]);
     expect(screen.getByRole("link", { name: "SSH/FTP" })).toHaveAttribute(
       "aria-current",
       "page",

@@ -475,7 +475,13 @@ Environment edits prompt before file switches or page navigation discard them. I
 
 After creating an application website, the website list shows its exact assigned website port and next steps. Docker examples publish to 127.0.0.1 only; the website port is the host side of the mapping, separate from the container's internal port.
 
-The website workspace has seven tabs: **Settings**, **Deploy** (Operations, Git, Environment, Logs), **Files** (Files, Terminal), **Data** (Databases, Backups), **Domains** (Domains, SSL/TLS), **Access** (Security, SSH/FTP) and **Advanced** (Vhost, Cron jobs). A second row lists the sections of the active tab, and each section shows only its own content. Every section keeps its own URL, so existing links and browser Back/Forward still work. Project endpoints show only Settings, Domains and Access.
+The website workspace has seven tabs: **Overview** (Overview, Settings), **Deploy** (Operations, Git, Environment, Logs), **Files** (Files, Terminal), **Data** (Databases, Backups), **Domains** (Domains, SSL/TLS), **Access** (Security, SSH/FTP) and **Advanced** (Vhost, Cron jobs). A second row lists the sections of the active tab, and each section shows only its own content. Every section keeps its own URL, so existing links and browser Back/Forward still work. Opening a website (`/sites/<domain>`) lands on its **Overview**. It shows:
+- the website's open problems, each linked to the section that fixes it;
+- uptime, certificate and latest deployment;
+- scheduled backups, for users who can change websites;
+- type, runtime, site user, roots and domains.
+
+Project endpoints show only Overview (without deployments or backups), Settings, Domains and Access.
 
 Website Settings can align the proxy with an already-running application owned by that website. The target must be a healthy private loopback listener and cannot belong to another website; Panelavo checks it again after saving and restores the previous proxy setting if it stops responding.
 

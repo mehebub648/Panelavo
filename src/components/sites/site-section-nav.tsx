@@ -6,9 +6,9 @@ import {
   Code2,
   Database,
   Files,
+  Gauge,
   Globe2,
   Rocket,
-  Settings,
   ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
@@ -17,12 +17,12 @@ import {
   SERVICE_SECTIONS,
   SITE_SECTION_GROUPS,
   SITE_SECTION_LABELS,
-  type SiteSection,
   type SiteSectionGroup,
+  type WorkspacePage,
 } from "@/lib/site-sections";
 
 const groupIcons: Record<SiteSectionGroup["id"], LucideIcon> = {
-  settings: Settings,
+  overview: Gauge,
   deploy: Rocket,
   files: Files,
   data: Database,
@@ -34,29 +34,36 @@ const groupIcons: Record<SiteSectionGroup["id"], LucideIcon> = {
 /**
  * Website workspace navigation: one row of groups, and a second row for the
  * sections inside the active group. Every section keeps its own URL. Project
- * endpoints only show the sections they support.
+ * endpoints only show the sections they support. Connected-server workspaces
+ * have no Overview page and pass `overview={false}`.
  */
 export function SiteSectionNav({
   domain,
   serviceSite = false,
   routeBase = "/sites",
+  overview = true,
 }: {
   domain: string;
   serviceSite?: boolean;
   routeBase?: string;
+  overview?: boolean;
 }) {
   const pathname = usePathname();
   const base = `${routeBase}/${encodeURIComponent(domain)}`;
   const current = pathname.startsWith(`${base}/`)
     ? pathname.slice(base.length + 1).split("/")[0]
     : "";
-  const groups = SITE_SECTION_GROUPS.map((group) => ({
-    id: group.id,
-    label: group.label,
-    sections: (group.sections as readonly SiteSection[]).filter(
-      (section) => !serviceSite || SERVICE_SECTIONS.has(section),
-    ),
-  })).filter((group) => group.sections.length > 0);
+  const groups = SITE_SECTION_GROUPS.map((group) => {
+    const sections = (group.sections as readonly WorkspacePage[]).filter(
+      (page) =>
+        (overview || page !== "overview") &&
+        (!serviceSite || SERVICE_SECTIONS.has(page)),
+    );
+    // A tab left with a single page is named after that page.
+    const label =
+      sections.length === 1 ? SITE_SECTION_LABELS[sections[0]] : group.label;
+    return { id: group.id, label, sections };
+  }).filter((group) => group.sections.length > 0);
   const activeGroup = groups.find((group) =>
     (group.sections as readonly string[]).includes(current),
   );

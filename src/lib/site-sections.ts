@@ -18,8 +18,15 @@ export const SITE_SECTIONS = [
 
 export type SiteSection = (typeof SITE_SECTIONS)[number];
 
+/**
+ * A page in the website workspace: one of the sections above, or the Overview
+ * that summarizes them. The Overview reads no CloudPanel section of its own.
+ */
+export type WorkspacePage = SiteSection | "overview";
+
 /** Short names for the workspace's section tabs. */
-export const SITE_SECTION_LABELS: Record<SiteSection, string> = {
+export const SITE_SECTION_LABELS: Record<WorkspacePage, string> = {
+  overview: "Overview",
   settings: "Settings",
   actions: "Operations",
   git: "Git",
@@ -42,7 +49,7 @@ export const SITE_SECTION_LABELS: Record<SiteSection, string> = {
  * keeps its own URL; a group's first section is where its tab leads.
  */
 export const SITE_SECTION_GROUPS = [
-  { id: "settings", label: "Settings", sections: ["settings"] },
+  { id: "overview", label: "Overview", sections: ["overview", "settings"] },
   {
     id: "deploy",
     label: "Deploy",
@@ -56,12 +63,13 @@ export const SITE_SECTION_GROUPS = [
 ] as const satisfies readonly {
   id: string;
   label: string;
-  sections: readonly SiteSection[];
+  sections: readonly WorkspacePage[];
 }[];
 
 export type SiteSectionGroup = (typeof SITE_SECTION_GROUPS)[number];
 
 export const SERVICE_SECTIONS: ReadonlySet<string> = new Set([
+  "overview",
   "settings",
   "domains",
   "certificates",

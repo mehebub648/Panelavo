@@ -63,6 +63,7 @@ export default async function FleetSiteLayout({
         domain={domain}
         serviceSite={Boolean(site.meta?.parent)}
         routeBase={routeBase}
+        overview={false}
       />
       {children}
     </div>

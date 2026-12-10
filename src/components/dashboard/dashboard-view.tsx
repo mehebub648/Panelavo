@@ -1,20 +1,13 @@
 import Link from "next/link";
-import {
-  Activity,
-  AlertTriangle,
-  BellRing,
-  CircleAlert,
-  CircleCheck,
-  Globe2,
-  Plus,
-} from "lucide-react";
+import { Activity, BellRing, CircleCheck, Globe2, Plus } from "lucide-react";
+import { IssueList } from "@/components/dashboard/issue-list";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { HealthIssue, HealthSummary } from "@/server/health/site-health";
+import type { HealthSummary } from "@/server/health/site-health";
 import type { ResourceHistoryPoint } from "@/types/cloudpanel";
 
 export type DashboardServer = {
@@ -88,15 +81,7 @@ export function DashboardView({
               />
             </CardBody>
           ) : (
-            <ul className="divide-y divide-slate-100">
-              {issues.map((issue) => (
-                <IssueRow
-                  key={`${issue.domain}:${issue.section}:${issue.title}`}
-                  issue={issue}
-                  now={now}
-                />
-              ))}
-            </ul>
+            <IssueList issues={issues} now={now} />
           )}
         </Card>
         <div className="space-y-5">
@@ -132,46 +117,6 @@ export function DashboardView({
         </div>
       </div>
     </div>
-  );
-}
-
-function IssueRow({ issue, now }: { issue: HealthIssue; now: number }) {
-  const critical = issue.severity === "critical";
-  const Icon = critical ? CircleAlert : AlertTriangle;
-  // A future time (a certificate's expiry) is already in the title.
-  const past = issue.at && Date.parse(issue.at) <= now;
-  return (
-    <li className="flex items-start gap-3 px-5 py-4 sm:px-6">
-      <Icon
-        aria-hidden="true"
-        className={cn(
-          "mt-0.5 h-5 w-5 shrink-0",
-          critical ? "text-red-600" : "text-amber-600",
-        )}
-      />
-      <div className="min-w-0 flex-1">
-        <p className="font-semibold text-ink">
-          <span className="sr-only">
-            {critical ? "Critical: " : "Warning: "}
-          </span>
-          {issue.title}
-        </p>
-        <p className="mt-0.5 text-sm text-slate-500">
-          <Link
-            href={`/sites/${encodeURIComponent(issue.domain)}/${issue.section}`}
-            className="font-medium text-panel-700 hover:underline"
-          >
-            {issue.site}
-          </Link>
-          {past ? ` · ${formatRelative(issue.at!, now)}` : null}
-        </p>
-        {issue.detail ? (
-          <p className="mt-1 line-clamp-2 break-words text-xs text-slate-500">
-            {issue.detail}
-          </p>
-        ) : null}
-      </div>
-    </li>
   );
 }
 
