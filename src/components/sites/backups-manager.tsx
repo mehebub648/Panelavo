@@ -1,6 +1,7 @@
 "use client";
 
 import { ApiError, apiFetch } from "@/lib/api";
+import { Dialog } from "@/components/ui/dialog";
 import { formatBytes } from "@/lib/format";
 import { useState } from "react";
 import { createPortal } from "react-dom";
@@ -16,7 +17,6 @@ import {
   Plus,
   RotateCcw,
   Trash2,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -709,80 +709,13 @@ function CreateBackupModal({
   const nothingSelected = !files && !selected.length;
 
   return (
-    <div
-      className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-slate-950/40 p-4 backdrop-blur-sm"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Create backup"
-        className="my-auto w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl"
-      >
-        <div className="flex items-center justify-between border-b border-slate-100 px-6 py-5">
-          <h2 className="text-lg font-bold text-ink">Create backup</h2>
-          <button type="button" aria-label="Close" onClick={onClose}>
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-        <div className="space-y-4 p-6">
-          <label className="flex items-center gap-3 rounded-xl border border-slate-200 p-4 text-sm font-medium">
-            <input
-              type="checkbox"
-              className="h-4 w-4"
-              checked={files}
-              onChange={(event) => setFiles(event.target.checked)}
-            />
-            <FolderOpen className="h-4 w-4 text-slate-400" />
-            Website files (application root)
-          </label>
-
-          <div className="rounded-xl border border-slate-200 p-4">
-            <p className="flex items-center gap-2 text-sm font-medium">
-              <Database className="h-4 w-4 text-slate-400" /> Databases
-            </p>
-            {databases.length ? (
-              <div className="mt-3 space-y-2">
-                {databases.map((name) => (
-                  <label key={name} className="flex items-center gap-3 text-sm">
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4"
-                      checked={selected.includes(name)}
-                      onChange={(event) =>
-                        setSelected((current) =>
-                          event.target.checked
-                            ? [...current, name]
-                            : current.filter((item) => item !== name),
-                        )
-                      }
-                    />
-                    <code className="text-xs">{name}</code>
-                  </label>
-                ))}
-              </div>
-            ) : (
-              <p className="mt-2 text-xs text-slate-400">
-                This website has no databases.
-              </p>
-            )}
-          </div>
-
-          <div>
-            <Label htmlFor="backup-note">Note (optional)</Label>
-            <Input
-              id="backup-note"
-              value={note}
-              maxLength={200}
-              placeholder="e.g. before v2 migration"
-              onChange={(event) => setNote(event.target.value)}
-              className="mt-1.5"
-            />
-          </div>
-        </div>
-        <div className="flex justify-end gap-2 border-t border-slate-100 px-6 py-4">
+    <Dialog
+      title="Create backup"
+      onClose={onClose}
+      busy={busy}
+      bodyClassName="space-y-4"
+      footer={
+        <>
           <Button
             type="button"
             variant="outline"
@@ -809,8 +742,62 @@ function CreateBackupModal({
             )}
             Create backup
           </Button>
-        </div>
+        </>
+      }
+    >
+      <label className="flex items-center gap-3 rounded-xl border border-slate-200 p-4 text-sm font-medium">
+        <input
+          type="checkbox"
+          className="h-4 w-4"
+          checked={files}
+          onChange={(event) => setFiles(event.target.checked)}
+        />
+        <FolderOpen className="h-4 w-4 text-slate-400" />
+        Website files (application root)
+      </label>
+
+      <div className="rounded-xl border border-slate-200 p-4">
+        <p className="flex items-center gap-2 text-sm font-medium">
+          <Database className="h-4 w-4 text-slate-400" /> Databases
+        </p>
+        {databases.length ? (
+          <div className="mt-3 space-y-2">
+            {databases.map((name) => (
+              <label key={name} className="flex items-center gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4"
+                  checked={selected.includes(name)}
+                  onChange={(event) =>
+                    setSelected((current) =>
+                      event.target.checked
+                        ? [...current, name]
+                        : current.filter((item) => item !== name),
+                    )
+                  }
+                />
+                <code className="text-xs">{name}</code>
+              </label>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-2 text-xs text-slate-400">
+            This website has no databases.
+          </p>
+        )}
       </div>
-    </div>
+
+      <div>
+        <Label htmlFor="backup-note">Note (optional)</Label>
+        <Input
+          id="backup-note"
+          value={note}
+          maxLength={200}
+          placeholder="e.g. before v2 migration"
+          onChange={(event) => setNote(event.target.value)}
+          className="mt-1.5"
+        />
+      </div>
+    </Dialog>
   );
 }

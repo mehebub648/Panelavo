@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Dialog } from "@/components/ui/dialog";
 import { PromptDialog } from "@/components/ui/prompt-dialog";
 
 type Credential = { id: string; label: string; createdAt: string };
@@ -550,14 +551,8 @@ function Modal({
   children: React.ReactNode;
 }) {
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 backdrop-blur-sm animate-fade-in duration-200">
-      <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl animate-zoom-in duration-200">
-        <div className="mb-6 flex justify-between items-center border-b border-slate-100 pb-4">
-          <h3 className="text-lg font-bold text-slate-900">{title}</h3>
-          <button onClick={close} className="text-slate-400 hover:text-slate-600 transition-colors rounded-full p-1 hover:bg-slate-100"><Trash2 className="h-0 w-0" /> {/* Just for close icon size... let's use text instead since lucide X isn't passed */} <span className="text-xl leading-none block h-6 w-6 text-center">&times;</span></button>
-        </div>
-        {children}
-      </div>
-    </div>
+    <Dialog title={title} onClose={close} size="lg">
+      {children}
+    </Dialog>
   );
 }
