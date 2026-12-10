@@ -7,6 +7,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DeployHookManager } from "@/components/sites/deploy-hook-manager";
 import type { McpJob } from "@/server/jobs/background-jobs";
 import type { DeploymentResult } from "@/lib/deployment";
+import { usePolling } from "@/lib/use-polling";
 
 export function DeploymentOutput({ result }: { result: DeploymentResult }) {
   return (
@@ -132,11 +133,13 @@ export function DeploymentManager({
   useEffect(() => {
     void refresh();
   }, [refresh]);
-  useEffect(() => {
-    if (!active && !submissionUnknown) return;
-    const timer = setInterval(() => void refresh(), 2000);
-    return () => clearInterval(timer);
-  }, [active, refresh, submissionUnknown]);
+  // Each poll re-checks live site access through the privileged broker, so
+  // slow down during long deployments and pause in hidden tabs.
+  usePolling(refresh, Boolean(active) || submissionUnknown, {
+    intervalMs: 2000,
+    maxIntervalMs: 8000,
+    backoff: 1.5,
+  });
   useEffect(() => {
     if (latest?.finishedAt) onFinished?.();
   }, [latest?.finishedAt, onFinished]);

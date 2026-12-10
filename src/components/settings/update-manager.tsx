@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { DownloadCloud, LoaderCircle, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { UpdateState } from "@/server/updates/panel-updater";
+import { usePolling } from "@/lib/use-polling";
 
 export function UpdateManager({
   initialState,
@@ -82,13 +83,11 @@ export function UpdateManager({
       setBusy(null);
     }
   }
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => {
-      void call(`${apiBase}/api/updates`).catch(() => undefined);
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [running, apiBase]);
+  usePolling(
+    () => call(`${apiBase}/api/updates`).catch(() => undefined),
+    running,
+    { intervalMs: 3000 },
+  );
 
   const short = (value?: string) => (value ? value.slice(0, 10) : "unknown");
   const installLabel = running
