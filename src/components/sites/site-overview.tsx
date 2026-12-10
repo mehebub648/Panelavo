@@ -164,8 +164,42 @@ function Tile({
   );
 }
 
+function formatPercent(value: number) {
+  // Rounded down, so a single failed check never shows as 100%.
+  return `${value === 100 ? 100 : Math.floor(value * 100) / 100}%`;
+}
+
+/** One bar per hour of the last day, colored by its share of good checks. */
+function HourBars({ hours }: { hours: (number | null)[] }) {
+  const checked = hours.filter((share) => share !== null);
+  const failing = checked.filter((share) => share! < 1).length;
+  return (
+    <div
+      role="img"
+      aria-label={`Last 24 hours: ${checked.length} checked, ${failing} with failed checks`}
+      className="flex h-6 gap-0.5 pt-1"
+    >
+      {hours.map((share, index) => (
+        <span
+          key={index}
+          className={cn(
+            "flex-1 rounded-sm",
+            share === null
+              ? "bg-slate-100"
+              : share === 1
+                ? "bg-emerald-400"
+                : share === 0
+                  ? "bg-red-500"
+                  : "bg-amber-400",
+          )}
+        />
+      ))}
+    </div>
+  );
+}
+
 function UptimeTile({
-  overview: { site },
+  overview: { site, uptimeStats: stats },
   base,
   now,
 }: {
@@ -206,6 +240,20 @@ function UptimeTile({
         Checked {formatRelative(uptime.lastCheckAt, now)}
         {uptime.statusCode ? ` · HTTP ${uptime.statusCode}` : ""}
       </p>
+      {stats.day !== undefined ? (
+        <p>
+          {formatPercent(stats.day)} in 24 h
+          {stats.month !== undefined
+            ? ` · ${formatPercent(stats.month)} in 30 days`
+            : ""}
+          {stats.responseMs !== undefined
+            ? ` · ${stats.responseMs} ms average`
+            : ""}
+        </p>
+      ) : null}
+      {stats.hours.some((share) => share !== null) ? (
+        <HourBars hours={stats.hours} />
+      ) : null}
       {uptime.status === "down" && uptime.message ? (
         <p className="line-clamp-2 break-words text-xs">{uptime.message}</p>
       ) : null}

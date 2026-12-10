@@ -9,6 +9,10 @@ import {
   type LatestSiteJob,
 } from "@/server/jobs/background-jobs";
 import { getMonitoringSettings } from "@/server/monitoring/store";
+import {
+  getUptimeStats,
+  type UptimeStats,
+} from "@/server/monitoring/uptime-history";
 import { listManagedSites } from "@/server/sites/site-service";
 import type { SiteSection } from "@/lib/site-sections";
 
@@ -45,6 +49,8 @@ export type SiteOverview = {
   issues: HealthIssue[];
   /** The earlier of CloudPanel's record and the certificate visitors got. */
   certificateExpiresAt?: string;
+  /** Uptime and response time from past checks. */
+  uptimeStats: UptimeStats;
   /** The newest deployment; its error only for users who can change sites. */
   deployment?: LatestSiteJob;
   /** Only for users who can change websites. */
@@ -224,9 +230,10 @@ export async function getSiteOverview(
   domain: string,
   now = Date.now(),
 ): Promise<SiteOverview> {
-  const [sites, context] = await Promise.all([
+  const [sites, context, uptimeStats] = await Promise.all([
     listManagedSites(actor),
     healthContext(actor, now),
+    getUptimeStats(domain, now),
   ]);
   const key = domain.toLowerCase();
   const site = sites.find(
@@ -239,6 +246,7 @@ export async function getSiteOverview(
     site,
     issues: siteIssues(site, context).sort(byUrgency),
     certificateExpiresAt: certificateExpiry(site),
+    uptimeStats,
     deployment: job && (context.writer ? job : { ...job, error: undefined }),
     backups: schedule && {
       enabled: schedule.enabled,

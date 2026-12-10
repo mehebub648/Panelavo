@@ -6,6 +6,7 @@ import {
 } from "./store";
 import { sendNotification } from "@/server/notifications/send";
 import { probeSite, runMonitoringScheduler } from "./scheduler";
+import { recordUptimeChecks } from "./uptime-history";
 
 vi.mock("./store", () => ({
   claimDueUptime: vi.fn(),
@@ -13,6 +14,9 @@ vi.mock("./store", () => ({
   saveUpdateMonitorState: vi.fn(),
   updateSslState: vi.fn(),
   updateUptimeState: vi.fn(),
+}));
+vi.mock("./uptime-history", () => ({
+  recordUptimeChecks: vi.fn(async () => undefined),
 }));
 vi.mock("@/server/notifications/send", () => ({ sendNotification: vi.fn() }));
 vi.mock("@/server/system/resource-history", () => ({
@@ -90,6 +94,21 @@ it("limits concurrency to four and progresses past a slow first website", async 
   expect(peak).toBe(4);
   expect(updateUptimeState).toHaveBeenCalledTimes(7);
   expect(cancel).toHaveBeenCalledTimes(7);
+});
+
+it("records the whole pass's checks with response times in one write", async () => {
+  vi.mocked(claimDueUptime).mockResolvedValue(sites(2));
+  fetcher
+    .mockResolvedValueOnce(response(200))
+    .mockResolvedValueOnce(response(503));
+  await runMonitoringScheduler();
+  expect(recordUptimeChecks).toHaveBeenCalledTimes(1);
+  const checks = vi.mocked(recordUptimeChecks).mock.calls[0][0];
+  expect(checks.map(({ domain, up }) => [domain, up]).sort()).toEqual([
+    ["site0.example.com", true],
+    ["site1.example.com", false],
+  ]);
+  expect(checks.every((check) => Number.isFinite(check.ms))).toBe(true);
 });
 
 it("continues the batch after one site's persistence failure", async () => {

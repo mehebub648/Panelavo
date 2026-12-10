@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   removeBackupSchedule: vi.fn(),
   setDeployHooks: vi.fn(),
   removeUptime: vi.fn(),
+  removeUptimeHistory: vi.fn(),
   removeSiteLabel: vi.fn(),
   removeSiteMeta: vi.fn(),
   removeSiteRootOverride: vi.fn(),
@@ -21,6 +22,9 @@ vi.mock("@/server/deploy/hooks", () => ({
 }));
 vi.mock("@/server/monitoring/store", () => ({
   removeUptime: mocks.removeUptime,
+}));
+vi.mock("@/server/monitoring/uptime-history", () => ({
+  removeUptimeHistory: mocks.removeUptimeHistory,
 }));
 vi.mock("@/server/sites/site-labels", () => ({
   removeSiteLabel: mocks.removeSiteLabel,

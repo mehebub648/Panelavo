@@ -18,6 +18,10 @@ vi.mock("@/server/jobs/background-jobs", async (original) => ({
   ...(await original<object>()),
   latestSiteJobs: async () => mocks.jobs,
 }));
+vi.mock("@/server/monitoring/uptime-history", async (original) => ({
+  ...(await original<object>()),
+  getUptimeStats: async () => ({ day: 99.5, hours: [] }),
+}));
 vi.mock("@/server/monitoring/store", async (original) => ({
   ...(await original<object>()),
   getMonitoringSettings: async () => ({ sslDays: 14 }),
@@ -245,6 +249,7 @@ describe("website overview", () => {
       "TLS certificate expires in 9 days",
     ]);
     expect(overview.certificateExpiresAt).toBe(days(9.5));
+    expect(overview.uptimeStats).toEqual({ day: 99.5, hours: [] });
     expect(overview.deployment?.error).toBe("npm ci exited with code 1");
     expect(overview.backups).toEqual({
       enabled: true,

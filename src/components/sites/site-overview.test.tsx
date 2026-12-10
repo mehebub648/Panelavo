@@ -48,6 +48,12 @@ const overview = (changes: Partial<Overview> = {}): Overview => ({
     },
   ],
   certificateExpiresAt: days(5.5),
+  uptimeStats: {
+    day: 99.3,
+    month: 99.95,
+    responseMs: 240,
+    hours: [...Array(22).fill(1), 0.5, 0],
+  },
   deployment: {
     kind: "Deploy latest changes",
     status: "failed",
@@ -90,6 +96,16 @@ describe("website overview", () => {
       "/sites/26003.mehebub.com/settings",
     );
     expect(within(tile("Uptime")).getByText("Down")).toBeVisible();
+    expect(
+      within(tile("Uptime")).getByText(
+        "99.3% in 24 h · 99.95% in 30 days · 240 ms average",
+      ),
+    ).toBeVisible();
+    expect(
+      within(tile("Uptime")).getByRole("img", {
+        name: "Last 24 hours: 24 checked, 2 with failed checks",
+      }),
+    ).toBeVisible();
     expect(within(tile("Certificate")).getByText("Expires soon")).toBeVisible();
     expect(
       within(tile("Certificate")).getByText("Let's Encrypt"),

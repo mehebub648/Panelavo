@@ -2,6 +2,7 @@ import { removeOffsiteDestination } from "@/server/backups/offsite";
 import { removeBackupSchedule } from "@/server/backups/schedule";
 import { setDeployHooks } from "@/server/deploy/hooks";
 import { removeUptime } from "@/server/monitoring/store";
+import { removeUptimeHistory } from "@/server/monitoring/uptime-history";
 import { removeSiteLabel } from "@/server/sites/site-labels";
 import { removeSiteMeta } from "@/server/sites/site-meta";
 import { removeSiteRootOverride } from "@/server/sites/site-root-overlay";
@@ -16,6 +17,7 @@ const siteState: [string, (domain: string) => Promise<unknown>][] = [
   ["backup schedule", removeBackupSchedule],
   ["off-site backup destination", removeOffsiteDestination],
   ["uptime check", removeUptime],
+  ["uptime history", removeUptimeHistory],
 ];
 
 /**

@@ -4,6 +4,7 @@ import { sendNotification } from "@/server/notifications/send";
 import { getUpdateState } from "@/server/updates/panel-updater";
 import { getHostMaintenanceStatus } from "@/server/cloudpanel/live-client";
 import { trackSchedulerCycle } from "@/server/health/scheduler-progress";
+import { recordUptimeChecks, type UptimeCheck } from "./uptime-history";
 import {
   claimDueUptime,
   getUpdateMonitorState,
@@ -27,18 +28,22 @@ const state = (globals.__panelMonitoringScheduler ??= { running: false });
 
 export async function probeSite(domain: string) {
   try {
+    const started = performance.now();
     const response = await fetch(`https://${domain}/`, {
       method: "GET",
       redirect: "manual",
       headers: { "user-agent": "Panelavo-Uptime/1" },
       signal: AbortSignal.timeout(12_000),
     });
+    // Time to the response headers, including DNS and TLS.
+    const ms = Math.round(performance.now() - started);
     const up = response.status >= 200 && response.status < 400;
     await response.body?.cancel().catch(() => undefined);
     return {
       up,
       statusCode: response.status,
       message: up ? undefined : `HTTP ${response.status}`,
+      ms,
     };
   } catch (error) {
     return {
@@ -75,11 +80,12 @@ export function certificateExpiry(domain: string): Promise<Date> {
   });
 }
 
-async function checkSite({
-  domain,
-  settings,
-}: Awaited<ReturnType<typeof claimDueUptime>>[number]) {
+async function checkSite(
+  { domain, settings }: Awaited<ReturnType<typeof claimDueUptime>>[number],
+  checks: UptimeCheck[],
+) {
   const probe = await probeSite(domain);
+  checks.push({ domain, at: Date.now(), up: probe.up, ms: probe.ms });
   const result = await updateUptimeState(domain, (current) => {
     const failures = probe.up ? 0 : current.failures + 1;
     const down = !probe.up && failures >= settings.uptimeFailureSamples;
@@ -145,6 +151,7 @@ async function checkSite({
 
 async function checkUptime() {
   const due = await claimDueUptime();
+  const checks: UptimeCheck[] = [];
   let cursor = 0;
   let failures = 0;
   await Promise.all(
@@ -152,12 +159,16 @@ async function checkUptime() {
       while (cursor < due.length) {
         const item = due[cursor++];
         // Isolate each site's network, notification, and persistence failures.
-        await checkSite(item).catch(() => {
+        await checkSite(item, checks).catch(() => {
           failures += 1;
         });
       }
     }),
   );
+  // One write for the whole pass, not one per website.
+  await recordUptimeChecks(checks).catch(() => {
+    failures += 1;
+  });
   if (failures > 0)
     throw new Error("One or more website checks could not be saved.");
 }

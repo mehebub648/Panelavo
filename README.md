@@ -479,7 +479,7 @@ After creating an application website, the website list shows its exact assigned
 
 The website workspace has seven tabs: **Overview** (Overview, Settings), **Deploy** (Operations, Git, Environment, Logs), **Files** (Files, Terminal), **Data** (Databases, Backups), **Domains** (Domains, SSL/TLS), **Access** (Security, SSH/FTP) and **Advanced** (Vhost, Cron jobs). A second row lists the sections of the active tab, and each section shows only its own content. Every section keeps its own URL, so existing links and browser Back/Forward still work. Opening a website (`/sites/<domain>`) lands on its **Overview**. It shows:
 - the website's open problems, each linked to the section that fixes it;
-- uptime, certificate and latest deployment;
+- uptime, certificate and latest deployment. For websites with uptime checks, this includes uptime over 24 hours and 30 days, average response time, and an hourly strip for the last day;
 - scheduled backups, for users who can change websites;
 - type, runtime, site user, roots and domains.
 
