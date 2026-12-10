@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PanelActor } from "./site-access";
 
-const { requireUser, listSites, getSiteMeta } = vi.hoisted(() => ({
+const { requireUser, listSites, getAllSiteMeta } = vi.hoisted(() => ({
   requireUser: vi.fn(),
   listSites: vi.fn(),
-  getSiteMeta: vi.fn(),
+  getAllSiteMeta: vi.fn(),
 }));
 
 vi.mock("@/server/auth/require-user", () => ({
@@ -14,7 +14,7 @@ vi.mock("@/server/auth/require-user", () => ({
 vi.mock("@/server/cloudpanel", () => ({
   getCloudPanelClient: () => ({ listSites }),
 }));
-vi.mock("@/server/sites/site-meta", () => ({ getSiteMeta }));
+vi.mock("@/server/sites/site-meta", () => ({ getAllSiteMeta }));
 
 import {
   accessibleDomainTargetForActor,
@@ -45,7 +45,7 @@ describe("site access", () => {
     listSites.mockResolvedValue([
       { id: "site-x-id", domain: "site-x.example.com" },
     ]);
-    getSiteMeta.mockResolvedValue(null);
+    getAllSiteMeta.mockResolvedValue({});
   });
 
   it("returns 404 for an unassigned or recreated site", async () => {
@@ -84,11 +84,10 @@ describe("site access", () => {
   });
 
   it("authorizes DNS aliases only through visible site metadata", async () => {
-    getSiteMeta.mockImplementation(async (domain: string) =>
-      domain === "site-x.example.com"
-        ? { aliases: ["app.example.com"] }
-        : { aliases: ["private.example.com"] },
-    );
+    getAllSiteMeta.mockResolvedValue({
+      "site-x.example.com": { aliases: ["app.example.com"] },
+      "site-y.example.com": { aliases: ["private.example.com"] },
+    });
     await expect(
       requireAccessibleDomainTarget("app.example.com"),
     ).resolves.toMatchObject({ site: { id: "site-x-id" } });
@@ -98,7 +97,9 @@ describe("site access", () => {
   });
 
   it("applies the same alias and write boundary to non-browser actors", async () => {
-    getSiteMeta.mockResolvedValue({ aliases: ["app.example.com"] });
+    getAllSiteMeta.mockResolvedValue({
+      "site-x.example.com": { aliases: ["app.example.com"] },
+    });
     const actor: PanelActor = {
       user: {
         id: "1",

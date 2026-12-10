@@ -1,4 +1,11 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -29,6 +36,23 @@ describe("jsonStore", () => {
 
     await writeFile(join(directory, "settings.json"), "not json", "utf8");
     expect(await store.load()).toEqual({ count: 0 });
+  });
+
+  it("reuses unchanged file text but sees external same-size rewrites", async () => {
+    const store = jsonStore("cache.json", () => ({ value: "" }));
+    await store.save({ value: "aaaa" });
+    const first = await store.load();
+    first.value = "mutated by a caller";
+    expect(await store.load()).toEqual({ value: "aaaa" });
+
+    // An external tool replaces the file atomically with same-size content.
+    const path = join(directory, "cache.json");
+    await writeFile(`${path}.ext`, JSON.stringify({ value: "bbbb" }), "utf8");
+    await rename(`${path}.ext`, path);
+    expect(await store.load()).toEqual({ value: "bbbb" });
+
+    await rm(path);
+    expect(await store.load()).toEqual({ value: "" });
   });
 
   it("publishes only complete files when saves overlap", async () => {

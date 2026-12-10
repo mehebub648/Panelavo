@@ -2,7 +2,7 @@ import { requireUser, requireUserOrRedirect } from "@/server/auth/require-user";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
 import type { CloudPanelSite } from "@/types/cloudpanel";
-import { getSiteMeta } from "@/server/sites/site-meta";
+import { getAllSiteMeta } from "@/server/sites/site-meta";
 import type { CloudPanelSession, CloudPanelUser } from "@/types/cloudpanel";
 
 type UserSession = Awaited<ReturnType<typeof requireUser>>;
@@ -72,13 +72,10 @@ export async function accessibleDomainTargetForActor(
   const target = targetDomain.toLowerCase();
   let site = findSite(sites, target);
   if (!site) {
-    const metadata = await Promise.all(
-      sites.map(async (candidate) => ({
-        site: candidate,
-        meta: await getSiteMeta(candidate.domain),
-      })),
+    const metadata = await getAllSiteMeta();
+    site = sites.find((candidate) =>
+      metadata[candidate.domain.toLowerCase()]?.aliases.includes(target),
     );
-    site = metadata.find(({ meta }) => meta?.aliases.includes(target))?.site;
   }
   if (!site) throw new AppError("SITE_NOT_FOUND", "Website not found.", 404);
   if (options.write && !canWriteSites(actor.user))
