@@ -1423,6 +1423,110 @@ function backupPayloadSums(Site $site, string $snapshot, array $paths): ?array
 }
 
 const PANELAVO_DUMP_STAGING_ROOT = '/var/lib/panelavo/database-dumps';
+const PANELAVO_DUMP_SIGNING_KEY = '/var/lib/panelavo/database-dump-signing.key';
+
+/**
+ * The signature that binds one exported dump to its site user, database,
+ * snapshot file, size and digest. clpctl imports with the database server's
+ * administrator account, so it may only import dumps that root exported
+ * itself; the snapshot folder belongs to the site user, who could otherwise
+ * swap in SQL that reaches other sites' databases.
+ */
+function databaseDumpSignature(string $key, string $siteUser, string $name, string $file, int $bytes, string $sha256): string
+{
+    return hash_hmac('sha256', implode("\n", ['panelavo-database-dump-v1', $siteUser, $name, $file, (string) $bytes, strtolower($sha256)]), $key);
+}
+
+/** The root-only key for databaseDumpSignature(), created on first use. */
+function databaseDumpSigningKey(): string
+{
+    $path = PANELAVO_DUMP_SIGNING_KEY;
+    $directory = dirname($path);
+    if (!is_dir($directory) && !is_link($directory)) @mkdir($directory, 0755, true);
+    $stat = @lstat($directory);
+    if (realpath($directory) !== $directory || !is_array($stat) || (int) $stat['uid'] !== 0 || ($stat['mode'] & 0170000) !== 0040000) {
+        throw new RuntimeException('The database dump signing folder is not a root-owned folder.');
+    }
+    if (!file_exists($path) && !is_link($path)) {
+        // Written in full under a temporary name, then linked into place:
+        // link() fails when another process created the key first.
+        $temporary = $path . '.tmp-' . bin2hex(random_bytes(6));
+        $handle = @fopen($temporary, 'x');
+        if ($handle !== false) {
+            @chmod($temporary, 0600);
+            fwrite($handle, bin2hex(random_bytes(32)));
+            fflush($handle);
+            fclose($handle);
+            @link($temporary, $path);
+            @unlink($temporary);
+        }
+    }
+    $stat = @lstat($path);
+    if (!is_array($stat) || ($stat['mode'] & 0170000) !== 0100000 || (int) $stat['uid'] !== 0 || ($stat['mode'] & 0077) !== 0) {
+        throw new RuntimeException('The database dump signing key is not a private root-owned file.');
+    }
+    $key = (string) @file_get_contents($path);
+    if (preg_match('/^[a-f0-9]{64}$/', $key) !== 1) throw new RuntimeException('The database dump signing key is damaged.');
+    return $key;
+}
+
+/** True when root signed this snapshot payload (see databaseDumpSignature()). */
+function databaseDumpSigned(Site $site, array $payload): bool
+{
+    $signature = $payload['signature'] ?? null;
+    if (!is_string($signature) || preg_match('/^[a-f0-9]{64}$/', $signature) !== 1 || !is_int($payload['bytes'] ?? null)) return false;
+    try {
+        $key = databaseDumpSigningKey();
+    } catch (RuntimeException) {
+        return false;
+    }
+    return hash_equals(
+        databaseDumpSignature($key, (string) $site->getUser(), (string) $payload['name'], (string) $payload['path'], $payload['bytes'], (string) $payload['sha256']),
+        $signature,
+    );
+}
+
+/**
+ * Imports a dump root did not export itself, such as a backup made before
+ * dumps were signed. The SQL runs as the database's own read-write user and
+ * the mysql client runs as the site user, so the dump reaches nothing beyond
+ * that database and the site user's own files. Statements that need
+ * administrator rights, such as a DEFINER for another account, fail it.
+ */
+function importDumpAsDatabaseUser(Site $site, string $name, string $file, string $label): void
+{
+    $database = databaseGatewayDatabase($site, $name);
+    if (!$database) throw new RuntimeException($label . ' failed for "' . $name . '": the database no longer exists.');
+    $state = databaseGatewayState();
+    $endpointUser = (string) ($state['endpoints'][(string) $database->getId()]['username'] ?? '');
+    $account = null;
+    foreach ($database->getUsers()->toArray() as $candidate) {
+        if ((string) $candidate->getUserName() === $endpointUser) continue;
+        if ($candidate->getPermissions() === DatabaseUser::PERMISSIONS_READ_WRITE) { $account = $candidate; break; }
+    }
+    if (!$account) throw new RuntimeException($label . ' failed for "' . $name . '": this backup predates signed database dumps, and the database has no read-write user to import it with.');
+    $server = $database->getDatabaseServer();
+    $home = realSiteDirectory($site);
+    if ($home === null) throw new RuntimeException($label . ' failed for "' . $name . '": the site home is unavailable.');
+    $client = [
+        'mysql', '--protocol=TCP', '--host=' . $server->getHost(), '--port=' . $server->getPort(),
+        '--user=' . $account->getUserName(), '--database=' . $name, '--binary-mode', '--batch',
+    ];
+    $result = runSiteCommand(
+        $site,
+        str_ends_with($file, '.gz') ? array_merge(['/bin/sh', '-c', 'gunzip -c | "$@"', 'sh'], $client) : $client,
+        900,
+        false,
+        ['MYSQL_PWD' => (string) $account->getDecryptedPassword()],
+        $home,
+        null,
+        65536,
+        $file,
+    );
+    if ($result['code'] !== 0) {
+        throw new RuntimeException($label . ' failed for "' . $name . '" (imported as the database user because the dump is not signed): ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'mysql error'));
+    }
+}
 
 /**
  * A new root-only folder for one database dump on its way between clpctl and
@@ -1467,7 +1571,13 @@ function exportDatabaseIntoSnapshot(Site $site, string $snapshot, string $name):
         if ($copy['code'] !== 0 || trim($copy['stdout']) !== (string) $bytes) {
             throw new RuntimeException('The database export for "' . $name . '" could not be saved in the snapshot as the site user.');
         }
-        return ['name' => $name, 'file' => 'databases/' . $name . '.sql.gz', 'bytes' => $bytes, 'sha256' => $digest];
+        $entry = ['name' => $name, 'file' => 'databases/' . $name . '.sql.gz', 'bytes' => $bytes, 'sha256' => $digest];
+        try {
+            $entry['signature'] = databaseDumpSignature(databaseDumpSigningKey(), (string) $site->getUser(), $name, $entry['file'], $bytes, $digest);
+        } catch (RuntimeException) {
+            // An unsigned dump is still restored, with the database user's rights.
+        }
+        return $entry;
     } finally {
         deleteTree($folder);
     }
@@ -1476,7 +1586,8 @@ function exportDatabaseIntoSnapshot(Site $site, string $snapshot, string $name):
 /**
  * Copies a checked database payload out of a snapshot as the site user into a
  * root-only folder, checks that copy against the manifest again and imports it
- * with clpctl, so clpctl never reads a path in the site home.
+ * with clpctl, so clpctl never reads a path in the site home. Only dumps root
+ * signed go to clpctl; others are imported with the database user's rights.
  */
 function importSnapshotDatabase(Site $site, string $snapshot, array $payload, string $label): void
 {
@@ -1490,6 +1601,10 @@ function importSnapshotDatabase(Site $site, string $snapshot, array $payload, st
         }
         if (filesize($file) !== $payload['bytes'] || !hash_equals((string) $payload['sha256'], (string) hash_file('sha256', $file))) {
             throw new RuntimeException($label . ' failed for "' . $name . '": the dump changed after it was checked.');
+        }
+        if (!databaseDumpSigned($site, $payload)) {
+            importDumpAsDatabaseUser($site, $name, $file, $label);
+            return;
         }
         $result = runSiteCommand($site, ['clpctl', 'db:import', '--databaseName=' . $name, '--file=' . $file], 900, true, [], $folder);
         if ($result['code'] !== 0) {
@@ -1524,6 +1639,7 @@ function backupPayloads(array $manifest, string $scope = 'all'): array
                 'path' => (string) ($database['file'] ?? ''),
                 'bytes' => $database['bytes'] ?? null,
                 'sha256' => strtolower((string) ($database['sha256'] ?? '')),
+                'signature' => is_string($database['signature'] ?? null) ? $database['signature'] : null,
             ];
         }
     }
@@ -8693,6 +8809,32 @@ function cronJobRuns(Site $site): array
     return cronRunsFromJournal($result['stdout'], $user, $jobs);
 }
 
+function runDumpSigningSelfTest(): never
+{
+    $assert = static function (bool $condition, string $message): void {
+        if (!$condition) throw new RuntimeException($message);
+    };
+    $key = str_repeat('ab', 32);
+    $fields = ['site-1', 'app', 'databases/app.sql.gz', 120, str_repeat('c', 64)];
+    $signature = databaseDumpSignature($key, ...$fields);
+    $assert(preg_match('/^[a-f0-9]{64}$/', $signature) === 1, 'a signature is a SHA-256 HMAC');
+    $assert($signature === databaseDumpSignature($key, ...$fields), 'signatures are stable');
+    $assert($signature === databaseDumpSignature($key, 'site-1', 'app', 'databases/app.sql.gz', 120, str_repeat('C', 64)), 'the digest is compared in lower case');
+    foreach ([[0, 'site-2'], [1, 'other'], [2, 'databases/other.sql.gz'], [3, 121], [4, str_repeat('d', 64)]] as [$index, $value]) {
+        $changed = $fields;
+        $changed[$index] = $value;
+        $assert(!hash_equals($signature, databaseDumpSignature($key, ...$changed)), 'field ' . $index . ' must be signed');
+    }
+    $assert(!hash_equals($signature, databaseDumpSignature(str_repeat('ef', 32), ...$fields)), 'another key gives another signature');
+    $payloads = backupPayloads(['databases' => [
+        ['name' => 'app', 'file' => 'databases/app.sql.gz', 'bytes' => 120, 'sha256' => str_repeat('c', 64), 'signature' => $signature],
+        ['name' => 'old', 'file' => 'databases/old.sql.gz', 'bytes' => 1, 'sha256' => str_repeat('e', 64)],
+    ]], 'databases');
+    $assert(($payloads[0]['signature'] ?? null) === $signature && array_key_exists('signature', $payloads[1]) && $payloads[1]['signature'] === null, 'payloads carry their signature, or null');
+    echo "Database dump signing self-test passed.\n";
+    exit(0);
+}
+
 function runCronSelfTest(): never
 {
     $assert = static function (bool $condition, string $message): void {
@@ -12058,6 +12200,7 @@ if (($argv[1] ?? '') === '--self-test-git') runGitBrokerSelfTest((string) ($argv
 if (($argv[1] ?? '') === '--self-test-env') runEnvSelfTest();
 if (($argv[1] ?? '') === '--self-test-logs') runSiteLogsSelfTest();
 if (($argv[1] ?? '') === '--self-test-cron') runCronSelfTest();
+if (($argv[1] ?? '') === '--self-test-dump-signing') runDumpSigningSelfTest();
 if (($argv[1] ?? '') === '--self-test-rootless') runRootlessSelfTest();
 if (($argv[1] ?? '') === '--self-test-datastore') runDatastoreSelfTest();
 if (($argv[1] ?? '') === '--self-test-backups') runBackupSelfTest();
