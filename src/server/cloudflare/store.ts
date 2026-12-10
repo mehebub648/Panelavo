@@ -40,6 +40,19 @@ async function save(store: Store) {
   await writeFile(tmp, JSON.stringify({ iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64") }), { mode: 0o600 });
   await rename(tmp, file);
 }
+// Serialize read-modify-write cycles so concurrent credential changes in this
+// single process cannot overwrite each other.
+let mutationQueue: Promise<unknown> = Promise.resolve();
+function mutate<T>(operation: (store: Store) => T): Promise<T> {
+  const run = mutationQueue.then(async () => {
+    const store = await load();
+    const result = operation(store);
+    await save(store);
+    return result;
+  });
+  mutationQueue = run.catch(() => undefined);
+  return run;
+}
 export async function cf<T>(token: string, path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...init?.headers }, signal: AbortSignal.timeout(12_000) });
   const body = await response.json() as { success: boolean; result: T; errors?: { message: string }[] };
@@ -52,12 +65,12 @@ export async function listCredentials(userId: string) {
 }
 export async function addCredential(userId: string, label: string, token: string) {
   await cf(token, "/zones?per_page=1");
-  const store = await load(); const item = { id: randomUUID(), label: label.trim(), token: token.trim(), createdAt: new Date().toISOString() };
-  store.users[userId] = [...(store.users[userId] ?? []), item]; await save(store); cache.delete(userId);
+  const item = { id: randomUUID(), label: label.trim(), token: token.trim(), createdAt: new Date().toISOString() };
+  await mutate((store) => { store.users[userId] = [...(store.users[userId] ?? []), item]; }); cache.delete(userId);
   return { id: item.id, label: item.label, createdAt: item.createdAt };
 }
 export async function deleteCredential(userId: string, id: string) {
-  const store = await load(); store.users[userId] = (store.users[userId] ?? []).filter((item) => item.id !== id); await save(store); cache.delete(userId);
+  await mutate((store) => { store.users[userId] = (store.users[userId] ?? []).filter((item) => item.id !== id); }); cache.delete(userId);
 }
 async function credential(userId: string, id: string) {
   const item = (await load()).users[userId]?.find((entry) => entry.id === id);
