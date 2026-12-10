@@ -2,7 +2,6 @@
 
 import { Dialog } from "@/components/ui/dialog";
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
@@ -20,7 +19,6 @@ import {
   Save,
   Shield,
   Trash2,
-  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,6 +37,7 @@ import {
   type DatabaseGatewaySummary,
 } from "@/components/sites/database-exposure";
 import { EmptyState } from "@/components/ui/empty-state";
+import { LogsManager, type LogsData } from "@/components/sites/logs-manager";
 
 type DatabaseItem = DatabaseExposureItem;
 type CertificateItem = {
@@ -97,11 +96,6 @@ export function SiteSectionManager({
   const [error, setError] = useState("");
   const data = initialData;
   const [openForm, setOpenForm] = useState<string | null>(null);
-  const [logViewer, setLogViewer] = useState<null | {
-    name: string;
-    content: string;
-    truncated?: boolean;
-  }>(null);
   const [editorContent, setEditorContent] = useState(
     String(initialData.content ?? ""),
   );
@@ -117,18 +111,10 @@ export function SiteSectionManager({
 
   async function act(input: Record<string, unknown>, skipConfirm = false) {
     if (busy) return false;
-    if (
-      ["delete", "clear"].some((value) =>
-        String(input.action).includes(value),
-      ) &&
-      !skipConfirm
-    ) {
-      const clearing = input.action === "clear";
+    if (String(input.action).includes("delete") && !skipConfirm) {
       setConfirmAction({
-        title: clearing ? "Clear log" : "Remove item",
-        message: clearing
-          ? "Permanently remove the current contents of this log file?"
-          : "Remove this item? This action cannot be undone.",
+        title: "Remove item",
+        message: "Remove this item? This action cannot be undone.",
         onConfirm: () => {
           setConfirmAction(null);
           void act(input, true);
@@ -214,30 +200,6 @@ export function SiteSectionManager({
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget));
     return act({ action, ...values });
-  }
-  async function readLog(name: string) {
-    setBusy(true);
-    setError("");
-    try {
-      const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/logs`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ action: "read", name }),
-        },
-      );
-      const result = await response.json();
-      if (!result.success)
-        throw new Error(result.error?.message || "Could not read this log.");
-      setLogViewer(result.data);
-    } catch (reason) {
-      setError(
-        reason instanceof Error ? reason.message : "Could not read this log.",
-      );
-    } finally {
-      setBusy(false);
-    }
   }
   const card =
     "overflow-hidden rounded-2xl border border-white/40 bg-white/60 backdrop-blur-md shadow-card transition-all hover:shadow-card-hover animate-fade-in p-5 sm:p-6";
@@ -1178,78 +1140,12 @@ export function SiteSectionManager({
 
     if (section === "logs")
       return (
-        <section className={card}>
-          <h2 className="font-bold">Log files</h2>
-          <p className="mb-4 text-sm text-slate-500">{data.path}</p>
-          {feedback}
-          <div className="space-y-2">
-            {((data.items as string[]) ?? []).map((name) => (
-              <div
-                key={name}
-                className="group flex items-center justify-between gap-3 rounded-xl border border-slate-200/60 bg-white/50 p-2 transition-all hover:bg-white hover:shadow-sm"
-              >
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 rounded-lg p-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500"
-                  onClick={() => void readLog(name)}
-                >
-                  <code className="block truncate">{name}</code>
-                  <span className="mt-1 block text-xs text-slate-400">
-                    Open recent entries
-                  </span>
-                </button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    void act({ action: "clear", name });
-                  }}
-                >
-                  Clear log
-                </Button>
-              </div>
-            ))}
-          </div>
-          {logViewer &&
-            createPortal(
-              <div
-                className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-sm"
-                onMouseDown={(event) => {
-                  if (event.target === event.currentTarget) setLogViewer(null);
-                }}
-              >
-                <div
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label={`Log file ${logViewer.name}`}
-                  className="flex max-h-[calc(100vh-2rem)] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
-                >
-                  <div className="flex items-center justify-between border-b px-5 py-4">
-                    <div>
-                      <h3 className="font-bold">{logViewer.name}</h3>
-                      <p className="text-xs text-slate-500">
-                        {logViewer.truncated
-                          ? "Showing the most recent 500 KB"
-                          : "Complete log"}
-                      </p>
-                    </div>
-                    <Button
-                      aria-label="Close log viewer"
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => setLogViewer(null)}
-                    >
-                      <X className="h-5 w-5" />
-                    </Button>
-                  </div>
-                  <pre className="min-h-[50vh] flex-1 overflow-auto bg-slate-950 p-5 font-mono text-xs leading-5 text-slate-200">
-                    {logViewer.content || "This log is empty."}
-                  </pre>
-                </div>
-              </div>,
-              document.body,
-            )}
-        </section>
+        <LogsManager
+          domain={domain}
+          initialData={data as LogsData}
+          apiBase={apiBase}
+          canWrite={canWrite}
+        />
       );
     return null;
   }

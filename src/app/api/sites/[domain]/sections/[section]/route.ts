@@ -17,6 +17,15 @@ import {
 
 const readableSections = new Set(["git", "users", "logs", "cron-jobs"]);
 
+function isLogRead(section: string, submitted: unknown) {
+  return (
+    section === "logs" &&
+    typeof submitted === "object" &&
+    submitted !== null &&
+    (submitted as { action?: unknown }).action === "read"
+  );
+}
+
 async function handleGET(
   _request: NextRequest,
   { params }: { params: Promise<{ domain: string; section: string }> },
@@ -53,12 +62,16 @@ async function handlePOST(
     section = route.section;
     decodedDomain = decodeURIComponent(route.domain);
     session = await requireUser();
+    const submitted: unknown = await request.json();
     const data = await manageSiteSectionForActor(
       panelActorFromSession(session),
       decodedDomain,
       section,
-      await request.json(),
+      submitted,
     );
+    // Reading a log changes nothing, and the log viewer polls while it
+    // follows a log, so only failed reads reach the audit log.
+    if (isLogRead(section, submitted)) return ok(data);
     await audit(
       "sites.section.mutated",
       "success",

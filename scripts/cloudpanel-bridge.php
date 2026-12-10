@@ -32,7 +32,7 @@ use App\Site\Updater\StaticSite as StaticSiteUpdater;
 use Symfony\Component\Dotenv\Dotenv;
 
 const CLOUDPANEL_ROOT = '/home/clp/htdocs/app/files';
-const PANELAVO_BROKER_PROTOCOL_VERSION = 36;
+const PANELAVO_BROKER_PROTOCOL_VERSION = 37;
 const PANELAVO_BROKER_MAX_INPUT_BYTES = 100663296;
 const PANELAVO_OPERATION_ROOT = '/var/lib/panelavo/operations';
 const PANELAVO_OPERATION_MAX_RESULT_BYTES = 1048576;
@@ -380,51 +380,141 @@ function realDirectoryBelow(string $home, string $relative = ''): ?string
 }
 
 /**
- * Opens $directory/$name, where $name is a file or folder/file, when it
- * is a regular file reached without links. $directory must be a real path.
- * Pass a mode with n so a pipe swapped in cannot stall the broker.
- *
- * @return resource|null
+ * Lists, reads and clears a website's logs as the site user, so root never
+ * opens a file in a folder the site user controls. A name is a file or
+ * folder/file in ~/logs, or ".pm2/<file>" for ~/.pm2/logs; links and names
+ * starting with a dot are refused. A read returns at most 512 KiB: the newest
+ * part by default, or from a byte offset. A follow read continues from the
+ * previous end and jumps to the newest part when it falls too far behind.
+ * Other partial reads start at a line. No read ends inside a UTF-8 character.
+ * When the file was replaced (another inode) or shrank, the read starts again
+ * from the newest part and says so (reset). Exit 2: no such log; exit 3: the
+ * site user may not read or change it.
  */
-function openRegularFileBelow(string $directory, string $name, string $mode)
-{
-    $parts = explode('/', $name);
-    if ($name === '' || count($parts) > 2 || str_contains($name, "\0")) return null;
-    foreach ($parts as $part) {
-        if ($part === '' || $part === '.' || $part === '..') return null;
-    }
-    $path = $directory . '/' . $name;
-    $isFile = static fn($stat): bool => is_array($stat) && ($stat['mode'] & 0170000) === 0100000;
-    if (!$isFile(@lstat($path))) return null;
-    $handle = @fopen($path, $mode);
-    if (!$handle) return null;
-    $opened = fstat($handle);
-    clearstatcache(true);
-    $named = @lstat($path);
-    if (!$isFile($named) || !is_array($opened) || realpath(dirname($path)) !== dirname($path)
-        || $named['dev'] !== $opened['dev'] || $named['ino'] !== $opened['ino']) {
-        fclose($handle);
-        return null;
-    }
-    return $handle;
-}
-
-/** Regular files in a logs folder and its direct subfolders, never through links. */
-function logFileNames(string $base): array
-{
+const SITE_LOGS_SCRIPT = <<<'PHP'
+$home = (string) ($argv[1] ?? '');
+$mode = (string) ($argv[2] ?? '');
+$request = json_decode((string) stream_get_contents(STDIN), true);
+if (!is_array($request) || $home === '') exit(2);
+$kind = static fn(string $path): int => is_array($stat = @lstat($path)) ? $stat['mode'] & 0170000 : 0;
+$valid = static fn(string $part): bool => $part !== '' && $part[0] !== '.' && strlen($part) <= 255
+    && !str_contains($part, "\0") && preg_match('//u', $part) === 1;
+$roots = ['' => $home . '/logs', '.pm2/' => $home . '/.pm2/logs'];
+$ready = static fn(string $prefix): bool => $kind($roots[$prefix]) === 0040000
+    && ($prefix === '' || $kind($home . '/.pm2') === 0040000);
+$flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE;
+if ($mode === 'list') {
     $files = [];
-    $nested = [];
-    $type = static fn(string $path): int => is_array($stat = @lstat($path)) ? $stat['mode'] & 0170000 : 0;
-    foreach (scandir($base) ?: [] as $entry) {
-        if ($entry[0] === '.') continue;
-        $kind = $type($base . '/' . $entry);
-        if ($kind === 0100000) $files[] = $entry;
-        if ($kind !== 0040000) continue;
-        foreach (scandir($base . '/' . $entry) ?: [] as $child) {
-            if ($child[0] !== '.' && $type($base . '/' . $entry . '/' . $child) === 0100000) $nested[] = $entry . '/' . $child;
+    $add = static function (string $name, string $path) use (&$files): void {
+        $stat = @lstat($path);
+        if (count($files) >= 500 || !is_array($stat) || ($stat['mode'] & 0170000) !== 0100000) return;
+        $files[] = ['name' => $name, 'size' => (int) $stat['size'], 'modified' => (int) $stat['mtime'], 'readable' => is_readable($path)];
+    };
+    $folders = [];
+    if ($ready('')) {
+        foreach (@scandir($roots['']) ?: [] as $entry) {
+            if (!$valid($entry)) continue;
+            $type = $kind($roots[''] . '/' . $entry);
+            if ($type === 0100000) $add($entry, $roots[''] . '/' . $entry);
+            elseif ($type === 0040000) $folders[] = $entry;
         }
     }
-    return array_merge($files, $nested);
+    foreach ($folders as $folder) {
+        foreach (@scandir($roots[''] . '/' . $folder) ?: [] as $entry) {
+            if ($valid($entry)) $add($folder . '/' . $entry, $roots[''] . '/' . $folder . '/' . $entry);
+        }
+    }
+    if ($ready('.pm2/')) {
+        foreach (@scandir($roots['.pm2/']) ?: [] as $entry) {
+            if ($valid($entry)) $add('.pm2/' . $entry, $roots['.pm2/'] . '/' . $entry);
+        }
+    }
+    echo json_encode(['files' => $files], $flags);
+    exit(0);
+}
+$name = (string) ($request['name'] ?? '');
+$prefix = str_starts_with($name, '.pm2/') ? '.pm2/' : '';
+$parts = explode('/', substr($name, strlen($prefix)));
+if (!in_array($mode, ['read', 'clear'], true) || count($parts) > ($prefix === '' ? 2 : 1) || !$ready($prefix)) exit(2);
+foreach ($parts as $part) {
+    if (!$valid($part)) exit(2);
+}
+$path = $roots[$prefix] . '/' . implode('/', $parts);
+if ((count($parts) === 2 && $kind($roots[$prefix] . '/' . $parts[0]) !== 0040000) || $kind($path) !== 0100000) exit(2);
+$handle = @fopen($path, $mode === 'clear' ? 'r+n' : 'rn');
+if (!$handle) exit(3);
+$stat = fstat($handle);
+if (!is_array($stat) || ($stat['mode'] & 0170000) !== 0100000) exit(2);
+if ($mode === 'clear') {
+    if (!ftruncate($handle, 0)) exit(3);
+    echo json_encode(['name' => $name, 'cleared' => true], $flags);
+    exit(0);
+}
+$size = (int) $stat['size'];
+$limit = is_int($request['limit'] ?? null) ? max(1, min(524288, $request['limit'])) : 524288;
+$offset = is_int($request['offset'] ?? null) && $request['offset'] >= 0 ? $request['offset'] : null;
+$reset = $offset !== null && ($offset > $size || (is_int($request['inode'] ?? null) && $request['inode'] !== (int) $stat['ino']));
+$follow = !empty($request['follow']) && $offset !== null && !$reset;
+$skipped = $follow && $size - $offset > $limit;
+$start = $offset === null || $reset || $skipped ? max(0, $size - $limit) : $offset;
+$bytes = '';
+if ($size > $start && fseek($handle, $start) === 0) $bytes = (string) stream_get_contents($handle, min($limit, $size - $start));
+if ($start > 0 && (!$follow || $skipped)) {
+    $newline = strpos($bytes, "\n");
+    if ($newline !== false && $newline + 1 < strlen($bytes)) {
+        $drop = $newline + 1;
+    } else {
+        $drop = 0;
+        while ($drop < 3 && $drop < strlen($bytes) && (ord($bytes[$drop]) & 0xC0) === 0x80) $drop++;
+    }
+    $bytes = (string) substr($bytes, $drop);
+    $start += $drop;
+}
+$length = strlen($bytes);
+for ($back = 1; $back <= min(3, $length); $back++) {
+    $byte = ord($bytes[$length - $back]);
+    if ($byte < 0x80) break;
+    if ($byte >= 0xC0) {
+        if (($byte >= 0xF0 ? 4 : ($byte >= 0xE0 ? 3 : 2)) > $back) $bytes = substr($bytes, 0, $length - $back);
+        break;
+    }
+}
+echo json_encode([
+    'name' => $name,
+    'size' => $size,
+    'modified' => (int) $stat['mtime'],
+    'inode' => (int) $stat['ino'],
+    'start' => $start,
+    'end' => $start + strlen($bytes),
+    'content' => $bytes,
+    'truncated' => $start > 0,
+    'reset' => $reset,
+    'skipped' => $skipped,
+], $flags);
+PHP;
+
+/** Runs SITE_LOGS_SCRIPT as $user (null: the bridge itself, for self-tests). */
+function runSiteLogsScript(?string $user, string $home, string $mode, array $request = []): array
+{
+    $result = runAsAccount($user, $home, [PHP_BINARY, '-n', '-r', SITE_LOGS_SCRIPT, '--', $home, $mode], (string) json_encode($request, JSON_UNESCAPED_SLASHES), 60, 4194304);
+    $data = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    return is_array($data) ? ['code' => 0, 'data' => $data] : ['code' => $result['code'] ?: 1, 'data' => null];
+}
+
+/** A website's log listing, or one log's read or clear result, as the site user. */
+function siteLogs(Site $site, string $mode, array $request = []): array
+{
+    $home = realSiteDirectory($site);
+    $result = $home === null ? ['code' => 1, 'data' => null] : runSiteLogsScript((string) $site->getUser(), $home, $mode, $request);
+    if ($result['data'] !== null) return $result['data'];
+    if ($mode === 'list') return ['files' => [], 'error' => 'The log folders could not be listed as the site user.'];
+    respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => match ($result['code']) {
+        2 => 'That log no longer exists. Refresh the list of logs.',
+        3 => $mode === 'clear'
+            ? 'The site user may not change this log, so it cannot be cleared here. CloudPanel rotates it daily.'
+            : 'The site user may not read this log.',
+        default => $mode === 'clear' ? 'The log could not be cleared.' : 'The log could not be read.',
+    }]);
 }
 
 /**
@@ -8447,11 +8537,14 @@ function siteSectionData(Site $site, User $user, string $section): array
         'cloud-ssh-host' => cloudSshHostIdentity(),
         'cron-jobs' => ['sitePath' => siteRootPath($site), 'items' => array_map(fn($item) => ['id' => (string) $item->getId(), 'schedule' => $item->getSchedule(), 'command' => $item->getCommand(), 'expression' => $item->getCrontabExpression()], $site->getCronJobs()->toArray())],
         'logs' => (function () use ($site) {
-            $base = realSiteDirectory($site, 'logs');
-            return [
-                'path' => $base ?? '/home/' . $site->getUser() . '/logs',
-                'items' => $base === null ? [] : logFileNames($base),
-            ];
+            $listing = siteLogs($site, 'list');
+            $files = is_array($listing['files'] ?? null) ? $listing['files'] : [];
+            return array_filter([
+                'path' => '/home/' . $site->getUser() . '/logs',
+                'items' => array_column($files, 'name'),
+                'files' => $files,
+                'error' => $listing['error'] ?? null,
+            ], static fn($value) => $value !== null);
         })(),
         default => ['site' => publicSite($site)],
     };
@@ -10265,6 +10358,66 @@ function runGitBrokerSelfTest(string $user): never
     exit(0);
 }
 
+function runSiteLogsSelfTest(): never
+{
+    $assert = static function (bool $condition, string $message): void {
+        if (!$condition) throw new RuntimeException($message);
+    };
+    $home = sys_get_temp_dir() . '/panelavo-logs-self-test-' . bin2hex(random_bytes(4));
+    try {
+        mkdir($home . '/logs/nginx', 0700, true);
+        mkdir($home . '/.pm2/logs', 0700, true);
+        $lines = '';
+        for ($line = 1; $line <= 400; $line++) $lines .= sprintf("line %03d \u{e9}\n", $line);
+        file_put_contents($home . '/logs/nginx/access.log', $lines);
+        file_put_contents($home . '/logs/nginx/access.log-2026-12-01', "old\n");
+        file_put_contents($home . '/logs/.gitignore', "*\n");
+        file_put_contents($home . '/.pm2/logs/app-out.log', "ready\n");
+        $linked = @symlink($home . '/logs/nginx/access.log', $home . '/logs/linked.log');
+        $run = static fn(string $mode, array $request = []): array => runSiteLogsScript(null, $home, $mode, $request);
+        $read = static function (array $request) use ($run, $assert): array {
+            $result = $run('read', $request);
+            $assert(is_array($result['data']), 'a valid read must succeed: ' . json_encode($request));
+            return $result['data'];
+        };
+
+        $names = array_column($run('list')['data']['files'] ?? [], 'name');
+        $assert($names === ['nginx/access.log', 'nginx/access.log-2026-12-01', '.pm2/app-out.log'], 'the listing must hold ~/logs files, one folder deep, then PM2 logs, without links or dot-names: ' . json_encode($names));
+
+        $tail = $read(['name' => 'nginx/access.log', 'limit' => 100]);
+        $assert($tail['start'] === 4704 && $tail['end'] === 4800 && $tail['truncated'] === true, 'a tail read must start at the next whole line');
+        $assert(str_starts_with($tail['content'], 'line 393 ') && str_ends_with($tail['content'], "line 400 \u{e9}\n"), 'a tail read must hold the newest lines');
+        $older = $read(['name' => 'nginx/access.log', 'offset' => 4604, 'limit' => 100, 'inode' => $tail['inode']]);
+        $assert($older['start'] === 4608 && $older['end'] === 4704 && str_starts_with($older['content'], 'line 385 '), 'an earlier read must start at a line and end where the newer part starts');
+
+        file_put_contents($home . '/logs/nginx/access.log', "line 401 \u{e9}\npartial \xC3", FILE_APPEND);
+        $next = $read(['name' => 'nginx/access.log', 'offset' => 4800, 'follow' => true, 'inode' => $tail['inode']]);
+        $assert($next['start'] === 4800 && $next['content'] === "line 401 \u{e9}\npartial " && $next['end'] === 4820 && !$next['skipped'], 'a follow read must continue at the offset and stop before a split character');
+        file_put_contents($home . '/logs/nginx/access.log', "\xA9 done\n", FILE_APPEND);
+        $rest = $read(['name' => 'nginx/access.log', 'offset' => $next['end'], 'follow' => true]);
+        $assert($rest['content'] === "\u{e9} done\n", 'the next follow read must complete the split character');
+
+        $behind = $read(['name' => 'nginx/access.log', 'offset' => 0, 'follow' => true, 'limit' => 50]);
+        $assert($behind['skipped'] === true && $behind['start'] === 4788 && $behind['end'] === 4828 && str_starts_with($behind['content'], 'line 400 '), 'a follow read far behind must jump to the newest whole lines');
+        $assert($read(['name' => 'nginx/access.log', 'offset' => 999999])['reset'] === true, 'an offset past the end must reset to the newest part');
+        $assert($read(['name' => 'nginx/access.log', 'offset' => 0, 'inode' => $tail['inode'] + 1])['reset'] === true, 'another inode must reset to the newest part');
+
+        foreach (['../logs/nginx/access.log', '.pm2/../logs/x', 'nginx/../x', 'a/b/c', '.gitignore', '.pm2/x/y', 'missing.log', 'nginx'] as $bad) {
+            $assert($run('read', ['name' => $bad])['code'] === 2, 'the read must refuse ' . $bad);
+        }
+        if ($linked) $assert($run('read', ['name' => 'linked.log'])['code'] === 2, 'a linked log must be refused');
+
+        $assert(($run('clear', ['name' => '.pm2/app-out.log'])['data']['cleared'] ?? false) === true, 'a PM2 log must clear');
+        clearstatcache();
+        $assert(filesize($home . '/.pm2/logs/app-out.log') === 0, 'clearing must truncate the log');
+        $assert($run('remove', ['name' => 'nginx/access.log'])['code'] === 2, 'an unknown mode must be refused');
+    } finally {
+        deleteTree($home);
+    }
+    echo "Site logs self-test passed.\n";
+    exit(0);
+}
+
 function runEnvSelfTest(): never
 {
     $assert = static function (bool $condition, string $message): void {
@@ -11710,6 +11863,7 @@ if (($argv[1] ?? '') === '--self-test-ports') runComposePortSelfTest();
 if (($argv[1] ?? '') === '--self-test-scaffold') runFreshSiteScaffoldSelfTest();
 if (($argv[1] ?? '') === '--self-test-git') runGitBrokerSelfTest((string) ($argv[2] ?? ''));
 if (($argv[1] ?? '') === '--self-test-env') runEnvSelfTest();
+if (($argv[1] ?? '') === '--self-test-logs') runSiteLogsSelfTest();
 if (($argv[1] ?? '') === '--self-test-rootless') runRootlessSelfTest();
 if (($argv[1] ?? '') === '--self-test-datastore') runDatastoreSelfTest();
 if (($argv[1] ?? '') === '--self-test-backups') runBackupSelfTest();
@@ -12841,20 +12995,18 @@ try {
                 }
                 respond(['ok' => true, 'data' => runFileManager($site, $action, array_merge([$relative, $name], $extra), $stdin)]);
             } elseif ($section === 'logs' && in_array($action, ['read', 'clear'], true)) {
-                $base = realSiteDirectory($site, 'logs');
-                $name = trim((string) ($operation['name'] ?? ''), '/');
-                $handle = $base === null ? null : openRegularFileBelow($base, $name, $action === 'clear' ? 'r+n' : 'rn');
-                if (!$handle) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                if ($action === 'clear') {
-                    ftruncate($handle, 0);
-                    fclose($handle);
-                } else {
-                    $size = (int) (fstat($handle)['size'] ?? 0);
-                    if ($size > 500000) fseek($handle, -500000, SEEK_END);
-                    $content = stream_get_contents($handle);
-                    fclose($handle);
-                    respond(['ok' => true, 'data' => ['name' => $name, 'content' => $content ?: '', 'truncated' => $size > 500000]]);
+                if (!is_string($operation['name'] ?? null)) invalidBrokerRequest();
+                $request = ['name' => trim($operation['name'], '/')];
+                if ($action === 'read') {
+                    foreach (['offset' => 0, 'limit' => 1, 'inode' => 0] as $key => $minimum) {
+                        $value = $operation[$key] ?? null;
+                        if ($value === null) continue;
+                        if (!is_int($value) || $value < $minimum) invalidBrokerRequest();
+                        $request[$key] = $value;
+                    }
+                    $request['follow'] = ($operation['follow'] ?? false) === true;
                 }
+                respond(['ok' => true, 'data' => siteLogs($site, $action, $request)]);
             } else respond(['ok' => false, 'code' => 'INVALID_ACTION']);
             $manager->flush();
             respond(['ok' => true]);

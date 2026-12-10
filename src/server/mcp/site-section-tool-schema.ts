@@ -591,9 +591,29 @@ const cronOperationSchema = limitedOperation(
   ]),
 );
 
+export const logOffsetSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER)
+  .describe("Byte position to read from. Omit it for the newest part of the log.");
+export const logLimitSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(524288)
+  .describe("Bytes to read, at most 524288 (the default).");
+
 const logOperationSchema = limitedOperation(
   z.discriminatedUnion("action", [
-    z.object({ action: z.literal("read"), name: requiredPathSchema }).strict(),
+    z
+      .object({
+        action: z.literal("read"),
+        name: requiredPathSchema,
+        offset: logOffsetSchema.optional(),
+        limit: logLimitSchema.optional(),
+      })
+      .strict(),
     z.object({ action: z.literal("clear"), name: requiredPathSchema }).strict(),
   ]),
 );
@@ -654,7 +674,11 @@ export const siteSectionToolSchema = z
       "On-server website backups.",
     ),
     sectionInput("cron-jobs", cronOperationSchema, "Website cron jobs."),
-    sectionInput("logs", logOperationSchema, "Website log files."),
+    sectionInput(
+      "logs",
+      logOperationSchema,
+      "Website log files in ~/logs, and PM2 logs named .pm2/<file>.",
+    ),
   ])
   .refine((value) => {
     const maximumBytes = UNTYPED_SECTION_LIMITS.get(value.section);

@@ -41,7 +41,11 @@ import {
   listMcpJobs,
   startMcpJob,
 } from "@/server/mcp/jobs";
-import { siteSectionToolSchema } from "@/server/mcp/site-section-tool-schema";
+import {
+  logLimitSchema,
+  logOffsetSchema,
+  siteSectionToolSchema,
+} from "@/server/mcp/site-section-tool-schema";
 import { audit, auditContext } from "@/server/security/log";
 import { rateLimit } from "@/server/security/request";
 import { getServerPublicIp } from "@/server/network/server-ip";
@@ -1175,10 +1179,12 @@ export function createPanelavoMcpServer(
       {
         title: "Read a website log",
         description:
-          "Read one website log directly. Use a log name returned by the website logs section; this does not clear the log.",
+          "Read one website log without clearing it. Use a name from the website logs section: a file in ~/logs, or .pm2/<file> for a PM2 log. Returns at most 512 KiB, the newest part by default, with byte positions start, end and size; truncated means older entries exist. To read further back, pass offset = max(0, start - 524288) and limit = start - offset.",
         inputSchema: z.object({
           domain: domainSchema,
           name: commonPath.min(1),
+          offset: logOffsetSchema.optional(),
+          limit: logLimitSchema.optional(),
         }),
         annotations: {
           readOnlyHint: true,
@@ -1187,10 +1193,12 @@ export function createPanelavoMcpServer(
           openWorldHint: false,
         },
       },
-      async ({ domain, name }) =>
+      async ({ domain, name, offset, limit }) =>
         commonSectionCall("panelavo_read_site_log", domain, "logs", {
           action: "read",
           name,
+          ...(offset === undefined ? {} : { offset }),
+          ...(limit === undefined ? {} : { limit }),
         }),
     );
 
