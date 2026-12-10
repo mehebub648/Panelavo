@@ -87,6 +87,13 @@ export async function getBackupSchedule(
   };
 }
 
+/** Every website's stored schedule, keyed by lowercase domain. */
+export async function getAllBackupSchedules(): Promise<
+  Record<string, BackupSchedule>
+> {
+  return (await store.load()).sites;
+}
+
 export async function saveBackupSchedule(
   domain: string,
   input: BackupScheduleInput,

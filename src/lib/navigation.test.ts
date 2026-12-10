@@ -11,6 +11,7 @@ describe("panel navigation", () => {
     expect(trail("/settings")).toEqual(["Administration", "Settings"]);
     expect(trail("/resources")).toEqual(["Server", "Resources"]);
     expect(trail("/domains")).toEqual(["Cloudflare DNS"]);
+    expect(trail("/dashboard")).toEqual(["Dashboard"]);
     expect(trail("/about")).toEqual(["About"]);
     expect(trail("/profile")).toEqual(["My profile"]);
     expect(trail("/unknown")).toEqual(["Websites"]);

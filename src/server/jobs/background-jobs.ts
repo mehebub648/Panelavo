@@ -777,6 +777,30 @@ export async function cancelMcpJob(actor: PanelActor, id: string) {
   return job;
 }
 
+export type LatestSiteJob = Pick<
+  McpJob,
+  "kind" | "status" | "createdAt" | "finishedAt" | "error"
+>;
+
+/**
+ * The newest deployment of every website, keyed by `<siteId>:<domain>`, for
+ * health summaries. A plain read: unlike listSiteJobs it neither reconciles
+ * durable jobs nor trims history. Callers must check site access per entry.
+ */
+export async function latestSiteJobs(): Promise<Map<string, LatestSiteJob>> {
+  await initialize();
+  const latest = new Map<string, LatestSiteJob>();
+  for (const job of (await store.load()).jobs) {
+    if (job.access !== "site" || !job.siteId) continue;
+    const key = `${job.siteId}:${job.domain.toLowerCase()}`;
+    const current = latest.get(key);
+    if (current && current.createdAt >= job.createdAt) continue;
+    const { kind, status, createdAt, finishedAt, error } = job;
+    latest.set(key, { kind, status, createdAt, finishedAt, error });
+  }
+  return latest;
+}
+
 // Callers must check current site-write access before using site-shared results.
 export async function listSiteJobs(siteId: string, domain: string) {
   await initialize();

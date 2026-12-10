@@ -13,6 +13,26 @@ export function formatBytes(bytes: number, empty = "0 B") {
   return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${BYTE_UNITS[index]}`;
 }
 
+/**
+ * Formats a time relative to `now`: "just now", "5 min ago", "3 h ago",
+ * "2 days ago", or "in 4 days" for future times.
+ */
+export function formatRelative(at: string | number | Date, now = Date.now()) {
+  const time = new Date(at).getTime();
+  if (!Number.isFinite(time)) return "";
+  const distance = Math.abs(time - now);
+  if (distance < 60_000) return "just now";
+  const label =
+    distance < 3_600_000
+      ? `${Math.round(distance / 60_000)} min`
+      : distance < 86_400_000
+        ? `${Math.round(distance / 3_600_000)} h`
+        : ((days) => `${days} day${days === 1 ? "" : "s"}`)(
+            Math.round(distance / 86_400_000),
+          );
+  return time < now ? `${label} ago` : `in ${label}`;
+}
+
 /** Formats an uptime in seconds as "45s", "12m", "3h 5m" or "2d 4h". */
 export function formatUptime(seconds: number) {
   if (!seconds || seconds < 0 || !Number.isFinite(seconds)) return "—";

@@ -32,7 +32,7 @@ export default async function LoginPage({
   const returnTo = query.returnTo === "/profile"
     ? "/profile"
     : normalizeMcpAuthorizeReturnTo(query.returnTo);
-  if (session?.record.user) redirect(returnTo ?? "/sites");
+  if (session?.record.user) redirect(returnTo ?? "/dashboard");
   return (
     <main className="min-h-screen bg-white lg:grid lg:grid-cols-[1.04fr_.96fr]">
       <section className="relative hidden overflow-hidden bg-[#0d3e60] px-16 py-12 text-white lg:flex lg:flex-col">

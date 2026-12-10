@@ -5,6 +5,7 @@ import {
   Cloud,
   Globe2,
   Info,
+  LayoutDashboard,
   ScrollText,
   Settings,
   Shield,
@@ -38,10 +39,20 @@ const websites: NavItem = {
   audience: "everyone",
 };
 
+const dashboard: NavItem = {
+  // A connected server's matching page is its Overview tab.
+  key: "overview",
+  href: "/dashboard",
+  label: "Dashboard",
+  icon: LayoutDashboard,
+  audience: "everyone",
+};
+
 /** Sidebar navigation, grouped by what the pages are about. */
 export const navigation: NavGroup[] = [
   {
     items: [
+      dashboard,
       websites,
       {
         key: "domains",

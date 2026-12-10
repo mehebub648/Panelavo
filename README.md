@@ -199,6 +199,16 @@ The browser UI and MCP share actor-aware services for core sites, sections, doma
 
 Create permission is derived from CloudPanel's Admin and Site Manager roles. Unknown roles do not receive elevated access.
 
+### Dashboard
+
+Signing in opens the **Dashboard**. Its **Needs attention** list covers the websites you can open:
+- monitored websites that are down;
+- TLS certificates that have expired or expire within the configured warning window;
+- websites whose latest deployment failed or did not finish;
+- for users who can change websites, scheduled backups that failed or are retrying.
+
+Each entry links to the website section that fixes it. A Websites card counts websites, monitored websites and websites that are down. Managers and Super Admins also see the newest CPU, memory and disk sample against the alert thresholds. Certificate expiry is known only for websites with uptime checks turned on.
+
 ### Site list
 
 The bridge loads sites through CloudPanel's own Doctrine entities. Admins and Site Managers receive all sites; restricted users receive only their assigned collection.

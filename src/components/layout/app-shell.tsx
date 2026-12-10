@@ -94,7 +94,7 @@ export function AppShell({
         onClick={() => setOpen(false)}
         className={cn(
           "flex items-center gap-3 rounded-lg px-3.5 font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500",
-          compact ? "h-9 text-xs" : "h-11 text-sm",
+          compact ? "h-9 text-xs" : "h-10 text-sm",
           active
             ? "bg-panel-50 text-panel-700"
             : "text-slate-500 hover:bg-slate-50 hover:text-slate-900",

@@ -70,7 +70,7 @@ export function LoginForm({
         returnTo === "/oauth/authorize" ||
           returnTo?.startsWith("/oauth/authorize?")
           ? returnTo
-          : returnTo === "/profile" ? "/profile" : "/sites",
+          : returnTo === "/profile" ? "/profile" : "/dashboard",
       );
       router.refresh();
     } catch (reason) {

@@ -212,6 +212,10 @@ Protocol 32 adds account-scoped SSH without widening the native MCP or website d
 
 Fleet health and replay records now use separate encrypted files, so routine requests do not rewrite connection credentials. Replay identifiers are saved before requests are accepted; missing or corrupt replay state fails closed. Migration merges existing records before marking the split complete, and health cannot reactivate pending or suspended connections. Preserve all three fleet-*.enc.json files in backups. Before downgrading below v0.1.127, stop Panelavo for at least five minutes to expire all previously signed requests; never delete the replay file from a running installation.
 
+### Website health summary
+
+`src/server/health/site-health.ts` builds the Dashboard's issue list for one actor. It reads the cached site list and three local stores: uptime state (down, certificate expiry), the newest site deployment job, and backup schedules. It makes no per-site CloudPanel calls. `latestSiteJobs()` is a plain read of the jobs store and neither reconciles nor trims jobs. Backup outcomes and failure messages are included only for users who can change websites, matching the website pages. The newest resource sample comes from the in-process sampler history, not a fresh measurement.
+
 ### Bounded concurrent website monitoring
 
 Website uptime and TLS checks run through four workers instead of a sequential queue. A slow or failing site no longer delays every later site, while the existing twelve-second network limits, failure thresholds and recovery alerts remain in place. HTTPS response bodies are cancelled after checking headers to release resources. Only the Panelavo process needs reloading; hosted applications are unchanged.
