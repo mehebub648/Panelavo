@@ -1001,31 +1001,6 @@ export async function refreshFleetNodesInBackground() {
   });
 }
 
-export async function rotateFleetConnection(
-  serverId: string,
-  actor: PanelActor,
-) {
-  const state = await getFleetState();
-  const connection = state.nodes.find((item) => item.id === serverId);
-  if (!connection)
-    throw new AppError("SITE_NOT_FOUND", "Fleet server not found.", 404);
-  const keys = generateFleetKeyPair();
-  await callFleetNode(
-    connection,
-    "fleet.rotate-key",
-    { publicKey: keys.publicKey },
-    { id: actor.user.id, username: actor.user.username },
-  );
-  await mutateFleetState((current) => {
-    const item = current.nodes.find((node) => node.id === serverId);
-    if (item) {
-      item.hubPrivateKey = keys.privateKey;
-      item.hubPublicKey = keys.publicKey;
-    }
-  });
-  return { rotated: true };
-}
-
 export async function disconnectFleet(serverId?: string) {
   if (!serverId)
     throw new AppError(

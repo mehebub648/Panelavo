@@ -1124,17 +1124,6 @@ export async function createMcpConsent(
   };
 }
 
-export async function prepareMcpConsent(
-  params: URLSearchParams,
-  urls: McpPublicUrls,
-  user: CloudPanelUser,
-) {
-  return createMcpConsent(
-    await validateMcpAuthorizationRequest(params, urls),
-    user,
-  );
-}
-
 function redirectWithOAuthResult(
   redirectUri: string,
   values: Record<string, string | undefined>,

@@ -1,6 +1,4 @@
-import { createHmac } from "node:crypto";
 import type { ServerContext } from "@modelcontextprotocol/server";
-import { appSecret } from "@/server/auth/session";
 import type { PanelActor } from "@/server/auth/site-access";
 import { AppError } from "@/server/cloudpanel/errors";
 
@@ -51,29 +49,6 @@ function validateRequestBinding(
     );
 }
 
-function canonicalValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalValue);
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.keys(value)
-        .sort()
-        .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
-        .map((key) => [
-          key,
-          canonicalValue((value as Record<string, unknown>)[key]),
-        ]),
-    );
-  return value;
-}
-
-/** Retained for callers that use the canonical operation digest in audit data. */
-export function mcpConfirmationArgumentsDigest(value: unknown) {
-  return createHmac("sha256", appSecret())
-    .update("panelavo:mcp-confirmation-arguments:v1\0")
-    .update(JSON.stringify(canonicalValue(value)))
-    .digest("base64url");
-}
-
 export function createMcpConfirmationManager(actor: PanelActor) {
   const binding = actorBinding(actor);
 
@@ -103,6 +78,3 @@ export function createMcpConfirmationManager(actor: PanelActor) {
     },
   };
 }
-
-/** Compatibility no-op for focused tests and older imports. */
-export async function clearMcpConfirmationStoreForTests() {}

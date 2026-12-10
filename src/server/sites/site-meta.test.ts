@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   SITE_CATEGORIES,
   allocateSiteId,
-  changeSiteId,
   categoryById,
   getLinkedServiceMeta,
   getSiteMeta,
@@ -112,29 +111,4 @@ describe("site meta", () => {
     expect(await getLinkedServiceMeta("site-20002.example.com")).toEqual({});
   });
 
-  it("moves a reservation to a new port and re-categorizes it", async () => {
-    await setSiteMeta("a.test", {
-      id: 20000,
-      category: "client",
-      aliases: [],
-      block: "none",
-    });
-    await setSiteMeta("b.test", {
-      id: 21000,
-      category: "personal",
-      aliases: [],
-      block: "none",
-    });
-    const moved = await changeSiteId("a.test", 25000);
-    expect(moved).toMatchObject({ id: 25000, category: "internal" });
-    await expect(changeSiteId("a.test", 21000)).rejects.toMatchObject({
-      status: 409,
-    });
-    await expect(changeSiteId("a.test", 19999)).rejects.toMatchObject({
-      status: 400,
-    });
-    await expect(changeSiteId("missing.test", 20001)).rejects.toMatchObject({
-      status: 404,
-    });
-  });
 });

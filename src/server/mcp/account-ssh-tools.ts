@@ -44,5 +44,3 @@ export function registerAccountSshTools(server: McpServer, actor: PanelActor, au
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, async (input) => { assertAvailable(actor, authContext); return objectResult(await prepareAccountSshCommand(actor, input)); });
 }
-
-export const registerAccountSshAdminTools = registerAccountSshTools;

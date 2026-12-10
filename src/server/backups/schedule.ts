@@ -287,15 +287,3 @@ export async function retryBackupSchedule(
     return { accepted: true, terminal: false };
   });
 }
-
-/** Retained for callers that only need to update the displayed outcome. */
-export async function recordBackupScheduleOutcome(
-  domain: string,
-  outcome: Pick<BackupSchedule, "lastOutcome" | "lastMessage" | "lastBackupId">,
-) {
-  return store.mutate(async (value) => {
-    const current = value.sites[domain.toLowerCase()];
-    if (!current) return;
-    Object.assign(current, outcome);
-  });
-}

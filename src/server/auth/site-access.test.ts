@@ -1,15 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PanelActor } from "./site-access";
 
-const { requireUser, listSites, getAllSiteMeta } = vi.hoisted(() => ({
-  requireUser: vi.fn(),
+const { listSites, getAllSiteMeta } = vi.hoisted(() => ({
   listSites: vi.fn(),
   getAllSiteMeta: vi.fn(),
 }));
 
 vi.mock("@/server/auth/require-user", () => ({
-  requireUser,
-  requireUserOrRedirect: requireUser,
+  requireUser: vi.fn(),
+  requireUserOrRedirect: vi.fn(),
 }));
 vi.mock("@/server/cloudpanel", () => ({
   getCloudPanelClient: () => ({ listSites }),
@@ -18,16 +17,17 @@ vi.mock("@/server/sites/site-meta", () => ({ getAllSiteMeta }));
 
 import {
   accessibleDomainTargetForActor,
-  requireAccessibleDomainTarget,
-  requireAccessibleSite,
-  requireWritableSite,
+  accessibleSiteForActor,
+  writableSiteForActor,
 } from "./site-access";
 
 const record = { cloudPanel: { cookies: {}, usernameHint: "user-a" } };
 
-function session(overrides: Record<string, unknown> = {}) {
+function actor(
+  overrides: Record<string, unknown> = {},
+  authentication: PanelActor["authentication"] = "session",
+): PanelActor {
   return {
-    record,
     user: {
       id: "1",
       username: "user-a",
@@ -35,13 +35,14 @@ function session(overrides: Record<string, unknown> = {}) {
       panelRole: "user",
       ...overrides,
     },
-  };
+    cloudPanel: record.cloudPanel,
+    authentication,
+  } as PanelActor;
 }
 
 describe("site access", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    requireUser.mockResolvedValue(session());
     listSites.mockResolvedValue([
       { id: "site-x-id", domain: "site-x.example.com" },
     ]);
@@ -50,7 +51,7 @@ describe("site access", () => {
 
   it("returns 404 for an unassigned or recreated site", async () => {
     await expect(
-      requireAccessibleSite("site-y.example.com"),
+      accessibleSiteForActor(actor(), "site-y.example.com"),
     ).rejects.toMatchObject({
       code: "SITE_NOT_FOUND",
       status: 404,
@@ -59,13 +60,13 @@ describe("site access", () => {
 
   it("checks site visibility before write permission", async () => {
     await expect(
-      requireWritableSite("site-y.example.com"),
+      writableSiteForActor(actor(), "site-y.example.com"),
     ).rejects.toMatchObject({
       code: "SITE_NOT_FOUND",
       status: 404,
     });
     await expect(
-      requireWritableSite("site-x.example.com"),
+      writableSiteForActor(actor(), "site-x.example.com"),
     ).rejects.toMatchObject({
       code: "FORBIDDEN",
       status: 403,
@@ -73,11 +74,11 @@ describe("site access", () => {
   });
 
   it("allows an assigned panel admin to write", async () => {
-    requireUser.mockResolvedValue(
-      session({ canCreateSites: true, panelRole: "admin" }),
-    );
     await expect(
-      requireWritableSite("site-x.example.com"),
+      writableSiteForActor(
+        actor({ canCreateSites: true, panelRole: "admin" }),
+        "SITE-X.example.com",
+      ),
     ).resolves.toMatchObject({
       site: { id: "site-x-id" },
     });
@@ -89,10 +90,10 @@ describe("site access", () => {
       "site-y.example.com": { aliases: ["private.example.com"] },
     });
     await expect(
-      requireAccessibleDomainTarget("app.example.com"),
+      accessibleDomainTargetForActor(actor(), "app.example.com"),
     ).resolves.toMatchObject({ site: { id: "site-x-id" } });
     await expect(
-      requireAccessibleDomainTarget("private.example.com"),
+      accessibleDomainTargetForActor(actor(), "private.example.com"),
     ).rejects.toMatchObject({ status: 404 });
   });
 
@@ -100,22 +101,13 @@ describe("site access", () => {
     getAllSiteMeta.mockResolvedValue({
       "site-x.example.com": { aliases: ["app.example.com"] },
     });
-    const actor: PanelActor = {
-      user: {
-        id: "1",
-        username: "user-a",
-        canCreateSites: false,
-        panelRole: "user",
-      },
-      cloudPanel: record.cloudPanel,
-      authentication: "mcp",
-    };
+    const mcpActor = actor({}, "mcp");
 
     await expect(
-      accessibleDomainTargetForActor(actor, "app.example.com"),
+      accessibleDomainTargetForActor(mcpActor, "app.example.com"),
     ).resolves.toMatchObject({ site: { id: "site-x-id" } });
     await expect(
-      accessibleDomainTargetForActor(actor, "app.example.com", {
+      accessibleDomainTargetForActor(mcpActor, "app.example.com", {
         write: true,
       }),
     ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });

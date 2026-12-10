@@ -1,6 +1,5 @@
 import { setDefaultResultOrder } from "node:dns";
 import { Resolver } from "node:dns/promises";
-import { AppError } from "@/server/cloudpanel/errors";
 
 setDefaultResultOrder("ipv4first");
 
@@ -33,10 +32,6 @@ export function systemWildcardDomain(serverIp: string, baseDomain: string) {
   return `*.${serverIp}.${baseDomain}`.toLowerCase();
 }
 
-export function systemWildcardProbe(serverIp: string, baseDomain: string) {
-  return `site-20001.${serverIp}.${baseDomain}`.toLowerCase();
-}
-
 export async function resolveDnsStatus(
   names: string[],
   serverIp: string,
@@ -51,39 +46,4 @@ export async function resolveDnsStatus(
       }
     }),
   );
-}
-
-export async function assertDomainsPointToServer(
-  names: string[],
-  serverIp: string,
-  messageFor?: (status: DnsStatus) => string,
-) {
-  const statuses = await resolveDnsStatus(names, serverIp);
-  const failing = statuses.find((status) => !status.pointed);
-  if (!failing) return statuses;
-  throw new AppError(
-    "INVALID_REQUEST",
-    messageFor?.(failing) ??
-      `${failing.name} must point to this server (${serverIp}) before continuing.`,
-    409,
-  );
-}
-
-let wildcardVerified = false;
-let wildcardLastChecked = 0;
-
-export async function isWildcardConfigured(serverIp: string, baseDomain: string): Promise<boolean> {
-  // If verified within the last hour, assume it's still good.
-  if (wildcardVerified && Date.now() - wildcardLastChecked < 3600_000) return true;
-  
-  // Rate limit failed checks to once every 10 seconds.
-  if (Date.now() - wildcardLastChecked < 10_000) return false;
-
-  wildcardLastChecked = Date.now();
-  const probe = systemWildcardProbe(serverIp, baseDomain);
-  const statuses = await resolveDnsStatus([probe], serverIp);
-  const pointed = statuses[0]?.pointed ?? false;
-  
-  if (pointed) wildcardVerified = true;
-  return pointed;
 }

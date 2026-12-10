@@ -87,45 +87,9 @@ export async function accessibleDomainTargetForActor(
   return { actor, site, sites, client, target };
 }
 
-export async function requireAccessibleSite(
-  domain: string,
-  options: { allowDuringUpdate?: boolean } = {},
-) {
-  return accessibleSite(await requireUser(options), domain);
-}
-
 export async function requireAccessibleSiteOrRedirect(
   domain: string,
   options: { allowDuringUpdate?: boolean } = {},
 ) {
   return accessibleSite(await requireUserOrRedirect(options), domain);
-}
-
-export async function requireWritableSite(
-  domain: string,
-  options: { allowDuringUpdate?: boolean } = {},
-) {
-  const access = await requireAccessibleSite(domain, options);
-  if (!canWriteSites(access.session.user))
-    throw new AppError(
-      "FORBIDDEN",
-      "You do not have permission to modify websites. Ask a Panelavo administrator to grant website-write access, then retry. Confirmation cannot grant missing permissions.",
-      403,
-    );
-  return access;
-}
-
-export async function requireAccessibleDomainTarget(
-  targetDomain: string,
-  options: { write?: boolean; allowDuringUpdate?: boolean } = {},
-) {
-  const session = await requireUser({
-    allowDuringUpdate: options.allowDuringUpdate,
-  });
-  const access = await accessibleDomainTargetForActor(
-    panelActorFromSession(session),
-    targetDomain,
-    options,
-  );
-  return { session, ...access };
 }

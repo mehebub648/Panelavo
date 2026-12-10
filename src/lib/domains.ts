@@ -35,14 +35,3 @@ export function certAlternativeNames(host: string): string[] {
   if (isApexDomain(domain)) return [`www.${domain}`];
   return [];
 }
-
-/**
- * The full set of A-record names to create when pointing a domain at this
- * server. Apex domains get both the bare domain and its www companion;
- * subdomains get only themselves.
- */
-export function dnsRecordNames(host: string): string[] {
-  const domain = host.toLowerCase().replace(/\.$/, "");
-  if (isApexDomain(domain)) return [domain, `www.${domain}`];
-  return [domain];
-}
