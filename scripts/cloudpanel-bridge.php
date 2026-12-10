@@ -280,7 +280,35 @@ function publicSite(Site $site): array
         'status' => 'active',
         'createdAt' => $site->getCreatedAt()?->format(DATE_ATOM),
         'url' => 'https://' . $site->getDomainName(),
+        'certificate' => activeCertificate($site),
     ];
+}
+
+// Certificate::TYPE_SELF_SIGNED = 1, TYPE_LETS_ENCRYPT = 2, TYPE_IMPORTED = 3 —
+// exported as semantic strings so no consumer ever has to guess the numeric
+// mapping again.
+function certificateType(int $type): string
+{
+    return match ($type) {
+        1 => 'self-signed',
+        2 => 'lets-encrypt',
+        3 => 'imported',
+        default => (string) $type,
+    };
+}
+
+// The certificate Nginx serves for the site, from CloudPanel's own records, so
+// expiry is known for every website without probing it over the network.
+function activeCertificate(Site $site): ?array
+{
+    foreach ($site->getCertificates() as $cert) {
+        if (!$cert->getDefaultCertificate()) continue;
+        return [
+            'type' => certificateType((int) $cert->getType()),
+            'expiresAt' => $cert->getExpiresAt()?->format(DATE_ATOM),
+        ];
+    }
+    return null;
 }
 
 function authorizedSite($manager, User $user, string $domain): Site
@@ -7274,17 +7302,9 @@ function siteSectionData(Site $site, User $user, string $section): array
     return match ($section) {
         'vhost' => ['content' => @file_get_contents('/etc/nginx/sites-enabled/' . $site->getDomainName() . '.conf') ?: ''],
         'databases' => databaseGatewaySection($site),
-        // Certificate::TYPE_SELF_SIGNED = 1, TYPE_LETS_ENCRYPT = 2,
-        // TYPE_IMPORTED = 3 — exported as semantic strings so no
-        // consumer ever has to guess the numeric mapping again.
         'certificates' => ['items' => array_map(fn($cert) => [
             'id' => (string) $cert->getId(),
-            'type' => match ((int) $cert->getType()) {
-                1 => 'self-signed',
-                2 => 'lets-encrypt',
-                3 => 'imported',
-                default => (string) $cert->getType(),
-            },
+            'type' => certificateType((int) $cert->getType()),
             'domains' => $cert->getDomains(),
             'expiresAt' => $cert->getExpiresAt()?->format(DATE_ATOM),
             'default' => $cert->getDefaultCertificate(),

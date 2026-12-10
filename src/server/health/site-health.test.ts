@@ -108,6 +108,38 @@ describe("website health summary", () => {
     ]);
   });
 
+  it("warns about certificates on every website, using the earlier expiry", async () => {
+    mocks.sites = [
+      {
+        id: 5,
+        domain: "plain.example.test",
+        certificate: { type: "lets-encrypt", expiresAt: days(3.2) },
+      },
+      {
+        id: 6,
+        domain: "probed.example.test",
+        certificate: { type: "imported", expiresAt: days(10.5) },
+        uptime: {
+          status: "up",
+          lastCheckAt: days(-0.01),
+          sslExpiresAt: days(60),
+        },
+      },
+      {
+        id: 7,
+        domain: "fine.example.test",
+        certificate: { type: "self-signed", expiresAt: days(3650) },
+      },
+      { id: 8, domain: "none.example.test", certificate: null },
+    ];
+    const summary = await getHealthSummary(actor(false), NOW);
+    expect(summary).toMatchObject({ sites: 4, monitored: 1, down: 0 });
+    expect(summary.issues.map(({ domain, title }) => [domain, title])).toEqual([
+      ["probed.example.test", "TLS certificate expires in 10 days"],
+      ["plain.example.test", "TLS certificate expires in 3 days"],
+    ]);
+  });
+
   it("reports only a failed latest deployment, with its error for writers", async () => {
     mocks.sites = [
       { id: 7, domain: "App.example.test" },

@@ -84,7 +84,7 @@ export function DashboardView({
               <EmptyState
                 icon={CircleCheck}
                 title="Nothing needs attention"
-                description="Monitored websites are up, their certificates are current, and no recent deployment or scheduled backup has failed."
+                description="Monitored websites are up, certificates are current, and no recent deployment or scheduled backup has failed."
               />
             </CardBody>
           ) : (

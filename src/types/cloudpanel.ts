@@ -151,6 +151,11 @@ export interface CloudPanelSite {
   categoryLabel?: string;
   categoryOrder?: number;
   url: string;
+  /**
+   * The certificate Nginx serves, from CloudPanel's records. Missing when the
+   * installed root bridge predates this field.
+   */
+  certificate?: { type: string; expiresAt?: string | null } | null;
   meta?: {
     aliases?: string[];
     // Set on linked-service sites: the parent's system domain and the

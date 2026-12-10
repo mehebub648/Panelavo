@@ -25,6 +25,12 @@ export type HealthSummary = {
 };
 
 const DAY_MS = 86_400_000;
+
+function earliest(...dates: (string | null | undefined)[]) {
+  return dates
+    .filter((at): at is string => !!at && !Number.isNaN(Date.parse(at)))
+    .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+}
 const FAILED = new Set(["failed", "timed-out"]);
 const UNFINISHED = new Set(["interrupted", "unknown"]);
 
@@ -72,20 +78,23 @@ export async function getHealthSummary(
         section: "settings",
       });
     }
-    if (uptime?.sslExpiresAt) {
-      const days = Math.floor((Date.parse(uptime.sslExpiresAt) - now) / DAY_MS);
+    // CloudPanel's record of the installed certificate covers every website;
+    // an uptime check adds the certificate visitors are actually served.
+    const expiry = earliest(site.certificate?.expiresAt, uptime?.sslExpiresAt);
+    if (expiry) {
+      const days = Math.floor((Date.parse(expiry) - now) / DAY_MS);
       if (days < 0)
         report({
           severity: "critical",
           title: "TLS certificate has expired",
-          at: uptime.sslExpiresAt,
+          at: expiry,
           section: "certificates",
         });
       else if (days < settings.sslDays)
         report({
           severity: "warning",
           title: `TLS certificate expires in ${days} day${days === 1 ? "" : "s"}`,
-          at: uptime.sslExpiresAt,
+          at: expiry,
           section: "certificates",
         });
     }
