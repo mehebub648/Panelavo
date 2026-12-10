@@ -10,23 +10,31 @@ import { PageHeader } from "./page-header";
 afterEach(cleanup);
 
 describe("PageHeader", () => {
-  it("renders the title as the section heading with description and actions", () => {
+  it("renders the title as the page heading with description and actions", () => {
     render(
       <PageHeader
-        title="Backups"
-        description="Snapshots of files and databases."
-        actions={<button>Create backup</button>}
+        title="Websites"
+        description="Every website you can manage."
+        actions={<button>Add website</button>}
       />,
     );
     expect(
+      screen.getByRole("heading", { level: 1, name: "Websites" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Every website you can manage."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Add website" }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders a website section title one level down", () => {
+    render(<PageHeader as="h2" title="Backups" />);
+    expect(
       screen.getByRole("heading", { level: 2, name: "Backups" }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText("Snapshots of files and databases."),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Create backup" }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
   });
 });
 
