@@ -63,7 +63,9 @@ export function AppShell({
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [remote, pathname]);
+    // The connected-server list does not change between pages; load it once
+    // on entering a remote server's pages, not on every navigation.
+  }, [remote]);
   const [open, setOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   useEffect(() => {
