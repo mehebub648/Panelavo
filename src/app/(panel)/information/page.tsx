@@ -18,7 +18,7 @@ export default async function InformationPage() {
   return (
     <div className="w-full space-y-5">
       <PageHeader
-        title="Information"
+        title="Server information"
         description="Network, hardware, operating system, maintenance, and installed software on this server."
       />
       <ServerInformationView info={info} />

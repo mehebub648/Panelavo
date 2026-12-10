@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { McpSetupGuide } from "@/components/mcp/mcp-setup-guide";
+import { PageHeader } from "@/components/ui/page-header";
 import { requireUserOrRedirect } from "@/server/auth/require-user";
 import { listMcpConnections } from "@/server/mcp/oauth";
 
@@ -14,9 +15,12 @@ export default async function AiAccessPage() {
   );
 
   return (
-    <McpSetupGuide
-      user={session.user}
-      initialConnections={connections}
-    />
+    <div className="mx-auto w-full max-w-6xl space-y-5">
+      <PageHeader
+        title="AI access"
+        description="Connect an AI assistant to the websites you can access. It works with the same permissions you have here."
+      />
+      <McpSetupGuide user={session.user} initialConnections={connections} />
+    </div>
   );
 }

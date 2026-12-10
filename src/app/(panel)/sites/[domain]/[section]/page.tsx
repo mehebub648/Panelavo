@@ -130,7 +130,7 @@ export default async function SiteSectionPage({
     const terminalData = { ...(terminal as Omit<TerminalData, "host">), host };
     return (
       <div className="w-full space-y-5">
-        <PageHeader
+        <PageHeader as="h2"
           title="Terminal"
           description={descriptions.terminal}
         />
@@ -151,7 +151,7 @@ export default async function SiteSectionPage({
     ]);
     return (
       <div className="w-full space-y-5">
-        <PageHeader
+        <PageHeader as="h2"
           title="Backups"
           description={descriptions.backups}
         />
@@ -176,7 +176,7 @@ export default async function SiteSectionPage({
     );
     return (
       <div className="w-full space-y-5">
-        <PageHeader
+        <PageHeader as="h2"
           title="Domains"
           description={descriptions.domains}
         />
@@ -206,7 +206,7 @@ export default async function SiteSectionPage({
     ]);
     return (
       <div className="w-full space-y-7">
-        <PageHeader
+        <PageHeader as="h2"
           title="Operations"
           description={descriptions.actions}
         />
@@ -267,7 +267,7 @@ export default async function SiteSectionPage({
     );
     return (
       <div className="w-full space-y-7">
-        <PageHeader
+        <PageHeader as="h2"
           title="Security"
           description={descriptions.security}
         />
@@ -292,10 +292,10 @@ export default async function SiteSectionPage({
     cloudPanel.getSiteSection(session.record.cloudPanel, domain, section),
     section === "databases" ? getDatabaseManagerUrl() : null,
   ]);
-  if (section === "git") return <div className="w-full space-y-5"><PageHeader title="Git & Deploy" description={descriptions.git} /><GitManager domain={domain} canWrite={canWrite} initialData={data as Parameters<typeof GitManager>[0]["initialData"]} /></div>;
+  if (section === "git") return <div className="w-full space-y-5"><PageHeader as="h2" title="Git & Deploy" description={descriptions.git} /><GitManager domain={domain} canWrite={canWrite} initialData={data as Parameters<typeof GitManager>[0]["initialData"]} /></div>;
   return (
     <div className="w-full space-y-5">
-      <PageHeader
+      <PageHeader as="h2"
         title={titles[section]}
         description={descriptions[section]}
       />

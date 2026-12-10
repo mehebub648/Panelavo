@@ -1,16 +1,21 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 
-/** Title block at the top of a page or website section. */
+/**
+ * Title block at the top of a page: its one `h1`. Website sections pass
+ * `as="h2"` because the workspace header already names the website.
+ */
 export function PageHeader({
   title,
   description,
   actions,
+  as: Heading = "h1",
   className,
 }: {
   title: React.ReactNode;
   description?: React.ReactNode;
   actions?: React.ReactNode;
+  as?: "h1" | "h2";
   className?: string;
 }) {
   return (
@@ -21,7 +26,9 @@ export function PageHeader({
       )}
     >
       <div className="min-w-0">
-        <h2 className="text-2xl font-bold tracking-tight text-ink">{title}</h2>
+        <Heading className="text-2xl font-bold tracking-tight text-ink">
+          {title}
+        </Heading>
         {description ? (
           <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-500">
             {description}

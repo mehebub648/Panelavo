@@ -164,7 +164,7 @@ export function FleetServerWorkspace({
     <div className="mx-auto max-w-[1450px] space-y-6">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <h2 className="text-xl font-bold text-ink">{label}</h2>
+          <h1 className="text-xl font-bold text-ink">{label}</h1>
           <p className="text-xs text-slate-500">Connected server</p>
         </div>
         <div className="flex flex-wrap gap-2">

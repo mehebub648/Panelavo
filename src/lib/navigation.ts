@@ -21,21 +21,19 @@ export type NavItem = {
   key: FleetSection;
   href: string;
   label: string;
-  title: string;
-  description?: string;
   icon: LucideIcon;
   audience: Audience;
 };
 
 export type NavGroup = { label?: string; items: NavItem[] };
-export type PageMeta = { title: string; description?: string };
+
+/** One step of the header trail. Crumbs with an `item` link back to it. */
+export type Crumb = { label: string; item?: NavItem };
 
 const websites: NavItem = {
   key: "websites",
   href: "/sites",
   label: "Websites",
-  title: "Websites",
-  description: "Manage your server websites",
   icon: Globe2,
   audience: "everyone",
 };
@@ -49,8 +47,6 @@ export const navigation: NavGroup[] = [
         key: "domains",
         href: "/domains",
         label: "Cloudflare DNS",
-        title: "Cloudflare DNS",
-        description: "Connect Cloudflare and manage your domains' records",
         icon: Cloud,
         audience: "everyone",
       },
@@ -58,8 +54,6 @@ export const navigation: NavGroup[] = [
         key: "ai-access",
         href: "/ai-access",
         label: "AI access",
-        title: "AI access",
-        description: "Connect an assistant to the websites you can access",
         icon: Bot,
         audience: "everyone",
       },
@@ -72,8 +66,6 @@ export const navigation: NavGroup[] = [
         key: "resources",
         href: "/resources",
         label: "Resources",
-        title: "Server resources",
-        description: "CPU, memory, disk and per-website usage",
         icon: Activity,
         audience: "elevated",
       },
@@ -81,8 +73,6 @@ export const navigation: NavGroup[] = [
         key: "information",
         href: "/information",
         label: "Information",
-        title: "Server information",
-        description: "Network, hardware, operating system and installed software",
         icon: Info,
         audience: "elevated",
       },
@@ -90,8 +80,6 @@ export const navigation: NavGroup[] = [
         key: "vpn",
         href: "/vpn",
         label: "VPN",
-        title: "WireGuard VPN",
-        description: "Private, full-tunnel internet access from this server",
         icon: Shield,
         audience: "super-admin",
       },
@@ -104,8 +92,6 @@ export const navigation: NavGroup[] = [
         key: "users",
         href: "/users",
         label: "Users",
-        title: "User management",
-        description: "Accounts, roles and website access",
         icon: Users,
         audience: "super-admin",
       },
@@ -113,8 +99,6 @@ export const navigation: NavGroup[] = [
         key: "audit",
         href: "/audit",
         label: "Audit",
-        title: "Audit trail",
-        description: "Who changed what on this panel",
         icon: ScrollText,
         audience: "super-admin",
       },
@@ -122,8 +106,6 @@ export const navigation: NavGroup[] = [
         key: "settings",
         href: "/settings",
         label: "Settings",
-        title: "Panel settings",
-        description: "Updates, security, notifications and panel address",
         icon: Settings,
         audience: "super-admin",
       },
@@ -136,8 +118,6 @@ export const aboutItem: NavItem = {
   key: "about",
   href: "/about",
   label: "About",
-  title: "About panelavo",
-  description: "Product details and project notices",
   icon: BadgeInfo,
   audience: "everyone",
 };
@@ -161,41 +141,50 @@ export function visibleNavigation(role: PanelRole | undefined): NavGroup[] {
 
 const allItems = [...navigation.flatMap((group) => group.items), aboutItem];
 
-const otherPages: { path: string; meta: PageMeta }[] = [
-  { path: "/profile", meta: { title: "My profile" } },
-  { path: "/switch-server", meta: { title: "Switch server" } },
-  { path: "/fleet", meta: { title: "Fleet" } },
+const otherPages = [
+  { path: "/profile", label: "My profile" },
+  { path: "/switch-server", label: "Switch server" },
+  { path: "/fleet", label: "Fleet" },
 ];
 
+const under = (path: string, href: string) =>
+  path === href || path.startsWith(`${href}/`);
+
+function trailTo(item: NavItem): Crumb[] {
+  const group = navigation.find((candidate) =>
+    candidate.items.includes(item),
+  )?.label;
+  return group
+    ? [{ label: group }, { label: item.label }]
+    : [{ label: item.label }];
+}
+
 /**
- * Header title and description for a panel path. Connected-server pages
- * (`/servers/<id>...`) use the same titles as the local ones; their root
- * page picks its section from the `?tab=` value.
+ * The header trail for a panel path: the sidebar group, then the page. Pages
+ * below Websites link back to it. A website workspace stops there because its
+ * own header names the website: the path holds only the system domain, not
+ * the custom domain people know the site by. Connected-server pages
+ * (`/servers/<id>...`) share the local trails; their root page picks its
+ * section from the `?tab=` value.
  */
-export function pageMeta(pathname: string, tab?: FleetSection): PageMeta {
+export function breadcrumbs(pathname: string, tab?: FleetSection): Crumb[] {
   const remote = pathname.match(/^\/servers\/[^/]+/);
   const path = remote ? pathname.slice(remote[0].length) || "/" : pathname;
-  if (/^\/sites\/new\/?$/.test(path)) return { title: "Add website" };
+  if (/^\/sites\/new\/?$/.test(path))
+    return [
+      { label: websites.label, item: websites },
+      { label: "Add website" },
+    ];
   if (/^\/sites\/[^/]+/.test(path))
-    return {
-      title: "Website workspace",
-      description: "Configure and maintain your website",
-    };
+    return [{ label: websites.label, item: websites }];
   if (remote && path === "/" && tab) {
     const item = allItems.find((candidate) => candidate.key === tab);
     return item
-      ? { title: item.title, description: item.description }
-      : { title: tab[0].toUpperCase() + tab.slice(1) };
+      ? trailTo(item)
+      : [{ label: tab[0].toUpperCase() + tab.slice(1) }];
   }
-  const item = allItems.find(
-    (candidate) =>
-      path === candidate.href || path.startsWith(`${candidate.href}/`),
-  );
-  if (item) return { title: item.title, description: item.description };
-  const other = otherPages.find(
-    (page) => path === page.path || path.startsWith(`${page.path}/`),
-  );
-  return (
-    other?.meta ?? { title: websites.title, description: websites.description }
-  );
+  const item = allItems.find((candidate) => under(path, candidate.href));
+  if (item) return trailTo(item);
+  const other = otherPages.find((page) => under(path, page.path));
+  return [{ label: other?.label ?? websites.label }];
 }

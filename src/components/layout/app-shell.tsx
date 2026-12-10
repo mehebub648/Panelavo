@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { LogOut, Menu, UserRound, X } from "lucide-react";
+import { ChevronRight, LogOut, Menu, UserRound, X } from "lucide-react";
 import type { CloudPanelUser } from "@/types/cloudpanel";
 import { Brand } from "@/components/brand";
 import { ServerSwitchDropdown } from "./server-switch-dropdown";
@@ -17,7 +17,7 @@ import {
 } from "@/lib/fleet-navigation";
 import {
   aboutItem,
-  pageMeta,
+  breadcrumbs,
   visibleNavigation,
   type NavItem,
 } from "@/lib/navigation";
@@ -72,7 +72,7 @@ export function AppShell({
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [open]);
-  const { title, description } = pageMeta(
+  const trail = breadcrumbs(
     pathname,
     remote ? fleetSection(searchParams.get("tab")) : undefined,
   );
@@ -180,23 +180,53 @@ export function AppShell({
             >
               {open ? <X /> : <Menu />}
             </Button>
-            <div className="min-w-0">
-              <h1 className="text-xl font-bold tracking-tight text-ink">
-                {title}
-              </h1>
-              <p
-                className={
-                  remote
-                    ? "mt-0.5 max-w-56 truncate text-xs font-medium text-panel-700"
-                    : "mt-0.5 hidden text-xs text-slate-400 sm:block"
-                }
-              >
-                {remote
-                  ? servers.find((server) => server.id === serverId)?.label ||
-                    "Connected server"
-                  : description}
-              </p>
-            </div>
+            <nav aria-label="Breadcrumb" className="min-w-0">
+              <ol className="flex min-w-0 items-center gap-1.5 text-sm">
+                {trail.map((crumb, index) => {
+                  const last = index === trail.length - 1;
+                  return (
+                    <li
+                      key={`${index}:${crumb.label}`}
+                      className={cn(
+                        "min-w-0 items-center gap-1.5",
+                        last ? "flex" : "hidden sm:flex",
+                      )}
+                    >
+                      {index > 0 && (
+                        <ChevronRight
+                          aria-hidden
+                          className="hidden h-3.5 w-3.5 shrink-0 text-slate-300 sm:block"
+                        />
+                      )}
+                      {crumb.item ? (
+                        <Link
+                          href={hrefFor(crumb.item)}
+                          className="truncate font-medium text-slate-500 hover:text-slate-900"
+                        >
+                          {crumb.label}
+                        </Link>
+                      ) : (
+                        <span
+                          aria-current={last ? "page" : undefined}
+                          className={cn(
+                            "truncate",
+                            last ? "font-semibold text-ink" : "text-slate-400",
+                          )}
+                        >
+                          {crumb.label}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+              {remote && (
+                <p className="mt-0.5 max-w-56 truncate text-xs font-medium text-panel-700">
+                  {servers.find((server) => server.id === serverId)?.label ||
+                    "Connected server"}
+                </p>
+              )}
+            </nav>
           </div>
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>

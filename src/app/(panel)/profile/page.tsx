@@ -9,6 +9,7 @@ import { ApiTokenManager } from "@/components/users/api-token-manager";
 import { listApiTokens } from "@/server/auth/api-tokens";
 import { listPanelavoSsoLinks } from "@/server/auth/panelavo-sso-store";
 import { PanelavoSsoManager } from "@/components/users/panelavo-sso-manager";
+import { PageHeader } from "@/components/ui/page-header";
 
 export const metadata: Metadata = { title: "My profile" };
 export const dynamic = "force-dynamic";
@@ -23,6 +24,10 @@ export default async function ProfilePage() {
   ]);
   return (
     <div className="mx-auto w-full max-w-3xl space-y-5">
+      <PageHeader
+        title="My profile"
+        description="Your account details, password, two-factor sign-in, sessions and API tokens."
+      />
       <ProfileForm
         user={session.user}
         passwordMinLength={security.passwordMinLength}

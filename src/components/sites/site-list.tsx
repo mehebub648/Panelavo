@@ -27,6 +27,7 @@ import type {
   SiteType,
 } from "@/types/cloudpanel";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 
@@ -267,25 +268,20 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
           </div>
         </section>
       )}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">
-            Your websites
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            {sites.length} {sites.length === 1 ? "website" : "websites"}{" "}
-            available to your server account
-          </p>
-        </div>
-        {user.canCreateSites && (
-          <Button asChild>
-            <Link href={`${routeBase}/sites/new`}>
-              <Plus className="h-4 w-4" />
-              Add website
-            </Link>
-          </Button>
-        )}
-      </div>
+      <PageHeader
+        title="Websites"
+        description={`${sites.length} ${sites.length === 1 ? "website" : "websites"} available to your server account`}
+        actions={
+          user.canCreateSites && (
+            <Button asChild>
+              <Link href={`${routeBase}/sites/new`}>
+                <Plus className="h-4 w-4" />
+                Add website
+              </Link>
+            </Button>
+          )
+        }
+      />
       <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-card">
         <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center">
           <div className="relative flex-1">

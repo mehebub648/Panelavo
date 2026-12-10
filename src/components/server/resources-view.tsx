@@ -567,7 +567,7 @@ export function ResourcesView({
     return (
       <div className="w-full space-y-5">
         <PageHeader
-          title="Resources"
+          title="Server resources"
           description="Website usage loads separately so this page stays available while the server is measured."
         />
         <section className="grid min-h-56 place-items-center rounded-2xl border border-white/60 bg-white/70 p-8 text-center shadow-card backdrop-blur-md">
@@ -610,7 +610,7 @@ export function ResourcesView({
   return (
     <div className="w-full space-y-5">
       <PageHeader
-        title="Resources"
+        title="Server resources"
         description="Live server totals with conservative, evidence-based usage for each website."
         actions={
           <>

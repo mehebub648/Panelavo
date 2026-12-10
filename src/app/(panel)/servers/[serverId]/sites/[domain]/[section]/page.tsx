@@ -323,7 +323,7 @@ function Section({
 }) {
   return (
     <div className="space-y-5">
-      <PageHeader
+      <PageHeader as="h2"
         title={title}
         description="Managing this website through its connected Fleet Node."
       />

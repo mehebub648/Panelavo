@@ -26,6 +26,7 @@ import {
 import { toast } from "sonner";
 import type { SiteCreationOptions, SiteType } from "@/types/cloudpanel";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -351,40 +352,36 @@ export function CreateSiteForm({
         <ArrowLeft className="h-4 w-4" />
         Back to websites
       </Link>
-      <div className="mb-7 flex items-start justify-between">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">
-            Create a website
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Choose a site type, pick a project category, and optionally attach
-            your own domains.
-          </p>
-        </div>
-        <div className="hidden items-center gap-3 text-xs font-semibold sm:flex">
-          <span
-            className={cn(
-              "grid h-7 w-7 place-items-center rounded-full",
-              type ? "bg-emerald-500 text-white" : "bg-panel-600 text-white",
-            )}
-          >
-            {type ? <Check className="h-4 w-4" /> : "1"}
-          </span>
-          <span className="text-slate-500">Site type</span>
-          <span className="h-px w-10 bg-slate-200" />
-          <span
-            className={cn(
-              "grid h-7 w-7 place-items-center rounded-full",
-              type ? "bg-panel-600 text-white" : "bg-slate-100 text-slate-400",
-            )}
-          >
-            2
-          </span>
-          <span className={type ? "text-slate-700" : "text-slate-400"}>
-            Configuration
-          </span>
-        </div>
-      </div>
+      <PageHeader
+        className="mb-7"
+        title="Add website"
+        description="Choose a site type, pick a project category, and optionally attach your own domains."
+        actions={
+          <div className="hidden items-center gap-3 text-xs font-semibold sm:flex">
+            <span
+              className={cn(
+                "grid h-7 w-7 place-items-center rounded-full",
+                type ? "bg-emerald-500 text-white" : "bg-panel-600 text-white",
+              )}
+            >
+              {type ? <Check className="h-4 w-4" /> : "1"}
+            </span>
+            <span className="text-slate-500">Site type</span>
+            <span className="h-px w-10 bg-slate-200" />
+            <span
+              className={cn(
+                "grid h-7 w-7 place-items-center rounded-full",
+                type ? "bg-panel-600 text-white" : "bg-slate-100 text-slate-400",
+              )}
+            >
+              2
+            </span>
+            <span className={type ? "text-slate-700" : "text-slate-400"}>
+              Configuration
+            </span>
+          </div>
+        }
+      />
       {!baseDomain && (
         <div className="mb-5 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />

@@ -24,6 +24,7 @@ import { toast } from "sonner";
 import type { CloudPanelUser } from "@/types/cloudpanel";
 import type { PublicInvitation } from "@/server/auth/invites";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -129,21 +130,15 @@ export function UserManager({
 
   return (
     <div className="animate-fade-in mx-auto max-w-7xl space-y-8 duration-300">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight text-slate-900">
-            User Management
-          </h2>
-          <p className="mt-2 max-w-2xl leading-relaxed text-slate-500">
-            Manage super admins, managers, admins, and users. Admins create
-            their own websites and only see sites assigned to them or created by
-            them.
-          </p>
-        </div>
-        <Button onClick={() => setOpen(true)} className="shadow-sm">
-          <Plus className="mr-2 h-4 w-4" /> Add New User
-        </Button>
-      </div>
+      <PageHeader
+        title="User management"
+        description="Manage super admins, managers, admins, and users. Admins create their own websites and only see sites assigned to them or created by them."
+        actions={
+          <Button onClick={() => setOpen(true)} className="shadow-sm">
+            <Plus className="mr-2 h-4 w-4" /> Add New User
+          </Button>
+        }
+      />
 
       {allowInvites && invitations.length > 0 && (
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -580,7 +575,7 @@ function AddUserForm({
             <p className="mt-2 text-sm leading-6 text-slate-500">
               The account will be created with the access you defined once they
               open the link and choose their own password. The pending link can
-              be revoked from User Management until then.
+              be revoked from User management until then.
             </p>
             <div className="mt-6 flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
               <code className="min-w-0 flex-1 truncate text-left text-xs text-slate-600">

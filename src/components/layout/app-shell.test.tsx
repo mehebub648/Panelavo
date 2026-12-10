@@ -2,7 +2,13 @@
 
 import React from "react";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudPanelUser, PanelRole } from "@/types/cloudpanel";
 import { AppShell } from "./app-shell";
@@ -44,6 +50,15 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+
+const current = () =>
+  within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText(
+    (_, element) => element?.getAttribute("aria-current") === "page",
+  );
+const trailText = () =>
+  within(screen.getByRole("navigation", { name: "Breadcrumb" }))
+    .getAllByRole("listitem")
+    .map((item) => item.textContent);
 
 function user(panelRole: PanelRole): CloudPanelUser {
   return {
@@ -173,16 +188,14 @@ describe("Fleet navigation visibility", () => {
     ).toHaveAttribute("href", "/servers/node-a?tab=domains");
   });
 
-  it("uses the Cloudflare DNS title locally and on connected servers", () => {
+  it("names Cloudflare DNS in the trail locally and on connected servers", () => {
     navigation.pathname = "/domains";
     const local = render(
       <AppShell user={user("super-admin")}>
         <p>DNS content</p>
       </AppShell>,
     );
-    expect(
-      screen.getByRole("heading", { name: "Cloudflare DNS", level: 1 }),
-    ).toBeVisible();
+    expect(current()).toHaveTextContent("Cloudflare DNS");
     local.unmount();
 
     navigation.pathname = "/servers/node-a";
@@ -192,9 +205,7 @@ describe("Fleet navigation visibility", () => {
         <p>Remote DNS content</p>
       </AppShell>,
     );
-    expect(
-      screen.getByRole("heading", { name: "Cloudflare DNS", level: 1 }),
-    ).toBeVisible();
+    expect(current()).toHaveTextContent("Cloudflare DNS");
   });
 
   it.each([
@@ -204,30 +215,35 @@ describe("Fleet navigation visibility", () => {
       ["Websites", "Resources", "Information", "About"],
       ["VPN", "Users", "Audit", "Settings"],
     ],
-  ] as const)("shows %s only the pages their role allows", (role, shown, hidden) => {
-    render(
-      <AppShell user={user(role)}>
-        <p>Content</p>
-      </AppShell>,
-    );
-    for (const label of shown)
-      expect(screen.getByRole("link", { name: label })).toBeVisible();
-    for (const label of hidden)
-      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
-    expect(screen.queryByText("Administration")).not.toBeInTheDocument();
-  });
+  ] as const)(
+    "shows %s only the pages their role allows",
+    (role, shown, hidden) => {
+      render(
+        <AppShell user={user(role)}>
+          <p>Content</p>
+        </AppShell>,
+      );
+      for (const label of shown)
+        expect(screen.getByRole("link", { name: label })).toBeVisible();
+      for (const label of hidden)
+        expect(
+          screen.queryByRole("link", { name: label }),
+        ).not.toBeInTheDocument();
+      expect(screen.queryByText("Administration")).not.toBeInTheDocument();
+    },
+  );
 
-  it("titles the header from the page and marks its section active", () => {
+  it("leaves the page heading to the page and shows where it sits", () => {
     navigation.pathname = "/audit";
     const audit = render(
       <AppShell user={user("super-admin")}>
         <p>Audit content</p>
       </AppShell>,
     );
-    expect(
-      screen.getByRole("heading", { name: "Audit trail", level: 1 }),
-    ).toBeVisible();
-    expect(screen.getByText("Who changed what on this panel")).toBeVisible();
+    // Pages render their own h1; the shell adds only the trail.
+    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+    expect(trailText()).toEqual(["Administration", "Audit"]);
+    expect(current()).toHaveTextContent("Audit");
     audit.unmount();
 
     navigation.pathname = "/sites/shop.example.com/git";
@@ -236,13 +252,14 @@ describe("Fleet navigation visibility", () => {
         <p>Workspace</p>
       </AppShell>,
     );
+    const trail = screen.getByRole("navigation", { name: "Breadcrumb" });
     expect(
-      screen.getByRole("heading", { name: "Website workspace", level: 1 }),
-    ).toBeVisible();
-    expect(screen.getByRole("link", { name: "Websites" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+      within(trail).getByRole("link", { name: "Websites" }),
+    ).toHaveAttribute("href", "/sites");
+    const sidebar = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(
+      within(sidebar).getByRole("link", { name: "Websites" }),
+    ).toHaveAttribute("aria-current", "page");
   });
 
   it("keeps local management independent of account server discovery", () => {
