@@ -12,8 +12,8 @@ describe("selective LanceDB broker contract", () => {
     expect(source).toContain("function lanceDatastoreDirectory(");
     expect(source).toContain("The LanceDB path cannot contain symbolic links");
     expect(source).toContain("function selectLanceTables(");
-    expect(source).toContain("resolveOperationStep($state, 'compose-down'");
-    expect(source).toContain("resolveOperationStep($state, 'compose-up'");
+    expect(source).toContain("resolveOperationStep($site, $state, 'compose-down'");
+    expect(source).toContain("resolveOperationStep($site, $state, 'compose-up'");
     expect(source).toContain("hash_file('sha256', $archive)");
     expect(source).toContain("function inspectLanceSnapshotArchive(");
     expect(source).toContain("Datastore snapshots reject links and special filesystem entries");

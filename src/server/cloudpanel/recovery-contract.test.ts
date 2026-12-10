@@ -10,7 +10,7 @@ describe("controlled recovery broker contract", () => {
     );
 
     expect(source).toContain("function manageSiteRecovery(");
-    expect(source).toContain("resolveOperationStep($state, 'upstream-check'");
+    expect(source).toContain("resolveOperationStep($site, $state, 'upstream-check'");
     expect(source).toContain("ensureSiteProjectAccess($site)");
     expect(source).toContain("executeFix($site, 'initialize-rootless-runtime'");
     expect(source).toContain("recoverRootlessMigration($site)");

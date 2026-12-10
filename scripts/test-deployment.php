@@ -13,7 +13,9 @@ function invalidBrokerRequest(): never { throw new RuntimeException('INVALID_REQ
 function check(bool $condition, string $message): void { if (!$condition) throw new RuntimeException($message); }
 loadFunctions('deploymentHttpSucceeded', 'deploymentEvent');
 loadFunctions('envDriftForRunning', 'actionsSection');
-function dotenvOperationEnv(string $root): array { return []; }
+final class Site {}
+$site = new Site();
+function dotenvOperationEnv(Site $site, string $root): array { return []; }
 loadFunctions('resolveOperationStep', 'resolveDeploymentPlan');
 loadFunctions('resolveCustomDeployment', 'deploymentHealthStep');
 foreach ([200, 204, 301, 399] as $status) check(deploymentHttpSucceeded('HTTP ' . $status), 'Accept successful/redirect responses');
@@ -30,11 +32,11 @@ $resolved = ['APP_MODE' => 'production'];
 check(envDriftForRunning($resolved, [['APP_MODE' => 'production']]) === [['key' => 'APP_MODE', 'status' => 'match']], 'Interpolation-only PORT is not expected inside the container');
 check(envDriftForRunning($resolved, [['APP_MODE' => 'development']])[0]['status'] === 'differs', 'Real environment change remains visible');
 $state = ['path' => '/app', 'tools' => ['python' => ['available' => true]], 'packageManager' => null, 'pythonManager' => ['id' => 'pip', 'available' => true], 'venvPython' => null, 'hasPythonVenv' => false, 'scripts' => [], 'hasRequirements' => true];
-$steps = resolveCustomDeployment($state, [['command' => 'python-create-venv'], ['command' => 'python-install']]);
+$steps = resolveCustomDeployment($site, $state, [['command' => 'python-create-venv'], ['command' => 'python-install']]);
 check($steps[1]['args'][0] === '/app/.venv/bin/python', 'Later install uses environment created by the first step');
-try { resolveCustomDeployment($state, [['command' => 'python-install']]); throw new LogicException('Missing environment accepted'); } catch (RuntimeException $error) { check($error->getMessage() === 'ACTION_UNAVAILABLE', 'Missing prerequisite blocks'); }
+try { resolveCustomDeployment($site, $state, [['command' => 'python-install']]); throw new LogicException('Missing environment accepted'); } catch (RuntimeException $error) { check($error->getMessage() === 'ACTION_UNAVAILABLE', 'Missing prerequisite blocks'); }
 $pm2 = ['path' => '/app', 'scripts' => [], 'tools' => ['pm2' => ['available' => true], 'npm' => ['available' => true]], 'packageManager' => ['id' => 'npm'], 'pythonManager' => null, 'ecosystemFile' => null, 'hasStartScript' => true, 'processName' => 'app', 'pm2ProcessNames' => ['app']];
-check(resolveOperationStep($pm2, 'pm2-start', [])['args'] === ['pm2', 'restart', 'app', '--update-env'], 'A second deployment restarts the existing application instead of creating a duplicate');
+check(resolveOperationStep($site, $pm2, 'pm2-start', [])['args'] === ['pm2', 'restart', 'app', '--update-env'], 'A second deployment restarts the existing application instead of creating a duplicate');
 $manageStart = strpos($source, 'function manageDeployment(');
 $manageEnd = strpos($source, 'function parseGitRemoteBranches(', $manageStart);
 $manage = substr($source, $manageStart, $manageEnd - $manageStart);

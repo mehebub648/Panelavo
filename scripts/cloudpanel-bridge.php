@@ -357,6 +357,147 @@ function siteModel(Site $site): array
     return [$model, new $updater($model)];
 }
 
+// --- Paths inside site homes --------------------------------------------------
+// A site user owns their home folder, so they can swap any entry in it for a
+// link to a system path at any moment. Root therefore:
+// - treats a folder in a home as the site's own (htdocs, backups, logs) only
+//   when nothing below the home is a link;
+// - opens a log file only when it is a regular file reached without links,
+//   and checks after opening that the opened file is the one the path names,
+//   so a link swapped in and back out meanwhile is caught;
+// - reads and writes the user's own files (.env, ~/.profile, the deploy key)
+//   as that user, so the kernel applies the user's own permissions.
+
+/** $home/$relative when it is a real folder with no link below $home. */
+function realDirectoryBelow(string $home, string $relative = ''): ?string
+{
+    $home = realpath($home);
+    if (!$home || !is_dir($home)) return null;
+    $relative = trim($relative, '/');
+    $path = $relative === '' ? $home : $home . '/' . $relative;
+    clearstatcache(true);
+    return realpath($path) === $path && is_dir($path) ? $path : null;
+}
+
+/**
+ * Opens $directory/$name, where $name is a file or folder/file, when it
+ * is a regular file reached without links. $directory must be a real path.
+ * Pass a mode with n so a pipe swapped in cannot stall the broker.
+ *
+ * @return resource|null
+ */
+function openRegularFileBelow(string $directory, string $name, string $mode)
+{
+    $parts = explode('/', $name);
+    if ($name === '' || count($parts) > 2 || str_contains($name, "\0")) return null;
+    foreach ($parts as $part) {
+        if ($part === '' || $part === '.' || $part === '..') return null;
+    }
+    $path = $directory . '/' . $name;
+    $isFile = static fn($stat): bool => is_array($stat) && ($stat['mode'] & 0170000) === 0100000;
+    if (!$isFile(@lstat($path))) return null;
+    $handle = @fopen($path, $mode);
+    if (!$handle) return null;
+    $opened = fstat($handle);
+    clearstatcache(true);
+    $named = @lstat($path);
+    if (!$isFile($named) || !is_array($opened) || realpath(dirname($path)) !== dirname($path)
+        || $named['dev'] !== $opened['dev'] || $named['ino'] !== $opened['ino']) {
+        fclose($handle);
+        return null;
+    }
+    return $handle;
+}
+
+/** Regular files in a logs folder and its direct subfolders, never through links. */
+function logFileNames(string $base): array
+{
+    $files = [];
+    $nested = [];
+    $type = static fn(string $path): int => is_array($stat = @lstat($path)) ? $stat['mode'] & 0170000 : 0;
+    foreach (scandir($base) ?: [] as $entry) {
+        if ($entry[0] === '.') continue;
+        $kind = $type($base . '/' . $entry);
+        if ($kind === 0100000) $files[] = $entry;
+        if ($kind !== 0040000) continue;
+        foreach (scandir($base . '/' . $entry) ?: [] as $child) {
+            if ($child[0] !== '.' && $type($base . '/' . $entry . '/' . $child) === 0100000) $nested[] = $entry . '/' . $child;
+        }
+    }
+    return array_merge($files, $nested);
+}
+
+/**
+ * Wraps a command so it runs only when the folder it starts in is
+ * $directory itself. Start it with $directory as its working directory
+ * and name that folder "." in the command: a process keeps the folder it
+ * started in whatever later happens to its path, so a link swapped in for
+ * part of the path cannot redirect the command.
+ */
+function pinnedToDirectory(string $directory, array $command): array
+{
+    return array_merge([
+        '/bin/sh', '-c',
+        '[ "$(pwd -P)" = "$1" ] || { echo "The folder moved while the command was starting." >&2; exit 97; }; shift; exec "$@"',
+        'sh', $directory,
+    ], $command);
+}
+
+/** The site user's folder at $relative below their home, when it is real. */
+function realSiteDirectory(Site $site, string $relative = ''): ?string
+{
+    $user = (string) $site->getUser();
+    if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user) !== 1) return null;
+    return realDirectoryBelow('/home/' . $user, $relative);
+}
+
+/**
+ * Reads files as the site user. Each result is null when the path is missing
+ * or not a regular file, false when it is larger than $limit bytes or the user
+ * may not read it, and the content otherwise.
+ */
+function readFilesAsSiteUser(Site $site, array $paths, int $limit = 262144): array
+{
+    if (!$paths) return [];
+    $home = realSiteDirectory($site);
+    if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $paths = array_values($paths);
+    $read = '$limit = (int) $argv[1]; $out = [];'
+        . 'foreach (array_slice($argv, 2) as $path) {'
+        . ' if (!is_file($path)) { $out[] = null; continue; }'
+        . ' $size = @filesize($path);'
+        . ' $data = is_int($size) && $size <= $limit ? @file_get_contents($path, false, null, 0, $limit) : false;'
+        . ' $out[] = is_string($data) ? base64_encode($data) : false;'
+        . '}'
+        . 'echo json_encode($out, JSON_UNESCAPED_SLASHES);';
+    $result = runSiteCommand(
+        $site,
+        array_merge([PHP_BINARY, '-n', '-r', $read, '--', (string) $limit], $paths),
+        30,
+        false,
+        [],
+        $home,
+        outputLimit: count($paths) * (intdiv($limit + 2, 3) * 4 + 8) + 64,
+    );
+    $decoded = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    if (!is_array($decoded) || count($decoded) !== count($paths)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Website files could not be read as the site user.']);
+    }
+    return array_map(static fn($item) => is_string($item) ? (string) base64_decode($item, true) : $item, $decoded);
+}
+
+/** Writes a file as the site user, then sets its mode where the user may. */
+function writeFileAsSiteUser(Site $site, string $path, string $content, int $mode): bool
+{
+    $home = realSiteDirectory($site);
+    if (!$home) return false;
+    $write = '$data = stream_get_contents(STDIN);'
+        . 'if (!is_string($data) || @file_put_contents($argv[1], $data) === false) exit(1);'
+        . '@chmod($argv[1], octdec($argv[2]));';
+    $result = runSiteCommand($site, [PHP_BINARY, '-n', '-r', $write, '--', $path, decoct($mode)], 30, false, [], $home, stdin: $content);
+    return $result['code'] === 0;
+}
+
 function fileManagerBase(Site $site): string
 {
     $base = realpath('/home/' . $site->getUser());
@@ -529,9 +670,9 @@ function siteProfilePath(Site $site): string
     return '/home/' . $site->getUser() . '/.profile';
 }
 
-function readSiteProfileEnv(Site $site): array
+/** Variables in the managed export block of a profile's content. */
+function profileEnvEntries(string $content): array
 {
-    $content = (string) @file_get_contents(siteProfilePath($site), false, null, 0, 262144);
     $inside = false;
     $block = [];
     foreach (preg_split('/\R/', $content) ?: [] as $line) {
@@ -544,11 +685,17 @@ function readSiteProfileEnv(Site $site): array
 
 // Replaces the managed export block (creating ~/.profile when missing) so a
 // login shell — SSH, the panel terminal, cron — sees the same variables as
-// the synced .env. Everything outside the markers is preserved verbatim.
+// the synced .env. Everything outside the markers is preserved verbatim. The
+// profile is the site user's own file, so it is read and written as them.
 function writeSiteProfileEnv(Site $site, array $entries): void
 {
     $path = siteProfilePath($site);
-    $content = (string) @file_get_contents($path, false, null, 0, 262144);
+    $content = readFilesAsSiteUser($site, [$path])[0];
+    // Never rewrite a profile that could not be read whole.
+    if ($content === false) {
+        respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The site user\'s ~/.profile is too large or unreadable to update.']);
+    }
+    $content = (string) $content;
     $kept = [];
     $inside = false;
     foreach ($content === '' ? [] : (preg_split('/\R/', $content) ?: []) as $line) {
@@ -563,29 +710,30 @@ function writeSiteProfileEnv(Site $site, array $entries): void
     }
     $block[] = PANELAVO_PROFILE_END;
     $next = ($kept ? implode("\n", $kept) . "\n\n" : '') . implode("\n", $block) . "\n";
-    if (@file_put_contents($path, $next) === false) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    @chmod($path, 0644);
-    @chown($path, $site->getUser());
-    @chgrp($path, $site->getUser());
+    if (!writeFileAsSiteUser($site, $path, $next, 0644)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
 }
 
 function envSection(Site $site): array
 {
     $root = siteRootPath($site);
+    // One read as the site user: the dotenv files, then ~/.profile.
+    $contents = readFilesAsSiteUser($site, array_merge(
+        array_map(static fn(string $name): string => $root . '/' . $name, PANELAVO_ENV_FILES),
+        [siteProfilePath($site)],
+    ));
     $files = [];
-    foreach (PANELAVO_ENV_FILES as $name) {
-        $path = $root . '/' . $name;
-        $exists = is_file($path);
+    foreach (PANELAVO_ENV_FILES as $index => $name) {
         $entries = [];
-        if ($exists && filesize($path) <= 262144) {
-            foreach (parseEnvContent((string) @file_get_contents($path)) as $key => $value) {
-                $entries[] = ['key' => $key, 'value' => $value];
-            }
+        foreach (is_string($contents[$index]) ? parseEnvContent($contents[$index]) : [] as $key => $value) {
+            $entries[] = ['key' => $key, 'value' => $value];
         }
-        $files[] = ['name' => $name, 'exists' => $exists, 'entries' => $entries];
+        $files[] = ['name' => $name, 'exists' => $contents[$index] !== null, 'entries' => $entries];
     }
     $profile = [];
-    foreach (readSiteProfileEnv($site) as $key => $value) $profile[] = ['key' => $key, 'value' => $value];
+    $profileContent = $contents[count(PANELAVO_ENV_FILES)];
+    foreach (profileEnvEntries(is_string($profileContent) ? $profileContent : '') as $key => $value) {
+        $profile[] = ['key' => $key, 'value' => $value];
+    }
     return ['path' => $root, 'files' => $files, 'userEnv' => $profile, 'profilePath' => siteProfilePath($site)];
 }
 
@@ -593,14 +741,13 @@ function envSection(Site $site): array
 // never parse .env still start with their configured environment. Keys are
 // restricted to the shape runSiteCommand accepts; oversized or unusual
 // entries are skipped rather than failing the launch, and reserved process
-// variables are never overridden.
-function dotenvOperationEnv(string $root): array
+// variables are never overridden. The file is read as the site user.
+function dotenvOperationEnv(Site $site, string $root): array
 {
-    $path = $root . '/.env';
-    if (!is_file($path) || filesize($path) > 262144) return [];
+    $content = readFilesAsSiteUser($site, [$root . '/.env'])[0];
     $reserved = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'IFS', 'ENV', 'BASH_ENV'];
     $env = [];
-    foreach (parseEnvContent((string) @file_get_contents($path)) as $key => $value) {
+    foreach (is_string($content) ? parseEnvContent($content) : [] as $key => $value) {
         if (!preg_match('/^[A-Z_][A-Z0-9_]{0,63}$/', $key)) continue;
         if (in_array($key, $reserved, true) || str_starts_with($key, 'LD_')) continue;
         if (strlen($value) > 500 || str_contains($value, "\0")) continue;
@@ -623,14 +770,14 @@ const PANELAVO_BACKUP_RETENTION = 10;
 
 function backupsBase(Site $site): string
 {
-    $base = '/home/' . $site->getUser() . '/backups';
-    if (!is_dir($base)) {
-        if (!mkdir($base, 0750, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-        chown($base, $site->getUser());
-        chgrp($base, $site->getUser());
+    $home = realSiteDirectory($site);
+    if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    if (!file_exists($home . '/backups') && !is_link($home . '/backups')) {
+        // Created by the site user, who owns the snapshots kept in it.
+        runSiteCommand($site, ['/usr/bin/mkdir', '-m', '0750', '--', $home . '/backups'], 30, false, [], $home);
     }
-    $real = realpath($base);
-    if (!$real) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    $real = realSiteDirectory($site, 'backups');
+    if (!$real) respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The backups folder must be a real folder in the site user\'s home, not a link.']);
     return $real;
 }
 
@@ -1376,18 +1523,25 @@ function importBackupBundle(Site $site, string $id, string $submittedPath): void
 
 function siteKeyPair(Site $site): array
 {
+    // The site user's own files, so they are read as that user.
     $key = '/home/' . $site->getUser() . '/.ssh/id_ed25519';
-    $public = is_file($key . '.pub') ? trim((string) file_get_contents($key . '.pub')) : '';
+    [$public, $private] = readFilesAsSiteUser($site, [$key . '.pub', $key], 65536);
+    $public = is_string($public) ? trim($public) : '';
     $privatePreview = '';
-    if (is_file($key)) {
-        $lines = preg_split('/\R/', trim((string) file_get_contents($key))) ?: [];
+    if (is_string($private)) {
+        $lines = preg_split('/\R/', trim($private)) ?: [];
         $privatePreview = implode("\n", array_merge(array_slice($lines, 0, 2), ['••••••••••••••••••••••••'], array_slice($lines, -2)));
     }
+    $fingerprint = '';
+    if ($public !== '') {
+        $result = runSiteCommand($site, ['/usr/bin/ssh-keygen', '-lf', $key . '.pub'], 10, false, [], realSiteDirectory($site));
+        if ($result['code'] === 0) $fingerprint = trim($result['stdout']);
+    }
     return [
-        'exists' => is_file($key) && $public !== '',
+        'exists' => $private !== null && $public !== '',
         'publicKey' => $public,
         'privateKeyMasked' => $privatePreview,
-        'fingerprint' => $public !== '' ? trim((string) shell_exec('/usr/bin/ssh-keygen -lf ' . escapeshellarg($key . '.pub') . ' 2>/dev/null')) : '',
+        'fingerprint' => $fingerprint,
     ];
 }
 
@@ -1587,8 +1741,8 @@ function siteRootPath(Site $site): string
     if (!preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user)) {
         respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
     }
-    $base = realpath('/home/' . $user . '/htdocs');
-    if (!$base || !is_dir($base)) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $base = realSiteDirectory($site, 'htdocs');
+    if (!$base) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
 
     $relative = configuredSiteRootDirectory($site);
 
@@ -1753,7 +1907,7 @@ function findSiteTool(string $home, string $binary, bool $asRoot = false): ?stri
 
 // Runs an allow-listed maintenance command inside the site root as the site
 // user, through env(1) so PATH/HOME survive sudo's environment reset.
-function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoot = false, array $extraEnv = [], ?string $workingDirectory = null): array
+function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoot = false, array $extraEnv = [], ?string $workingDirectory = null, ?string $stdin = null, int $outputLimit = 400000): array
 {
     $cwd = realpath($workingDirectory ?? siteRootPath($site));
     if (!$cwd) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
@@ -1795,6 +1949,14 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
     );
     $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $cwd);
     if (!is_resource($process)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    if ($stdin !== null) {
+        // Written before any output is read, so only for commands that print
+        // little until their input ends.
+        for ($offset = 0, $length = strlen($stdin); $offset < $length; $offset += $written) {
+            $written = @fwrite($pipes[0], substr($stdin, $offset, 65536));
+            if (!$written) break;
+        }
+    }
     fclose($pipes[0]);
     stream_set_blocking($pipes[1], false);
     stream_set_blocking($pipes[2], false);
@@ -1821,7 +1983,7 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
             foreach ($read as $stream) {
                 $chunk = (string) fread($stream, 8192);
                 if ($chunk === '') continue;
-                if ($stream === $pipes[1]) $append($stdout, $chunk, 400000, $stdoutTruncated);
+                if ($stream === $pipes[1]) $append($stdout, $chunk, $outputLimit, $stdoutTruncated);
                 else $append($stderr, $chunk, 100000, $stderrTruncated);
             }
         } else {
@@ -1834,7 +1996,7 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
                 while (!feof($pipes[$index])) {
                     $chunk = (string) fread($pipes[$index], 8192);
                     if ($chunk === '') break;
-                    if ($index === 1) $append($stdout, $chunk, 400000, $stdoutTruncated);
+                    if ($index === 1) $append($stdout, $chunk, $outputLimit, $stdoutTruncated);
                     else $append($stderr, $chunk, 100000, $stderrTruncated);
                 }
             }
@@ -3813,7 +3975,7 @@ function actionsSection(Site $site, User $user): array
 // precondition the preflight reports is re-verified here at execution time:
 // a stale UI can never run a command whose manifest, tool, or safety check
 // has since disappeared.
-function resolveOperationStep(array $state, string $command, array $operation): array
+function resolveOperationStep(Site $site, array $state, string $command, array $operation): array
 {
     $root = $state['path'];
     $tools = $state['tools'];
@@ -3839,8 +4001,8 @@ function resolveOperationStep(array $state, string $command, array $operation): 
     $portEnv = !empty($state['expectedPort'])
         ? ['PORT' => (string) $state['expectedPort'], 'HOST' => '127.0.0.1', 'HOSTNAME' => '127.0.0.1']
         : [];
-    $withRuntimeEnv = static function (array $definition) use ($root, $portEnv): array {
-        $env = array_merge(dotenvOperationEnv($root), $portEnv);
+    $withRuntimeEnv = static function (array $definition) use ($site, $root, $portEnv): array {
+        $env = array_merge(dotenvOperationEnv($site, $root), $portEnv);
         if ($env) $definition['env'] = $env;
         return $definition;
     };
@@ -4075,7 +4237,7 @@ function resolveDeploymentPlan(Site $site, array $state, string $plan): array
     $steps = static function (array $pairs) use (&$state): array {
         $resolved = [];
         foreach ($pairs as [$command, $label, $operation]) {
-            $step = resolveOperationStep($state, $command, $operation ?? []);
+            $step = resolveOperationStep($site, $state, $command, $operation ?? []);
             $step['label'] = $label;
             $resolved[] = $step;
         }
@@ -6520,8 +6682,8 @@ function resourceSiteRoot(Site $site, array $overrides): ?string
 {
     $user = (string) $site->getUser();
     if (!preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user)) return null;
-    $base = realpath('/home/' . $user . '/htdocs');
-    if (!$base || !is_dir($base)) return null;
+    $base = realSiteDirectory($site, 'htdocs');
+    if (!$base) return null;
     $domain = strtolower((string) $site->getDomainName());
     $relative = trim(str_replace('\\', '/', (string) ($overrides[$domain] ?? $site->getRootDirectory())), '/');
     if (strlen($relative) > 200 || str_contains($relative, "\0")) return null;
@@ -7227,7 +7389,7 @@ function ensureSiteProjectAccess(Site $site): void
     $root = realpath(siteRootPath($site));
     if (!$root || !is_dir($root)) return;
     $user = (string) $site->getUser();
-    $homeRoot = realpath('/home/' . $user . '/htdocs');
+    $homeRoot = realSiteDirectory($site, 'htdocs');
     if (!$homeRoot || ($root !== $homeRoot && !str_starts_with($root, $homeRoot . '/'))) {
         respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     }
@@ -7252,20 +7414,25 @@ function ensureSiteProjectAccess(Site $site): void
         return;
     }
 
+    // Both commands start in the root and work on "."; see pinnedToDirectory.
     $access = runSiteCommand(
         $site,
-        [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $user . ':rwX,m::rwX', $root],
+        pinnedToDirectory($root, [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $user . ':rwX,m::rwX', '.']),
         900,
         true,
+        [],
+        $root,
     );
     if ($access['code'] !== 0) {
         respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not grant the site user project access: ' . trim($access['stderr'] ?: $access['stdout'])]);
     }
     $inheritance = runSiteCommand(
         $site,
-        ['/usr/bin/find', '-P', $root, '-type', 'd', '-exec', $setfacl, '--modify', 'd:u:' . $user . ':rwx,d:m::rwx', '{}', '+'],
+        pinnedToDirectory($root, ['/usr/bin/find', '-P', '.', '-type', 'd', '-exec', $setfacl, '--modify', 'd:u:' . $user . ':rwx,d:m::rwx', '{}', '+']),
         900,
         true,
+        [],
+        $root,
     );
     if ($inheritance['code'] !== 0) {
         respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not enable inherited site-user project access: ' . trim($inheritance['stderr'] ?: $inheritance['stdout'])]);
@@ -7337,9 +7504,11 @@ function siteSectionData(Site $site, User $user, string $section): array
         'cloud-ssh-host' => cloudSshHostIdentity(),
         'cron-jobs' => ['sitePath' => siteRootPath($site), 'items' => array_map(fn($item) => ['id' => (string) $item->getId(), 'schedule' => $item->getSchedule(), 'command' => $item->getCommand(), 'expression' => $item->getCrontabExpression()], $site->getCronJobs()->toArray())],
         'logs' => (function () use ($site) {
-            $base = '/home/' . $site->getUser() . '/logs';
-            $files = array_merge(glob($base . '/*') ?: [], glob($base . '/*/*') ?: []);
-            return ['path' => $base, 'items' => array_values(array_map(fn($file) => substr($file, strlen($base) + 1), array_filter($files, 'is_file')))];
+            $base = realSiteDirectory($site, 'logs');
+            return [
+                'path' => $base ?? '/home/' . $site->getUser() . '/logs',
+                'items' => $base === null ? [] : logFileNames($base),
+            ];
         })(),
         default => ['site' => publicSite($site)],
     };
@@ -7572,7 +7741,7 @@ function updateDeploymentSource(Site $site, string $branch, ?string $expected): 
     return ['status' => 'updated', 'commit' => $commit, 'branch' => $branch, 'localChanges' => false];
 }
 
-function resolveCustomDeployment(array $state, array $operations): array
+function resolveCustomDeployment(Site $site, array $state, array $operations): array
 {
     if (count($operations) > 10) invalidBrokerRequest();
     $allowed = ['node-install','node-run','npm-install','npm-ci','npm-run','composer-install','composer-install-production','composer-validate','python-create-venv','python-install','pip-install','artisan-optimize','artisan-optimize-clear','artisan-migrate','artisan-storage-link','artisan-queue-restart','symfony-cache-clear','wp-cache-flush','wp-cron-run','django-check-deploy','django-migrate','django-collectstatic','compose-validate','compose-pull','compose-deploy','compose-up','compose-restart','compose-ps','pm2-start','pm2-restart','pm2-restart-one','pm2-save','upstream-check'];
@@ -7580,7 +7749,7 @@ function resolveCustomDeployment(array $state, array $operations): array
     foreach ($operations as $operation) {
         if (!is_array($operation) || array_diff(array_keys($operation), ['command','script','name']) || !in_array($operation['command'] ?? '', $allowed, true)) invalidBrokerRequest();
         $command = $operation['command'];
-        $step = resolveOperationStep($state, $command, $operation);
+        $step = resolveOperationStep($site, $state, $command, $operation);
         if (!empty($step['asRoot'])) respond(['ok' => false, 'code' => 'FORBIDDEN']);
         $steps[] = $step;
         if ($command === 'python-create-venv') {
@@ -7595,7 +7764,7 @@ function deploymentHealthStep(Site $site, array $state, string $path): array
 {
     if (!preg_match('#^/(?!/)[A-Za-z0-9/._~!$&\'()*+,;=:@%?-]*$#', $path) || strlen($path) > 512 || preg_match('/%(?:0[0-9a-f]|1[0-9a-f]|7f)/i', $path)) invalidBrokerRequest();
     $state['healthPath'] = $path;
-    if (!empty($state['expectedPort'])) return resolveOperationStep($state, 'runtime-port-verify', []);
+    if (!empty($state['expectedPort'])) return resolveOperationStep($site, $state, 'runtime-port-verify', []);
     if (empty($state['tools']['curl']['available'])) respond(['ok' => false, 'code' => 'TOOL_UNAVAILABLE']);
     return ['command' => 'health-check', 'label' => 'Check website response', 'args' => ['curl', '--fail', '--silent', '--show-error', '--output', '/dev/null', '--connect-timeout', '3', '--max-time', '10', '--retry', '12', '--retry-all-errors', '--retry-delay', '5', '--retry-max-time', '90', '--resolve', $site->getDomainName() . ':443:127.0.0.1', '--write-out', 'HTTP %{http_code}', 'https://' . $site->getDomainName() . $path], 'timeout' => 120, 'asRoot' => false];
 }
@@ -7621,7 +7790,7 @@ function manageDeployment(Site $site, User $user, array $operation): array
             $state = operationsState($site, $user);
             $health = deploymentHealthStep($site, $state, $healthPath);
             $state['healthPath'] = $healthPath;
-            if ($custom) $steps = resolveCustomDeployment($state, $custom);
+            if ($custom) $steps = resolveCustomDeployment($site, $state, $custom);
             else {
                 $plan = !empty($state['hasCompose']) ? 'compose' : match ($site->getType()) {
                     Site::TYPE_NODEJS => 'node', Site::TYPE_PYTHON => 'python',
@@ -7631,7 +7800,7 @@ function manageDeployment(Site $site, User $user, array $operation): array
                 };
                 $steps = $plan ? resolveDeploymentPlan($site, $state, $plan) : [];
             }
-            if (!empty($state['hasCompose']) && !in_array('compose-wait', array_column($steps, 'command'), true)) $steps[] = resolveOperationStep($state, 'compose-wait', []);
+            if (!empty($state['hasCompose']) && !in_array('compose-wait', array_column($steps, 'command'), true)) $steps[] = resolveOperationStep($site, $state, 'compose-wait', []);
             // Always finish with the configured health path, including custom recipes.
             $steps = array_values(array_filter($steps, static fn(array $step): bool => !in_array($step['command'], ['runtime-port-verify','compose-port-verify'], true)));
             $steps[] = $health;
@@ -7857,8 +8026,7 @@ function gitSection(Site $site, ?array $selectedChange = null, ?string $notice =
 // separate data-aware deployment contract rather than a code-only swap.
 function managedReleasePaths(Site $site): array
 {
-    $user = (string) $site->getUser();
-    $base = realpath('/home/' . $user . '/htdocs');
+    $base = realSiteDirectory($site, 'htdocs');
     $relative = configuredSiteRootDirectory($site);
     if (!$base || $relative === '' || str_starts_with($relative, '.panelavo-releases')) {
         respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'Managed releases require an application root below the site htdocs directory.']);
@@ -8190,7 +8358,7 @@ function manageSiteRecovery(Site $site, User $user, array $operation): array
     if ($action === 'diagnose-proxy') {
         $startedAt = gmdate(DATE_ATOM);
         $state = operationsState($site, $user);
-        $steps = executeOperationSteps($site, [resolveOperationStep($state, 'upstream-check', [])]);
+        $steps = executeOperationSteps($site, [resolveOperationStep($site, $state, 'upstream-check', [])]);
         return ['run' => recoveryRun($action, $steps, $startedAt)];
     }
     if (!in_array($action, ['repair-site-acl', 'restart-rootless-runtime', 'recover-rootless-migration'], true)) invalidBrokerRequest();
@@ -8315,9 +8483,19 @@ function selectLanceTables(array $tables, array $include, array $exclude): array
     return $selected;
 }
 
-function lanceSnapshotRoot(Site $site): string
+/**
+ * The site's datastore snapshot folder, created as the site user when asked.
+ * Null when it is missing or not a real folder below the home.
+ */
+function lanceSnapshotRoot(Site $site, bool $create = false): ?string
 {
-    return '/home/' . $site->getUser() . '/backups/datastores';
+    if ($create) {
+        $base = backupsBase($site);
+        if (!file_exists($base . '/datastores') && !is_link($base . '/datastores')) {
+            runSiteCommand($site, ['/usr/bin/mkdir', '-m', '0750', '--', $base . '/datastores'], 30, false, [], $base);
+        }
+    }
+    return realSiteDirectory($site, 'backups/datastores');
 }
 
 function writeLanceManifest(Site $site, string $path, array $manifest): bool
@@ -8335,8 +8513,8 @@ function lanceSnapshotManifest(Site $site, string $snapshotId, ?string $relative
 {
     if (preg_match('/^[A-Za-z0-9-]{1,64}$/', $snapshotId) !== 1) invalidBrokerRequest();
     $root = lanceSnapshotRoot($site);
-    $directory = realpath($root . '/' . $snapshotId);
-    if (!$directory || dirname($directory) !== realpath($root) || is_link($directory)) {
+    $directory = $root === null ? false : realpath($root . '/' . $snapshotId);
+    if (!$directory || dirname($directory) !== $root || is_link($directory)) {
         respond(['ok' => false, 'code' => 'SITE_NOT_FOUND', 'message' => 'The selective datastore snapshot was not found.']);
     }
     $manifestPath = $directory . '/manifest.json';
@@ -8358,7 +8536,7 @@ function listLanceSnapshots(Site $site, string $relative): array
 {
     $root = lanceSnapshotRoot($site);
     $items = [];
-    foreach (glob($root . '/*', GLOB_ONLYDIR) ?: [] as $directory) {
+    foreach (($root === null ? [] : glob($root . '/*', GLOB_ONLYDIR)) ?: [] as $directory) {
         $id = basename($directory);
         if (preg_match('/^[A-Za-z0-9-]{1,64}$/', $id) !== 1 || is_link($directory)) continue;
         $manifest = json_decode((string) @file_get_contents($directory . '/manifest.json'), true);
@@ -8381,9 +8559,9 @@ function lanceComposeSteps(Site $site, User $user): array
     if (empty($state['hasCompose']) || empty($state['compose']['safe']) || empty($state['compose']['daemonAvailable'])) {
         respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'Selective LanceDB operations require a safe, ready rootless Compose project.']);
     }
-    $start = [resolveOperationStep($state, 'compose-up', [])];
-    if (!empty($state['expectedPort'])) $start[] = resolveOperationStep($state, 'compose-port-verify', []);
-    return ['stop' => [resolveOperationStep($state, 'compose-down', [])], 'start' => $start];
+    $start = [resolveOperationStep($site, $state, 'compose-up', [])];
+    if (!empty($state['expectedPort'])) $start[] = resolveOperationStep($site, $state, 'compose-port-verify', []);
+    return ['stop' => [resolveOperationStep($site, $state, 'compose-down', [])], 'start' => $start];
 }
 
 function stepsSucceeded(array $steps): bool
@@ -8444,10 +8622,8 @@ function createLanceSnapshot(Site $site, User $user, array $paths, array $operat
     }
     $readyPath = brokerString($operation, 'readyPath', 1, 500, '#^/[A-Za-z0-9._~!$&\'()*+,;=:@%/-]*(\?[A-Za-z0-9._~!$&\'()*+,;=:@%/?-]*)?$#');
     $compose = lanceComposeSteps($site, $user);
-    $root = lanceSnapshotRoot($site);
-    if (!is_dir($root) && !@mkdir($root, 0750, true)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
-    @chown(dirname($root), $site->getUser()); @chgrp(dirname($root), $site->getUser()); @chmod(dirname($root), 0750);
-    @chown($root, $site->getUser()); @chgrp($root, $site->getUser()); @chmod($root, 0750);
+    $root = lanceSnapshotRoot($site, true);
+    if ($root === null) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
     $snapshotId = 'ds-' . gmdate('YmdHis') . '-' . bin2hex(random_bytes(4));
     $partial = $root . '/.partial-' . $snapshotId;
     $final = $root . '/' . $snapshotId;
@@ -11235,8 +11411,8 @@ try {
                     $source = updateDeploymentSource($site, $ref, null);
                     if (!empty($operation['deployOperations'])) {
                         $state = operationsState($site, $user);
-                        $hookSteps = resolveCustomDeployment($state, $operation['deployOperations']);
-                        if (!empty($state['hasCompose'])) $hookSteps[] = resolveOperationStep($state, 'compose-wait', []);
+                        $hookSteps = resolveCustomDeployment($site, $state, $operation['deployOperations']);
+                        if (!empty($state['hasCompose'])) $hookSteps[] = resolveOperationStep($site, $state, 'compose-wait', []);
                         $hookSteps[] = deploymentHealthStep($site, $state, '/');
                         $deployment = deploymentRun($site, $hookSteps);
                         if ($deployment['exitCode'] !== 0) $notice = 'Files were updated, but deployment failed. Review the failed step before retrying.';
@@ -11339,18 +11515,17 @@ try {
                 if (isset($deployment)) $gitData['deployment'] = $deployment;
                 respond(['ok' => true, 'data' => $gitData]);
             } elseif ($section === 'users' && $action === 'generate-keypair') {
-                $home = '/home/' . $site->getUser();
-                $ssh = $home . '/.ssh';
-                $key = $ssh . '/id_ed25519';
-                if (!is_dir($ssh) && !mkdir($ssh, 0700, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                if (!is_file($key)) {
-                    $process = proc_open(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', $site->getUser() . '@' . $site->getDomainName(), '-f', $key], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-                    if (!is_resource($process)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    fclose($pipes[0]); stream_get_contents($pipes[1]); fclose($pipes[1]); stream_get_contents($pipes[2]); fclose($pipes[2]);
-                    if (proc_close($process) !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                }
-                chmod($ssh, 0700); chmod($key, 0600); chmod($key . '.pub', 0644);
-                chown($ssh, $site->getUser()); chgrp($ssh, $site->getUser()); chown($key, $site->getUser()); chgrp($key, $site->getUser()); chown($key . '.pub', $site->getUser()); chgrp($key . '.pub', $site->getUser());
+                // Created by the site user, so nothing runs as root on a path
+                // inside their home.
+                $home = realSiteDirectory($site);
+                if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+                $generated = runSiteCommand($site, [
+                    '/bin/sh', '-c',
+                    'umask 077 && mkdir -p -- "$1" && { [ -f "$2" ] || /usr/bin/ssh-keygen -q -t ed25519 -N "" -C "$3" -f "$2"; }'
+                        . ' && chmod 700 -- "$1" && chmod 600 -- "$2" && { [ ! -e "$2.pub" ] || chmod 644 -- "$2.pub"; }',
+                    'sh', $home . '/.ssh', $home . '/.ssh/id_ed25519', $site->getUser() . '@' . $site->getDomainName(),
+                ], 60, false, [], $home);
+                if ($generated['code'] !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 respond(['ok' => true, 'data' => ['keyPair' => siteKeyPair($site)]]);
             } elseif ($section === 'vhost' && $action === 'save') {
                 $content = (string) ($operation['content'] ?? '');
@@ -11550,12 +11725,12 @@ try {
                 $plan = null;
                 if ($action === 'run') {
                     $command = (string) ($operation['command'] ?? '');
-                    $steps = [resolveOperationStep($state, $command, $operation)];
+                    $steps = [resolveOperationStep($site, $state, $command, $operation)];
                     if (!empty($state['expectedPort']) && in_array($command, ['compose-up', 'compose-deploy', 'compose-restart'], true)) {
-                        $steps[] = resolveOperationStep($state, 'compose-wait', []);
-                        $steps[] = resolveOperationStep($state, 'compose-port-verify', []);
+                        $steps[] = resolveOperationStep($site, $state, 'compose-wait', []);
+                        $steps[] = resolveOperationStep($site, $state, 'compose-port-verify', []);
                     } elseif (!empty($state['expectedPort']) && in_array($command, ['pm2-start', 'pm2-restart', 'pm2-restart-one'], true)) {
-                        $steps[] = resolveOperationStep($state, 'runtime-port-verify', []);
+                        $steps[] = resolveOperationStep($site, $state, 'runtime-port-verify', []);
                     }
                 } else {
                     $plan = (string) ($operation['plan'] ?? '');
@@ -11599,19 +11774,21 @@ try {
                 if (!in_array($file, PANELAVO_ENV_FILES, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 $entries = validateEnvEntries($operation['entries'] ?? null);
                 $root = siteRootPath($site);
+                // The site user creates and writes their own files.
                 if (!is_dir($root)) {
-                    if (!mkdir($root, 0755, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    chown($root, $site->getUser());
-                    chgrp($root, $site->getUser());
+                    $made = runSiteCommand($site, ['/usr/bin/mkdir', '-p', '-m', '0755', '--', $root], 30, false, [], realSiteDirectory($site, 'htdocs'));
+                    if ($made['code'] !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 }
                 $path = $root . '/' . $file;
                 if (is_link($path) || (file_exists($path) && !is_file($path))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $existing = is_file($path) && filesize($path) <= 262144 ? (string) @file_get_contents($path) : '';
+                $existing = readFilesAsSiteUser($site, [$path])[0];
+                // Never rewrite a file that could not be read whole.
+                if ($existing === false) respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => $file . ' is too large or unreadable to update.']);
+                $existing = (string) $existing;
                 if ($action === 'upsert') $entries = array_replace(parseEnvContent($existing), $entries);
-                if (@file_put_contents($path, renderEnvFile($existing, $entries)) === false) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                @chmod($path, 0640);
-                chown($path, $site->getUser());
-                chgrp($path, $site->getUser());
+                if (!writeFileAsSiteUser($site, $path, renderEnvFile($existing, $entries), 0640)) {
+                    respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => $file . ' could not be written as the site user.']);
+                }
                 // Only the primary .env mirrors into the site user's login
                 // environment; secondary dotenv files stay file-only.
                 if ($file === '.env' && ($operation['syncProfile'] ?? true)) writeSiteProfileEnv($site, $entries);
@@ -11753,24 +11930,21 @@ try {
                 else respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 if (file_exists($path)) { chown($path, $site->getUser()); chgrp($path, $site->getUser()); }
                 respond(['ok' => true, 'data' => fileManagerListing($site, $relative)]);
-            } elseif ($section === 'logs' && $action === 'clear') {
-                $base = realpath('/home/' . $site->getUser() . '/logs');
-                $name = ltrim((string) ($operation['name'] ?? ''), '/');
-                $path = $base . '/' . $name;
-                $real = realpath($path);
-                if (!$base || !$name || !$real || !is_file($real) || !str_starts_with($real, $base . '/')) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                file_put_contents($path, '');
-            } elseif ($section === 'logs' && $action === 'read') {
-                $base = realpath('/home/' . $site->getUser() . '/logs');
-                $name = ltrim((string) ($operation['name'] ?? ''), '/');
-                $real = $base ? realpath($base . '/' . $name) : false;
-                if (!$base || !$name || !$real || !is_file($real) || !str_starts_with($real, $base . '/')) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $size = filesize($real) ?: 0;
-                $handle = fopen($real, 'rb');
+            } elseif ($section === 'logs' && in_array($action, ['read', 'clear'], true)) {
+                $base = realSiteDirectory($site, 'logs');
+                $name = trim((string) ($operation['name'] ?? ''), '/');
+                $handle = $base === null ? null : openRegularFileBelow($base, $name, $action === 'clear' ? 'r+n' : 'rn');
                 if (!$handle) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                if ($size > 500000) fseek($handle, -500000, SEEK_END);
-                $content = stream_get_contents($handle); fclose($handle);
-                respond(['ok' => true, 'data' => ['name' => $name, 'content' => $content ?: '', 'truncated' => $size > 500000]]);
+                if ($action === 'clear') {
+                    ftruncate($handle, 0);
+                    fclose($handle);
+                } else {
+                    $size = (int) (fstat($handle)['size'] ?? 0);
+                    if ($size > 500000) fseek($handle, -500000, SEEK_END);
+                    $content = stream_get_contents($handle);
+                    fclose($handle);
+                    respond(['ok' => true, 'data' => ['name' => $name, 'content' => $content ?: '', 'truncated' => $size > 500000]]);
+                }
             } else respond(['ok' => false, 'code' => 'INVALID_ACTION']);
             $manager->flush();
             respond(['ok' => true]);
@@ -11880,8 +12054,8 @@ try {
             }
             if (array_key_exists('rootDirectory', $settings)) {
                 $root = configuredSiteRootDirectory($site, (string) $settings['rootDirectory']);
-                $base = realpath('/home/' . $site->getUser() . '/htdocs');
-                if (!$base || !is_dir($base)) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+                $base = realSiteDirectory($site, 'htdocs');
+                if (!$base) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
                 validatedSiteRootPath($base, $root, 'serving');
                 $site->setRootDirectory($root);
                 $model->setRootDirectory($root);
