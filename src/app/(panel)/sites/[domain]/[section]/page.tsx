@@ -26,6 +26,7 @@ import { getOffsiteDestination, listOffsiteBackups } from "@/server/backups/offs
 import { getUptime } from "@/server/monitoring/store";
 import { SERVICE_SECTIONS } from "@/components/sites/site-sections";
 import type { OperationsData } from "@/types/operations";
+import { PageHeader } from "@/components/ui/page-header";
 
 const titles: Record<string, string> = {
   settings: "Settings",
@@ -129,10 +130,10 @@ export default async function SiteSectionPage({
     const terminalData = { ...(terminal as Omit<TerminalData, "host">), host };
     return (
       <div className="w-full space-y-5">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">Terminal</h2>
-          <p className="mt-1 text-sm text-slate-500">{descriptions.terminal}</p>
-        </div>
+        <PageHeader
+          title="Terminal"
+          description={descriptions.terminal}
+        />
         <TerminalManager
           domain={domain}
           initialData={terminalData}
@@ -150,10 +151,10 @@ export default async function SiteSectionPage({
     ]);
     return (
       <div className="w-full space-y-5">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">Backups</h2>
-          <p className="mt-1 text-sm text-slate-500">{descriptions.backups}</p>
-        </div>
+        <PageHeader
+          title="Backups"
+          description={descriptions.backups}
+        />
         <BackupsManager
           domain={domain}
           initialData={{
@@ -175,10 +176,10 @@ export default async function SiteSectionPage({
     );
     return (
       <div className="w-full space-y-5">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">Domains</h2>
-          <p className="mt-1 text-sm text-slate-500">{descriptions.domains}</p>
-        </div>
+        <PageHeader
+          title="Domains"
+          description={descriptions.domains}
+        />
         <DomainsManager
           domain={domain}
           canWrite={
@@ -205,12 +206,10 @@ export default async function SiteSectionPage({
     ]);
     return (
       <div className="w-full space-y-7">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">
-            Operations
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">{descriptions.actions}</p>
-        </div>
+        <PageHeader
+          title="Operations"
+          description={descriptions.actions}
+        />
         {actionsResult.status === "fulfilled" ? (
           <ActionsManager
             domain={domain}
@@ -268,12 +267,10 @@ export default async function SiteSectionPage({
     );
     return (
       <div className="w-full space-y-7">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">
-            Security
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">{descriptions.security}</p>
-        </div>
+        <PageHeader
+          title="Security"
+          description={descriptions.security}
+        />
         <SiteSectionManager
           domain={domain}
           section="security"
@@ -295,15 +292,13 @@ export default async function SiteSectionPage({
     cloudPanel.getSiteSection(session.record.cloudPanel, domain, section),
     section === "databases" ? getDatabaseManagerUrl() : null,
   ]);
-  if (section === "git") return <div className="w-full space-y-5"><div><h2 className="text-2xl font-bold tracking-tight text-ink">Git &amp; Deploy</h2><p className="mt-1 text-sm text-slate-500">{descriptions.git}</p></div><GitManager domain={domain} canWrite={canWrite} initialData={data as Parameters<typeof GitManager>[0]["initialData"]} /></div>;
+  if (section === "git") return <div className="w-full space-y-5"><PageHeader title="Git & Deploy" description={descriptions.git} /><GitManager domain={domain} canWrite={canWrite} initialData={data as Parameters<typeof GitManager>[0]["initialData"]} /></div>;
   return (
     <div className="w-full space-y-5">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight text-ink">
-          {titles[section]}
-        </h2>
-        <p className="mt-1 text-sm text-slate-500">{descriptions[section]}</p>
-      </div>
+      <PageHeader
+        title={titles[section]}
+        description={descriptions[section]}
+      />
       <SiteSectionManager
         domain={domain}
         section={section}

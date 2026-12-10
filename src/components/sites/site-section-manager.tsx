@@ -38,6 +38,7 @@ import {
   type DatabaseExposureItem,
   type DatabaseGatewaySummary,
 } from "@/components/sites/database-exposure";
+import { EmptyState } from "@/components/ui/empty-state";
 
 type DatabaseItem = DatabaseExposureItem;
 type CertificateItem = {
@@ -556,9 +557,7 @@ export function SiteSectionManager({
                 validItems.map(renderCertificate)
               )}
               {validItems.length === 0 && (
-                <div className="rounded-xl border border-dashed border-slate-200 py-7 text-center text-sm text-slate-400">
-                  No certificates installed
-                </div>
+                <EmptyState title="No certificates installed" />
               )}
             </div>
           </section>
@@ -656,9 +655,7 @@ export function SiteSectionManager({
                   </div>
                 ))}
                 {!((data[x.key] as string[] | undefined) ?? []).length && (
-                  <div className="rounded-xl border border-dashed border-slate-200 py-7 text-center text-sm text-slate-400">
-                    No entries configured
-                  </div>
+                  <EmptyState title="No entries configured" />
                 )}
               </div>
               {openForm === x.key && (
@@ -904,9 +901,15 @@ export function SiteSectionManager({
                 </div>
               </div>
             ) : (
-              <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-6 text-center text-sm text-slate-500">
-                No deployment key has been generated for <b>{data.primary}</b>.
-              </div>
+              <EmptyState
+                className="mt-5"
+                title={
+                  <>
+                    No deployment key has been generated for{" "}
+                    <b>{data.primary}</b>.
+                  </>
+                }
+              />
             )}
           </section>
           <section className={card}>

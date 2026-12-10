@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { EmptyState } from "@/components/ui/empty-state";
 
 export type EnvEntry = { key: string; value: string };
 export type EnvFileData = {
@@ -322,11 +323,13 @@ export function EnvManager({
             );
           })}
           {!rows.length && (
-            <div className="rounded-xl border border-dashed border-slate-200 py-7 text-center text-sm text-slate-400">
-              {selected?.exists
-                ? "This file has no variables yet."
-                : `${file} does not exist yet — add a variable and save to create it.`}
-            </div>
+            <EmptyState
+              title={
+                selected?.exists
+                  ? "This file has no variables yet."
+                  : `${file} does not exist yet — add a variable and save to create it.`
+              }
+            />
           )}
           {duplicates.size > 0 && (
             <p className="flex items-center gap-2 text-xs font-medium text-red-600">

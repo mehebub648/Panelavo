@@ -26,6 +26,7 @@ import { requireFleetSuperAdminOrRedirect } from "@/server/fleet/auth";
 import { dispatchFleetAction } from "@/server/fleet/service";
 import type { ServerInfo } from "@/types/cloudpanel";
 import type { OperationsData } from "@/types/operations";
+import { PageHeader } from "@/components/ui/page-header";
 
 const sections = new Set([
   "settings",
@@ -322,12 +323,10 @@ function Section({
 }) {
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-2xl font-bold text-ink">{title}</h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Managing this website through its connected Fleet Node.
-        </p>
-      </div>
+      <PageHeader
+        title={title}
+        description="Managing this website through its connected Fleet Node."
+      />
       {children}
     </div>
   );

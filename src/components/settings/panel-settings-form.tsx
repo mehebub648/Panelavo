@@ -32,6 +32,7 @@ import { SchedulerHealth } from "@/components/settings/scheduler-health";
 import { InstallationRegistration } from "@/components/settings/installation-registration";
 import type { PublicRegistrationState } from "@/server/registration/store";
 import { settingsSections } from "@/components/settings/sections";
+import { PageHeader } from "@/components/ui/page-header";
 
 type Category = { id: string; label: string; start: number; end: number };
 
@@ -66,15 +67,10 @@ export function PanelSettingsForm({
 
   return (
     <div className="mx-auto w-full max-w-4xl space-y-5">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight text-ink">
-          Panel settings
-        </h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Updates, security and recovery for this panel. Advanced settings stay
-          available below.
-        </p>
-      </div>
+      <PageHeader
+        title="Panel settings"
+        description="Updates, security and recovery for this panel. Advanced settings stay available below."
+      />
 
       <UpdateManager initialState={update} />
       <CollapsibleCard

@@ -29,6 +29,8 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { PageHeader } from "@/components/ui/page-header";
+import { EmptyState } from "@/components/ui/empty-state";
 
 type Metric = "cpu" | "memory" | "disk";
 type WebsiteSort = "memory" | "cpu" | "disk" | "domain";
@@ -564,15 +566,10 @@ export function ResourcesView({
   if (!loaded) {
     return (
       <div className="w-full space-y-5">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">
-            Resources
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Website usage loads separately so this page stays available while
-            the server is measured.
-          </p>
-        </div>
+        <PageHeader
+          title="Resources"
+          description="Website usage loads separately so this page stays available while the server is measured."
+        />
         <section className="grid min-h-56 place-items-center rounded-2xl border border-white/60 bg-white/70 p-8 text-center shadow-card backdrop-blur-md">
           {loadError ? (
             <div className="max-w-md">
@@ -612,17 +609,11 @@ export function ResourcesView({
 
   return (
     <div className="w-full space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">
-            Resources
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Live server totals with conservative, evidence-based usage for each
-            website.
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
+      <PageHeader
+        title="Resources"
+        description="Live server totals with conservative, evidence-based usage for each website."
+        actions={
+          <>
           <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
             <span className="relative flex h-2 w-2">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
@@ -642,8 +633,9 @@ export function ResourcesView({
             )}{" "}
             Refresh
           </Button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
@@ -1254,9 +1246,7 @@ export function ResourcesView({
                         ))}
                       </div>
                     ) : (
-                      <p className="rounded-xl border border-dashed border-slate-200 py-6 text-center text-sm text-slate-400">
-                        No measurable usage right now.
-                      </p>
+                      <EmptyState title="No measurable usage right now." />
                     )}
                   </div>
                 )}

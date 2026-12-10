@@ -8,6 +8,8 @@ import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog } from "@/components/ui/dialog";
 import { PromptDialog } from "@/components/ui/prompt-dialog";
+import { PageHeader } from "@/components/ui/page-header";
+import { EmptyState } from "@/components/ui/empty-state";
 
 type Credential = { id: string; label: string; createdAt: string };
 type Zone = { id: string; name: string; credentialId: string; credentialLabel: string };
@@ -193,25 +195,20 @@ export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 animate-fade-in duration-300">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight text-slate-900">
-            Cloudflare DNS
-          </h2>
-          <p className="mt-2 text-slate-500 max-w-2xl">
-            Manage Cloudflare zones, DNS records, and connected accounts. To
-            attach an address to a website, open that website&apos;s Domains tab.
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
+      <PageHeader
+        title="Cloudflare DNS"
+        description="Manage Cloudflare zones, DNS records, and connected accounts. To attach an address to a website, open that website's Domains tab."
+        actions={
+          <>
           <Button variant="outline" onClick={() => void load(true)} className="bg-white hover:bg-slate-50">
             <RefreshCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} /> Refresh
           </Button>
           <Button onClick={() => setAddingCredential(true)} className="shadow-sm">
             <Cloud className="h-4 w-4" /> Connect Cloudflare
           </Button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {!!credentials.length && (
         <div className="flex flex-wrap gap-3">
@@ -237,18 +234,17 @@ export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
       )}
 
       {!credentials.length && !busy ? (
-        <section className="rounded-3xl border border-dashed border-slate-300 bg-white/50 backdrop-blur-sm px-6 py-16 text-center shadow-sm">
-          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-panel-50 text-panel-600 mb-6">
-            <Cloud className="h-8 w-8" />
-          </div>
-          <h3 className="text-xl font-bold text-slate-900">Connect your Cloudflare account</h3>
-          <p className="mx-auto mt-3 max-w-md text-slate-500 leading-relaxed">
-            Use an API token with Zone:Read and DNS:Edit permissions. Tokens are securely encrypted and isolated.
-          </p>
-          <Button className="mt-8" onClick={() => setAddingCredential(true)} size="lg">
-            Connect your first account
-          </Button>
-        </section>
+        <EmptyState
+          className="bg-white py-16"
+          icon={Cloud}
+          title="Connect your Cloudflare account"
+          description="Use an API token with Zone:Read and DNS:Edit permissions. Tokens are securely encrypted and isolated."
+          action={
+            <Button onClick={() => setAddingCredential(true)}>
+              Connect your first account
+            </Button>
+          }
+        />
       ) : (
         <div className="flex flex-col lg:flex-row gap-6 items-start">
           {/* Sidebar */}

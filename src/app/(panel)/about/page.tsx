@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Boxes, GitBranch, ServerCog, ShieldCheck } from "lucide-react";
 import { getUpdateState } from "@/server/updates/panel-updater";
+import { PageHeader } from "@/components/ui/page-header";
 
 export const metadata: Metadata = { title: "About" };
 
@@ -26,16 +27,10 @@ export default async function AboutPage() {
   const release = await getUpdateState();
   return (
     <div className="w-full space-y-5">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight text-ink">
-          About panelavo
-        </h2>
-        <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-500">
-          panelavo is a self-hosted companion interface for CloudPanel. It adds
-          a focused website-management workspace while keeping CloudPanel as the
-          source of truth.
-        </p>
-      </div>
+      <PageHeader
+        title="About panelavo"
+        description="panelavo is a self-hosted companion interface for CloudPanel. It adds a focused website-management workspace while keeping CloudPanel as the source of truth."
+      />
 
       <section className="rounded-2xl border border-white/60 bg-white/70 p-5 shadow-card backdrop-blur-md sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center">

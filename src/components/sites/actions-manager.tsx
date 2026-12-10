@@ -53,6 +53,7 @@ import type {
   OperationStatus,
   OperationsData,
 } from "@/types/operations";
+import { EmptyState } from "@/components/ui/empty-state";
 
 const ICONS: Record<OperationAction["iconKey"], LucideIcon> = {
   box: Boxes,
@@ -1728,17 +1729,12 @@ export function ActionsManager({
             ) : null}
           </section>
         ) : (
-          <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
-            <Activity
-              className="mx-auto h-9 w-9 text-slate-300"
-              aria-hidden="true"
-            />
-            <h3 className="mt-3 font-bold text-ink">No runtime detected</h3>
-            <p className="mx-auto mt-1 max-w-2xl text-sm text-slate-500">
-              No managed process, container, or listening application port was
-              found for this website.
-            </p>
-          </section>
+          <EmptyState
+            className="bg-white"
+            icon={Activity}
+            title="No runtime detected"
+            description="No managed process, container, or listening application port was found for this website."
+          />
         )}
       </div>
 
