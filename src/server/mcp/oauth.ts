@@ -427,10 +427,6 @@ const oauthStore = jsonStore<McpOAuthStore>(
   normalizeStore,
 );
 
-const globalMcpOAuth = globalThis as typeof globalThis & {
-  __panelMcpOAuthMutation?: Promise<void>;
-};
-globalMcpOAuth.__panelMcpOAuthMutation ??= Promise.resolve();
 
 function sweep(state: McpOAuthStore, now = Date.now()) {
   const activeGrantIds = new Set(
@@ -510,40 +506,19 @@ function recentlyRecorded(
   );
 }
 
+// oauthStore.mutate writes only when the state changed, so a bearer check
+// that recorded its use within the last minute costs no write.
 async function mutateStore<T>(
-  operation: (
-    state: McpOAuthStore,
-    control: { skipSave: () => void },
-  ) => T | Promise<T>,
+  operation: (state: McpOAuthStore) => T | Promise<T>,
 ) {
-  let resolveResult!: (value: T | PromiseLike<T>) => void;
-  let rejectResult!: (reason?: unknown) => void;
-  const result = new Promise<T>((resolve, reject) => {
-    resolveResult = resolve;
-    rejectResult = reject;
+  return oauthStore.mutate((state) => {
+    sweep(state);
+    return operation(state);
   });
-  const queued = globalMcpOAuth.__panelMcpOAuthMutation!.then(async () => {
-    try {
-      const state = await oauthStore.load();
-      sweep(state);
-      let save = true;
-      const value = await operation(state, {
-        skipSave: () => {
-          save = false;
-        },
-      });
-      if (save) await oauthStore.save(state);
-      resolveResult(value);
-    } catch (error) {
-      rejectResult(error);
-    }
-  });
-  globalMcpOAuth.__panelMcpOAuthMutation = queued.catch(() => undefined);
-  return result;
 }
 
 async function readStore<T>(operation: (state: McpOAuthStore) => T) {
-  await globalMcpOAuth.__panelMcpOAuthMutation;
+  await oauthStore.settled();
   const state = await oauthStore.load();
   sweep(state);
   return operation(state);
@@ -1830,7 +1805,7 @@ export function createMcpTokenVerifier(connectionGroup?: {
         if (snapshot.userId.startsWith("plugin:")) invalidBearer();
         actor = await resolveLiveMcpActor(snapshot);
       }
-      const confirmed = await mutateStore((state, control) => {
+      const confirmed = await mutateStore((state) => {
         const now = Date.now();
         const username = actor?.user.username ?? snapshot.username;
         if (snapshot.kind === "personal-token") {
@@ -1842,8 +1817,7 @@ export function createMcpTokenVerifier(connectionGroup?: {
           );
           if (!token || token.revokedAt || token.expiresAt <= now)
             return false;
-          if (recentlyRecorded(token, username, now)) control.skipSave();
-          else {
+          if (!recentlyRecorded(token, username, now)) {
             token.lastUsedAt = now;
             token.username = username;
           }
@@ -1868,11 +1842,9 @@ export function createMcpTokenVerifier(connectionGroup?: {
         )
           return false;
         if (
-          recentlyRecorded(token, username, now) &&
-          recentlyRecorded(grant, username, now)
-        )
-          control.skipSave();
-        else {
+          !recentlyRecorded(token, username, now) ||
+          !recentlyRecorded(grant, username, now)
+        ) {
           token.lastUsedAt = now;
           token.username = username;
           grant.lastUsedAt = now;

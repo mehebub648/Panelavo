@@ -7,14 +7,28 @@ const memory = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@/server/storage/encrypted-json-store", () => ({
-  encryptedJsonStore: () => ({
-    load: async () => structuredClone(memory.value),
-    save: async (value: typeof memory.value) => {
-      memory.value = structuredClone(value);
-    },
-  }),
-}));
+vi.mock("@/server/storage/encrypted-json-store", () => {
+  // Serialized like the real store, so concurrency tests stay meaningful.
+  let queue: Promise<unknown> = Promise.resolve();
+  return {
+    encryptedJsonStore: () => ({
+      load: async () => structuredClone(memory.value),
+      save: async (value: typeof memory.value) => {
+        memory.value = structuredClone(value);
+      },
+      mutate: <R,>(change: (value: typeof memory.value) => R | Promise<R>) => {
+        const run = queue.then(async () => {
+          const value = structuredClone(memory.value);
+          const result = await change(value);
+          memory.value = structuredClone(value);
+          return result;
+        });
+        queue = run.catch(() => undefined);
+        return run;
+      },
+    }),
+  };
+});
 
 import {
   consumePanelavoSsoTransaction,

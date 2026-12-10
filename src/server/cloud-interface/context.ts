@@ -102,10 +102,6 @@ const store = jsonStore<CloudInterfaceStore>(
   true,
 );
 
-const globalCloudInterface = globalThis as typeof globalThis & {
-  __panelCloudInterfaceMutation?: Promise<void>;
-};
-globalCloudInterface.__panelCloudInterfaceMutation ??= Promise.resolve();
 
 function ticketHash(ticket: string) {
   return createHash("sha256").update(ticket, "ascii").digest("base64url");
@@ -125,33 +121,14 @@ function sweep(state: CloudInterfaceStore, now = Date.now()) {
 async function mutateStore<T>(
   operation: (state: CloudInterfaceStore) => T | Promise<T>,
 ) {
-  let resolveResult!: (value: T | PromiseLike<T>) => void;
-  let rejectResult!: (reason?: unknown) => void;
-  const result = new Promise<T>((resolve, reject) => {
-    resolveResult = resolve;
-    rejectResult = reject;
+  return store.mutate((state) => {
+    sweep(state);
+    return operation(state);
   });
-  const queued = globalCloudInterface.__panelCloudInterfaceMutation!.then(
-    async () => {
-      try {
-        const state = await store.load();
-        sweep(state);
-        const value = await operation(state);
-        await store.save(state);
-        resolveResult(value);
-      } catch (error) {
-        rejectResult(error);
-      }
-    },
-  );
-  globalCloudInterface.__panelCloudInterfaceMutation = queued.catch(
-    () => undefined,
-  );
-  return result;
 }
 
 async function readStore<T>(operation: (state: CloudInterfaceStore) => T) {
-  await globalCloudInterface.__panelCloudInterfaceMutation;
+  await store.settled();
   const state = await store.load();
   sweep(state);
   return operation(state);

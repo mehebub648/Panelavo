@@ -49,31 +49,22 @@ const store = encryptedJsonStore<Store>("panelavo-sso.enc", () => ({
   links: [],
   transactions: [],
 }));
-const globalPanelavoSso = globalThis as typeof globalThis & {
-  __panelavoSsoStoreMutation?: Promise<unknown>;
-};
-globalPanelavoSso.__panelavoSsoStoreMutation ??= Promise.resolve();
 
 function hash(value: string) {
   return createHash("sha256").update(value, "ascii").digest("base64url");
 }
 
 async function mutate<T>(operation: (value: Store) => T | Promise<T>) {
-  let result!: T;
-  const next = globalPanelavoSso.__panelavoSsoStoreMutation!.then(async () => {
-    const value = await store.load();
+  return store.mutate(async (value) => {
     value.transactions = (value.transactions ?? []).filter(
       (item) => item.expiresAt > Date.now(),
     );
     value.links ??= [];
-    result = await operation(value);
+    const result = await operation(value);
     if (value.transactions.length > MAX_TRANSACTIONS)
       value.transactions = value.transactions.slice(-MAX_TRANSACTIONS);
-    await store.save(value);
+    return result;
   });
-  globalPanelavoSso.__panelavoSsoStoreMutation = next.catch(() => undefined);
-  await next;
-  return result;
 }
 
 export async function savePanelavoSsoTransaction(

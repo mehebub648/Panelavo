@@ -64,30 +64,16 @@ export type PendingAccountSshCommand = {
 };
 
 const globals = globalThis as typeof globalThis & {
-  __panelAccountSshMutation?: Promise<void>;
   __panelAccountSshCommands?: Map<string, PendingAccountSshCommand>;
 };
-globals.__panelAccountSshMutation ??= Promise.resolve();
 globals.__panelAccountSshCommands ??= new Map();
 
 export async function mutateAccountSsh<T>(operation: (state: State) => T | Promise<T>) {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const result = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  const queued = globals.__panelAccountSshMutation!.then(async () => {
-    try {
-      const state = await store.load();
-      const value = await operation(state);
-      await store.save(state);
-      resolve(value);
-    } catch (error) { reject(error); }
-  });
-  globals.__panelAccountSshMutation = queued.catch(() => undefined);
-  return result;
+  return store.mutate(operation);
 }
 
 export async function readAccountSsh<T>(operation: (state: State) => T) {
-  await globals.__panelAccountSshMutation;
+  await store.settled();
   return operation(await store.load());
 }
 
@@ -118,6 +104,5 @@ export function invalidateAuthorizationCommands(id: string) {
   for (const [key, row] of globals.__panelAccountSshCommands!) if (row.authorizationId === id) globals.__panelAccountSshCommands!.delete(key);
 }
 export function resetAccountSshForTests() {
-  globals.__panelAccountSshMutation = Promise.resolve();
   globals.__panelAccountSshCommands?.clear();
 }

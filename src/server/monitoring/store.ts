@@ -36,14 +36,9 @@ export const defaultMonitoringSettings: MonitoringSettings = {
 const metric = (): MetricState => ({ breaches: 0, recoveries: 0, active: false });
 const fallback = (): Store => ({ settings: defaultMonitoringSettings, sites: {}, uptime: {}, metrics: { cpu: metric(), memory: metric(), disk: metric() } });
 const store = jsonStore<Store>("monitoring.json", fallback, (value) => ({ ...fallback(), ...(value as Partial<Store>), settings: { ...defaultMonitoringSettings, ...(value as Partial<Store>)?.settings, resources: { ...defaultMonitoringSettings.resources, ...(value as Partial<Store>)?.settings?.resources } }, metrics: { ...fallback().metrics, ...(value as Partial<Store>)?.metrics } }));
-let queue: Promise<unknown> = Promise.resolve();
-// Skips the write when the change left the state as it was, so steady-state
+// store.mutate skips the write when a change kept the state, so steady-state
 // monitoring ticks do not rewrite monitoring.json.
-async function mutate<T>(fn: (value: Store) => T | Promise<T>): Promise<T> {
-  const operation = queue.then(async () => { const value = await store.load(); const before = JSON.stringify(value); const result = await fn(value); if (JSON.stringify(value) !== before) await store.save(value); return result; });
-  queue = operation.catch(() => undefined);
-  return operation;
-}
+const mutate = store.mutate;
 
 export async function getMonitoringSettings() { return (await store.load()).settings; }
 export async function saveMonitoringSettings(input: MonitoringSettings) { return mutate((value) => (value.settings = input)); }

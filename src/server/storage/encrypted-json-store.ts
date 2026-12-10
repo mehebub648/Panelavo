@@ -7,6 +7,7 @@ import {
 } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileSettled, serializeFile } from "./file-queue";
 import { AppError } from "@/server/cloudpanel/errors";
 
 function dataDirectory() {
@@ -27,7 +28,6 @@ function encryptionKey() {
 
 export function encryptedJsonStore<T>(filename: string, fallback: () => T) {
   const file = () => join(dataDirectory(), filename);
-  let saveQueue: Promise<unknown> = Promise.resolve();
   async function load(): Promise<T> {
     try {
       const payload = JSON.parse(await readFile(file(), "utf8")) as {
@@ -72,21 +72,22 @@ export function encryptedJsonStore<T>(filename: string, fallback: () => T) {
     );
     await rename(temporary, file());
   }
-  function queued<R>(work: () => Promise<R>) {
-    const operation = saveQueue.then(work);
-    saveQueue = operation.catch(() => undefined);
-    return operation;
-  }
   return {
     load,
-    save: (value: T) => queued(() => persist(value)),
-    /** Read, change and write inside the save queue so concurrent writers cannot lose updates. */
+    save: (value: T) => serializeFile(file(), () => persist(value)),
+    /**
+     * Read, change and write as one queued transaction so concurrent writers
+     * cannot lose updates. Nothing is written when the change kept the value.
+     */
     mutate: <R>(change: (value: T) => R | Promise<R>) =>
-      queued(async () => {
+      serializeFile(file(), async () => {
         const value = await load();
+        const before = JSON.stringify(value);
         const result = await change(value);
-        await persist(value);
+        if (JSON.stringify(value) !== before) await persist(value);
         return result;
       }),
+    /** Resolves once every write already queued for this file has finished. */
+    settled: () => fileSettled(file()),
   };
 }

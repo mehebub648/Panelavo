@@ -54,35 +54,16 @@ const store = jsonStore<CloudSshState>(
 );
 
 const globalState = globalThis as typeof globalThis & {
-  __panelCloudSshMutation?: Promise<void>;
   __panelCloudSshCommands?: Map<string, PendingCloudSshCommand>;
 };
-globalState.__panelCloudSshMutation ??= Promise.resolve();
 globalState.__panelCloudSshCommands ??= new Map();
 
 export async function mutateCloudSsh<T>(operation: (state: CloudSshState) => T | Promise<T>) {
-  let resolveResult!: (value: T | PromiseLike<T>) => void;
-  let rejectResult!: (reason?: unknown) => void;
-  const result = new Promise<T>((resolve, reject) => {
-    resolveResult = resolve;
-    rejectResult = reject;
-  });
-  const queued = globalState.__panelCloudSshMutation!.then(async () => {
-    try {
-      const state = await store.load();
-      const value = await operation(state);
-      await store.save(state);
-      resolveResult(value);
-    } catch (error) {
-      rejectResult(error);
-    }
-  });
-  globalState.__panelCloudSshMutation = queued.catch(() => undefined);
-  return result;
+  return store.mutate(operation);
 }
 
 export async function readCloudSsh<T>(operation: (state: CloudSshState) => T) {
-  await globalState.__panelCloudSshMutation;
+  await store.settled();
   return operation(await store.load());
 }
 
@@ -137,6 +118,5 @@ export function consumeCommandNonce(nonce: string) {
 }
 
 export function resetCloudSshForTests() {
-  globalState.__panelCloudSshMutation = Promise.resolve();
   globalState.__panelCloudSshCommands?.clear();
 }

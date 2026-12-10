@@ -60,22 +60,16 @@ const store = jsonStore<Store>(
   },
 );
 
-let mutationQueue: Promise<unknown> = Promise.resolve();
-
 function mutate(
   name: SchedulerName,
   change: (record: SchedulerRecord) => void,
 ) {
-  const operation = mutationQueue.then(async () => {
-    const value = await store.load();
+  return store.mutate((value) => {
     const record = (value.schedulers[name] ??= {
       intervalMs: schedulerDefinitions[name].intervalMs,
     });
     change(record);
-    await store.save(value);
   });
-  mutationQueue = operation.catch(() => undefined);
-  return operation;
 }
 
 async function recordAttempt(name: SchedulerName, now: Date) {

@@ -43,7 +43,6 @@ const store = encryptedJsonStore<PluginStore>(
   "plugin-connections.enc.json",
   () => ({ groups: [], logins: [] }),
 );
-let queue: Promise<unknown> = Promise.resolve();
 
 export const secret = () => randomBytes(32).toString("base64url");
 export const digest = (value: string) =>
@@ -52,19 +51,14 @@ export const digest = (value: string) =>
 export function pluginTransaction<T>(
   work: (state: PluginStore) => T | Promise<T>,
 ): Promise<T> {
-  const operation = queue.then(async () => {
-    const state = await store.load();
+  return store.mutate((state) => {
     const now = Date.now();
     state.groups = state.groups.filter((g) => g.expiresAt > now);
     state.logins = state.logins.filter(
       (l) => l.expiresAt > now && state.groups.some((g) => g.id === l.groupId),
     );
-    const result = await work(state);
-    await store.save(state);
-    return result;
+    return work(state);
   });
-  queue = operation.catch(() => undefined);
-  return operation;
 }
 
 export function requireGroup(state: PluginStore, id: string) {

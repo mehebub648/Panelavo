@@ -63,7 +63,6 @@ const settingsStore = jsonStore<{ sites: Record<string, StoredSettings> }>(
       .parse(value),
   true,
 );
-let settingsQueue: Promise<unknown> = Promise.resolve();
 
 async function storedSettings(
   domain: string,
@@ -125,8 +124,7 @@ export async function saveDeploymentSettings(
     healthPath: settings.healthPath,
     deployOperations: settings.hooks,
   });
-  const save = settingsQueue.then(async () => {
-    const value = await settingsStore.load();
+  await settingsStore.mutate(async (value) => {
     value.sites[domain.toLowerCase()] = {
       branch: settings.branch,
       healthPath: settings.healthPath,
@@ -134,10 +132,7 @@ export async function saveDeploymentSettings(
       siteId: String(site.id),
     };
     await setDeployHooks(domain, settings.hooks);
-    await settingsStore.save(value);
   });
-  settingsQueue = save.catch(() => undefined);
-  await save;
   return settings;
 }
 

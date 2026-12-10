@@ -1,11 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileSettled, serializeFile } from "./file-queue";
 
 export type JsonStore<T> = {
   load: () => Promise<T>;
   save: (value: T) => Promise<void>;
+  /**
+   * Reads, changes and writes the value as one queued transaction. The file
+   * is left alone when the change kept its contents.
+   */
   mutate: <R>(change: (value: T) => R | Promise<R>) => Promise<R>;
+  /** Resolves once every write already queued for this file has finished. */
+  settled: () => Promise<void>;
 };
 
 function dataDirectory() {
@@ -53,7 +60,6 @@ export function jsonStore<T>(
   strict = false,
 ): JsonStore<T> {
   const file = () => join(dataDirectory(), filename);
-  let saveQueue: Promise<unknown> = Promise.resolve();
   // The last text read or written, reused while the file's inode, mtime and
   // size are unchanged. External tools (state import, update recovery) also
   // write `.data`, so every load still checks the file; it just skips the
@@ -72,20 +78,24 @@ export function jsonStore<T>(
     snapshot = { path, text, ...identity };
     return text;
   }
-  async function load() {
+  /** The parsed value plus the file text it came from, if it parsed. */
+  async function read(): Promise<{ value: T; text?: string }> {
     try {
-      return normalize(JSON.parse(await readText(file())));
+      const text = await readText(file());
+      return { value: normalize(JSON.parse(text)), text };
     } catch (error) {
       if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT")
         throw error;
-      return fallback();
+      return { value: fallback() };
     }
   }
-  async function persist(value: T) {
+  async function load() {
+    return (await read()).value;
+  }
+  async function persist(text: string) {
     await mkdir(dataDirectory(), { recursive: true, mode: 0o700 });
     const path = file();
     const temporary = `${path}.${randomUUID()}.tmp`;
-    const text = JSON.stringify(value);
     snapshot = undefined;
     await writeFile(temporary, text, { mode: 0o600 });
     // Identify the temporary file: rename keeps it, and a later external
@@ -94,20 +104,18 @@ export function jsonStore<T>(
     await replaceFile(temporary, path);
     snapshot = { path, text, ...identity };
   }
-  function queued<R>(work: () => Promise<R>) {
-    const operation = saveQueue.then(work);
-    saveQueue = operation.catch(() => undefined);
-    return operation;
-  }
   return {
     load,
-    save: (value) => queued(() => persist(value)),
+    save: (value) =>
+      serializeFile(file(), () => persist(JSON.stringify(value))),
     mutate: (change) =>
-      queued(async () => {
-        const value = await load();
+      serializeFile(file(), async () => {
+        const { value, text } = await read();
         const result = await change(value);
-        await persist(value);
+        const next = JSON.stringify(value);
+        if (next !== text) await persist(next);
         return result;
       }),
+    settled: () => fileSettled(file()),
   };
 }
