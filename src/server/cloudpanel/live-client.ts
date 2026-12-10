@@ -33,8 +33,12 @@ import {
 import { getSiteTypeOverrides } from "@/server/sites/site-type-overlay";
 import { AppError } from "./errors";
 import { clearScopedReads, scopedRead } from "@/server/request-scope";
+import packageJson from "../../../package.json";
 
-export const CLOUDPANEL_BROKER_PROTOCOL_VERSION = 36;
+// Declared once in package.json. The root-owned bridge keeps its own literal
+// (it must not read the panel's writable tree); CI checks both agree.
+export const CLOUDPANEL_BROKER_PROTOCOL_VERSION: number =
+  packageJson.panelavo.brokerProtocolVersion;
 export const CLOUDPANEL_BROKER_PATH =
   "/usr/local/libexec/panelavo/panelavo-broker";
 

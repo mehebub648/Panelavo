@@ -10,9 +10,11 @@ grep -Fq "${BROKER_PATH}" "${ROOT}/scripts/self-update.sh"
 grep -Fq 'brokerProtocolVersion' "${ROOT}/package.json"
 
 package_protocol="$(cd "${ROOT}" && node -p "require('./package.json').panelavo.brokerProtocolVersion")"
-client_protocol="$(sed -n 's/^export const CLOUDPANEL_BROKER_PROTOCOL_VERSION = \([0-9][0-9]*\);[[:space:]]*$/\1/p' "${ROOT}/src/server/cloudpanel/live-client.ts")"
+# The TypeScript client reads the version from package.json; the root-owned
+# bridge keeps a literal that must match it.
+grep -Fq 'packageJson.panelavo.brokerProtocolVersion' "${ROOT}/src/server/cloudpanel/live-client.ts"
 bridge_protocol="$(sed -n 's/^const PANELAVO_BROKER_PROTOCOL_VERSION = \([0-9][0-9]*\);[[:space:]]*$/\1/p' "${ROOT}/scripts/cloudpanel-bridge.php")"
-if [ -z "${package_protocol}" ] || [ "${package_protocol}" != "${client_protocol}" ] || [ "${package_protocol}" != "${bridge_protocol}" ]; then
+if [ -z "${package_protocol}" ] || [ "${package_protocol}" != "${bridge_protocol}" ]; then
   echo "broker protocol versions are not synchronized" >&2
   exit 1
 fi
