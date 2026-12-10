@@ -104,16 +104,15 @@ export async function getLinkedServiceMeta(
 }
 
 export async function setSiteMeta(domain: string, meta: SiteMeta) {
-  const value = await store.load();
-  value.sites[domain.toLowerCase()] = meta;
-  await store.save(value);
+  await store.mutate((value) => {
+    value.sites[domain.toLowerCase()] = meta;
+  });
 }
 
 export async function removeSiteMeta(domain: string) {
-  const value = await store.load();
-  if (!(domain.toLowerCase() in value.sites)) return;
-  delete value.sites[domain.toLowerCase()];
-  await store.save(value);
+  await store.mutate((value) => {
+    delete value.sites[domain.toLowerCase()];
+  });
 }
 
 /**
@@ -166,22 +165,22 @@ export async function changeSiteId(
   newId: number,
   externallyUsedPorts: number[] = [],
 ) {
-  const value = await store.load();
   const key = domain.toLowerCase();
-  const meta = validateSiteIdChange(
-    value.sites,
-    key,
-    newId,
-    externallyUsedPorts,
-  );
-  if (meta.id === newId) return meta;
-  const category = SITE_CATEGORIES.find(
-    (item) => newId >= item.start && newId <= item.end,
-  )!;
-  meta.id = newId;
-  meta.category = category.id;
-  await store.save(value);
-  return meta;
+  return store.mutate((value) => {
+    const meta = validateSiteIdChange(
+      value.sites,
+      key,
+      newId,
+      externallyUsedPorts,
+    );
+    if (meta.id === newId) return meta;
+    const category = SITE_CATEGORIES.find(
+      (item) => newId >= item.start && newId <= item.end,
+    )!;
+    meta.id = newId;
+    meta.category = category.id;
+    return meta;
+  });
 }
 
 export function validateSiteIdChange(

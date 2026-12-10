@@ -41,3 +41,9 @@ The CloudPanel site user must retain recursive read/write/traverse access to its
 The canonical version is in `package.json`. Each logical change increments it and adds a new `changelog/v<old>-<new>-changelog.md`. Keep `README.md`, `DEPLOYMENT.md`, and `ARCHITECTURE.md` synchronized with behavior.
 
 Self-updates must run as the panel site user, preserve `.data` and `.env.local`, build successfully before deployment, and reload only the `panelavo` PM2 process. Do not give a configurable update repository root privileges. Root-only broker upgrades are installed by `setup.sh`; the in-panel updater must refuse a release before deployment when its declared broker protocol is missing, unhealthy, or incompatible.
+
+## Learned
+
+- Change `.data` stores only through `store.mutate(...)` (both `jsonStore` and `encryptedJsonStore`); a bare `load()` then `save()` loses concurrent updates. Keep slow network checks outside `mutate`.
+- Windows dev box: Node is in `C:\Program Files\nodejs` (not on Git Bash `PATH`, no WSL). Prefix `export PATH="/c/Program Files/nodejs:$PATH"`, then run tools directly, e.g. `node node_modules/vitest/vitest.mjs run <files>` and `node node_modules/typescript/bin/tsc --noEmit`.
+- `setup.sh` heredocs that must expand shell variables (ProxySQL/MySQL SQL) must be unquoted; pass DB passwords via `MYSQL_PWD`, never `-p<password>`.

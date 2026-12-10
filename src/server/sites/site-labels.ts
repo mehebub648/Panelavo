@@ -40,17 +40,16 @@ export async function setSiteLabel(
   siteId: string,
   label: string,
 ) {
-  const value = await store.load();
   const key = domain.toLowerCase();
-  if (label) value.labels[key] = { label, siteId };
-  else delete value.labels[key];
-  await store.save(value);
+  await store.mutate((value) => {
+    if (label) value.labels[key] = { label, siteId };
+    else delete value.labels[key];
+  });
 }
 
 export async function removeSiteLabel(domain: string) {
-  const value = await store.load();
   const key = domain.toLowerCase();
-  if (!(key in value.labels)) return;
-  delete value.labels[key];
-  await store.save(value);
+  await store.mutate((value) => {
+    delete value.labels[key];
+  });
 }

@@ -141,15 +141,18 @@ export async function saveOffsiteDestination(
   } finally {
     storageClient.destroy();
   }
-  value.sites[key] = candidate;
-  await store.save(value);
-  return publicDestination(value.sites[key]);
+  // The bucket check above runs outside the store queue so a slow network
+  // call never blocks other writers; only the final assignment is serialized.
+  await store.mutate((current) => {
+    current.sites[key] = candidate;
+  });
+  return publicDestination(candidate);
 }
 
 export async function removeOffsiteDestination(domain: string) {
-  const value = await store.load();
-  delete value.sites[domain.toLowerCase()];
-  await store.save(value);
+  await store.mutate((value) => {
+    delete value.sites[domain.toLowerCase()];
+  });
 }
 
 export async function listOffsiteBackups(domain: string) {

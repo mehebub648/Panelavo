@@ -25,15 +25,14 @@ export async function getSiteRootOverrides() {
 }
 
 export async function setSiteRootOverride(domain: string, root: string) {
-  const value = await store.load();
-  value.roots[domain.toLowerCase()] = root;
-  await store.save(value);
+  await store.mutate((value) => {
+    value.roots[domain.toLowerCase()] = root;
+  });
 }
 
 export async function removeSiteRootOverride(domain: string) {
-  const value = await store.load();
   const key = domain.toLowerCase();
-  if (!(key in value.roots)) return;
-  delete value.roots[key];
-  await store.save(value);
+  await store.mutate((value) => {
+    delete value.roots[key];
+  });
 }

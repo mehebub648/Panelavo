@@ -58,11 +58,14 @@ export async function getPublicNotificationSettings() {
 }
 
 export async function saveNotificationSettings(input: NotificationSettings) {
-  const current = await getNotificationSettings();
-  const password = input.smtp.password || current?.smtp.password;
-  if (input.smtp.enabled && !password)
-    throw new AppError("INVALID_REQUEST", "Enter the SMTP password.", 400);
-  const value = { ...input, smtp: { ...input.smtp, password: password ?? "" } };
-  await store.save({ settings: value });
+  await store.mutate((state) => {
+    const password = input.smtp.password || state.settings?.smtp.password;
+    if (input.smtp.enabled && !password)
+      throw new AppError("INVALID_REQUEST", "Enter the SMTP password.", 400);
+    state.settings = {
+      ...input,
+      smtp: { ...input.smtp, password: password ?? "" },
+    };
+  });
   return getPublicNotificationSettings();
 }

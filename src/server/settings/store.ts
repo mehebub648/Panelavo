@@ -81,17 +81,17 @@ export async function setAddressSettings(
   addressMode: AddressMode,
   baseDomain: string,
 ) {
-  const stored = await store.load();
-  stored.addressMode = addressMode;
-  stored.baseDomain =
-    addressMode === "sslip" ? "sslip.io" : baseDomain.trim().toLowerCase();
-  await store.save(stored);
+  await store.mutate((stored) => {
+    stored.addressMode = addressMode;
+    stored.baseDomain =
+      addressMode === "sslip" ? "sslip.io" : baseDomain.trim().toLowerCase();
+  });
 }
 
 export async function setUpdateRepository(updateRepository: string) {
-  const stored = await store.load();
-  stored.updateRepository = updateRepository.trim();
-  await store.save(stored);
+  await store.mutate((stored) => {
+    stored.updateRepository = updateRepository.trim();
+  });
 }
 
 export async function getSecuritySettings(): Promise<SecuritySettings> {
@@ -122,9 +122,9 @@ export async function getSecuritySettings(): Promise<SecuritySettings> {
 }
 
 export async function setSecuritySettings(value: SecuritySettings) {
-  const stored = await store.load();
-  stored.security = value;
-  await store.save(stored);
+  await store.mutate((stored) => {
+    stored.security = value;
+  });
   return getSecuritySettings();
 }
 

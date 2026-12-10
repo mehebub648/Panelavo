@@ -21,28 +21,27 @@ function base32(value: Buffer) {
 }
 
 export async function beginMfaEnrollment(username: string) {
-  const store = await pending.load();
   const secret = base32(randomBytes(20));
-  store.users[username] = { secret, expiresAt: Date.now() + TTL_MS };
-  await pending.save(store);
+  await pending.mutate((store) => {
+    store.users[username] = { secret, expiresAt: Date.now() + TTL_MS };
+  });
   return secret;
 }
 
 export async function getMfaEnrollment(username: string) {
-  const store = await pending.load();
-  const enrollment = store.users[username];
-  if (!enrollment || enrollment.expiresAt <= Date.now()) {
-    if (enrollment) {
-      delete store.users[username];
-      await pending.save(store);
-    }
-    return null;
-  }
-  return enrollment.secret;
+  const enrollment = (await pending.load()).users[username];
+  if (enrollment && enrollment.expiresAt > Date.now()) return enrollment.secret;
+  if (enrollment)
+    await pending.mutate((store) => {
+      const current = store.users[username];
+      if (current && current.expiresAt <= Date.now())
+        delete store.users[username];
+    });
+  return null;
 }
 
 export async function clearMfaEnrollment(username: string) {
-  const store = await pending.load();
-  delete store.users[username];
-  await pending.save(store);
+  await pending.mutate((store) => {
+    delete store.users[username];
+  });
 }

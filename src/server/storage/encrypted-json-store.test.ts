@@ -27,4 +27,30 @@ describe("encryptedJsonStore", () => {
       "never-plaintext",
     );
   });
+
+  it("serializes concurrent mutations without losing updates", async () => {
+    const store = encryptedJsonStore<{ items: string[] }>("list.enc", () => ({
+      items: [],
+    }));
+    await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        store.mutate((value) => {
+          value.items.push(`item-${index}`);
+        }),
+      ),
+    );
+    expect((await store.load()).items).toHaveLength(10);
+  });
+
+  it("does not write when a mutation throws", async () => {
+    const store = encryptedJsonStore("guarded.enc", () => ({ count: 1 }));
+    await store.save({ count: 1 });
+    await expect(
+      store.mutate((value) => {
+        value.count = 99;
+        throw new Error("rejected");
+      }),
+    ).rejects.toThrow("rejected");
+    expect(await store.load()).toEqual({ count: 1 });
+  });
 });
