@@ -6,8 +6,12 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DeployHookManager } from "@/components/sites/deploy-hook-manager";
 import type { McpJob } from "@/server/jobs/background-jobs";
+import type { DeploymentJobSummary } from "@/server/deploy/deployments";
 import type { DeploymentResult } from "@/lib/deployment";
 import { usePolling } from "@/lib/use-polling";
+
+type DeploymentJobView = DeploymentJobSummary &
+  Partial<Pick<McpJob, "result" | "progress" | "logs">>;
 
 export function DeploymentOutput({ result }: { result: DeploymentResult }) {
   return (
@@ -89,7 +93,8 @@ export function DeploymentManager({
 }) {
   const base = `${apiBase}/api/sites/${encodeURIComponent(domain)}`;
   const pendingKey = useRef<string | undefined>(undefined);
-  const [jobs, setJobs] = useState<McpJob[]>([]);
+  // Summaries for every deployment; only the shown job carries its output.
+  const [jobs, setJobs] = useState<DeploymentJobView[]>([]);
   const [loading, setLoading] = useState(true);
   const [historyUnavailable, setHistoryUnavailable] = useState(true);
   const [error, setError] = useState("");
@@ -104,11 +109,13 @@ export function DeploymentManager({
   const outcomeUnknown = active?.status === "unknown";
   const latest = jobs.find((job) => job.id === selected) ?? jobs[0];
   const lastSuccess = jobs.find((job) => job.status === "succeeded");
-  const successfulCommit = (lastSuccess?.result as DeploymentResult | undefined)
-    ?.source?.commit;
+  const successfulCommit =
+    lastSuccess?.commit ??
+    (lastSuccess?.result as DeploymentResult | undefined)?.source?.commit;
   const refresh = useCallback(async () => {
     try {
-      const response = await fetch(`${base}/deployments`, {
+      const detail = selected ? `&detail=${encodeURIComponent(selected)}` : "";
+      const response = await fetch(`${base}/deployments?view=summary${detail}`, {
         cache: "no-store",
       });
       const result = await response.json();
@@ -117,7 +124,12 @@ export function DeploymentManager({
           result.error?.message || "Deployment history could not be loaded.",
         );
       setHistoryUnavailable(false);
-      setJobs(result.data.jobs ?? []);
+      const shown: McpJob | undefined = result.data.detail;
+      setJobs(
+        (result.data.jobs ?? []).map((job: DeploymentJobView) =>
+          job.id === shown?.id ? shown : job,
+        ),
+      );
       setError("");
     } catch (reason) {
       setHistoryUnavailable(true);
@@ -129,7 +141,7 @@ export function DeploymentManager({
     } finally {
       setLoading(false);
     }
-  }, [base]);
+  }, [base, selected]);
   useEffect(() => {
     void refresh();
   }, [refresh]);

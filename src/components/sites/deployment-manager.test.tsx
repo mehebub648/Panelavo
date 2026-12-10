@@ -64,6 +64,51 @@ describe("deployment browser workflow", () => {
     cleanup();
     vi.unstubAllGlobals();
   });
+  it("polls summaries and loads full output only for the shown deployment", async () => {
+    const full = (id: string, output: string) => ({
+      id,
+      kind: "Deploy latest changes",
+      status: "failed",
+      createdAt: id === "new" ? "2026-09-09T00:00:00Z" : "2026-09-08T00:00:00Z",
+      finishedAt: id === "new" ? "2026-09-09T00:01:00Z" : "2026-09-08T00:01:00Z",
+      result: {
+        deployment: {
+          exitCode: 1,
+          steps: [{ command: "node-run", label: "Build", exitCode: 1, output }],
+        },
+      },
+    });
+    const summary = (job: ReturnType<typeof full>) => {
+      const rest: Partial<ReturnType<typeof full>> = { ...job };
+      delete rest.result;
+      return rest;
+    };
+    const jobs = { new: full("new", "Newest build output"), old: full("old", "Older build output") };
+    vi.mocked(fetch).mockImplementation(async (url) => {
+      const detail = String(url).includes("detail=old") ? jobs.old : jobs.new;
+      return {
+        json: async () => ({
+          success: true,
+          data: { jobs: [summary(jobs.new), summary(jobs.old)], detail },
+        }),
+      } as Response;
+    });
+    render(<DeploymentManager domain="site.test" canWrite />);
+    expect(await screen.findByText("Newest build output")).toBeVisible();
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe(
+      "/api/sites/site.test/deployments?view=summary",
+    );
+    const olderDate = new Date("2026-09-08T00:00:00Z").toLocaleString();
+    fireEvent.click(
+      screen
+        .getAllByRole("button", { hidden: true })
+        .find((button) => button.textContent?.startsWith(olderDate))!,
+    );
+    expect(await screen.findByText("Older build output")).toBeVisible();
+    expect(
+      vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("view=summary&detail=old")),
+    ).toBe(true);
+  });
   it("restores failed-step output after leaving and reopening the page", async () => {
     const job = {
       id: "job-1",

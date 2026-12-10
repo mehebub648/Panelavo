@@ -6,6 +6,7 @@ import {
   gitReference,
   healthPathSchema,
   idempotencyKeySchema,
+  type DeploymentResult,
 } from "@/lib/deployment";
 import {
   deployHooksSchema,
@@ -31,6 +32,7 @@ import { AppError } from "@/server/cloudpanel/errors";
 import {
   listSiteJobs,
   startBackgroundJob,
+  type McpJob,
 } from "@/server/jobs/background-jobs";
 import { assertDiskGrowthAllowed } from "@/server/system/storage-hygiene";
 import { getSiteMeta } from "@/server/sites/site-meta";
@@ -151,6 +153,46 @@ export async function listDeployments(actor: PanelActor, domain: string) {
       createdAt,
       finishedAt,
     })),
+  };
+}
+
+export type DeploymentJobSummary = Pick<
+  McpJob,
+  "id" | "kind" | "status" | "createdAt" | "updatedAt" | "startedAt" | "finishedAt" | "error"
+> & { commit?: string };
+
+function summarizeDeployment(job: McpJob): DeploymentJobSummary {
+  const commit = (job.result as DeploymentResult | undefined)?.source?.commit;
+  return {
+    id: job.id,
+    kind: job.kind,
+    status: job.status,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    error: job.error,
+    ...(typeof commit === "string" ? { commit } : {}),
+  };
+}
+
+/**
+ * Polling view: every deployment as a small summary plus the full record of
+ * one job (the requested one, else the newest), instead of up to 50 full
+ * results with logs and step output on every poll.
+ */
+export async function listDeploymentSummaries(
+  actor: PanelActor,
+  domain: string,
+  detailId?: string,
+) {
+  const listed = await listDeployments(actor, domain);
+  if (!canWriteSites(actor.user)) return listed;
+  const jobs = listed.jobs as McpJob[];
+  const detail = jobs.find((job) => job.id === detailId) ?? jobs[0];
+  return {
+    jobs: jobs.map(summarizeDeployment),
+    ...(detail ? { detail } : {}),
   };
 }
 

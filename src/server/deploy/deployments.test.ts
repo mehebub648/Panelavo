@@ -9,6 +9,7 @@ import {
   saveDeploymentSettings,
   startDeployment,
   listDeployments,
+  listDeploymentSummaries,
 } from "./deployments";
 
 const mocks = vi.hoisted(() => ({
@@ -204,6 +205,49 @@ describe("deployment service", () => {
       }),
     );
   });
+  it("polls with summaries plus one full job", async () => {
+    const full = (id: string, commit: string) => ({
+      id,
+      kind: "Deploy",
+      status: "succeeded",
+      createdAt: id,
+      finishedAt: id,
+      result: { source: { status: "updated", commit }, output: "x".repeat(10_000) },
+      progress: [{ type: "step", label: "Build", status: "succeeded", output: "step output" }],
+      logs: [{ at: id, message: "log line" }],
+    });
+    mocks.listJobs.mockResolvedValue([full("new", "b".repeat(40)), full("old", "a".repeat(40))]);
+
+    const latest = await listDeploymentSummaries(actor, "site.test");
+    expect(latest.jobs).toEqual([
+      expect.objectContaining({ id: "new", status: "succeeded", commit: "b".repeat(40) }),
+      expect.objectContaining({ id: "old", commit: "a".repeat(40) }),
+    ]);
+    const summaries = JSON.stringify(latest.jobs);
+    expect(summaries).not.toContain("step output");
+    expect(summaries).not.toContain("log line");
+    expect(summaries).not.toContain("xxxx");
+    expect("detail" in latest && latest.detail?.id).toBe("new");
+
+    const selected = await listDeploymentSummaries(actor, "site.test", "old");
+    expect("detail" in selected && selected.detail?.id).toBe("old");
+    const missing = await listDeploymentSummaries(actor, "site.test", "trimmed");
+    expect("detail" in missing && missing.detail?.id).toBe("new");
+  });
+
+  it("keeps the summary view status-only for read-only users", async () => {
+    mocks.listJobs.mockResolvedValue([
+      { id: "job", kind: "Deploy", status: "failed", createdAt: "today", result: { secret: "private output" } },
+    ]);
+    const response = await listDeploymentSummaries(
+      { ...actor, user: { ...actor.user, canCreateSites: false } },
+      "site.test",
+      "job",
+    );
+    expect(JSON.stringify(response)).not.toContain("private");
+    expect("detail" in response).toBe(false);
+  });
+
   it("returns status without step output to read-only users", async () => {
     mocks.listJobs.mockResolvedValue([
       {
