@@ -841,11 +841,13 @@ EOF
 systemctl daemon-reload
 systemctl enable --now panelavo-database-gateway.service >/dev/null
 for _ in $(seq 1 30); do
-  if mysql --protocol=tcp -h 127.0.0.1 -P 16032 -u "${DATABASE_GATEWAY_ADMIN_USER}" "-p${DATABASE_GATEWAY_ADMIN_PASSWORD}" -NBe 'SELECT 1' >/dev/null 2>&1; then GATEWAY_ADMIN_READY=true; break; fi
+  if MYSQL_PWD="${DATABASE_GATEWAY_ADMIN_PASSWORD}" mysql --protocol=tcp -h 127.0.0.1 -P 16032 -u "${DATABASE_GATEWAY_ADMIN_USER}" -NBe 'SELECT 1' >/dev/null 2>&1; then GATEWAY_ADMIN_READY=true; break; fi
   sleep 1
 done
 [ "${GATEWAY_ADMIN_READY:-false}" = "true" ] || die "The private database gateway did not become ready."
-mysql --protocol=tcp -h 127.0.0.1 -P 16032 -u "${DATABASE_GATEWAY_ADMIN_USER}" "-p${DATABASE_GATEWAY_ADMIN_PASSWORD}" <<'PROXYSQLSQL' >/dev/null
+# Unquoted heredoc: the monitor credentials below must expand. The password is
+# passed through MYSQL_PWD so it never appears in the process list.
+MYSQL_PWD="${DATABASE_GATEWAY_ADMIN_PASSWORD}" mysql --protocol=tcp -h 127.0.0.1 -P 16032 -u "${DATABASE_GATEWAY_ADMIN_USER}" <<PROXYSQLSQL >/dev/null
 DELETE FROM mysql_servers WHERE hostgroup_id=10;
 INSERT INTO mysql_servers (hostgroup_id,hostname,port,status,max_connections,use_ssl) VALUES (10,'127.0.0.1',3306,'ONLINE',1024,1);
 LOAD MYSQL SERVERS TO RUNTIME;
