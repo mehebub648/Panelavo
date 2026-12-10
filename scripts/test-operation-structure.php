@@ -1,9 +1,23 @@
 <?php
 declare(strict_types=1);
 $source = file_get_contents(__DIR__ . '/cloudpanel-bridge.php');
-$start = strpos($source, 'function inspectApplicationStructure(');
-$end = strpos($source, 'function detectFramework(', $start);
-eval(substr($source, $start, $end - $start));
+// The folder summary is produced by the site-user helper; run it directly.
+if (preg_match("/const PROJECT_FILES_SCRIPT = <<<'PHP'\n(.*?)\nPHP;/s", str_replace("\r\n", "\n", $source), $script) !== 1) {
+    throw new RuntimeException('PROJECT_FILES_SCRIPT not found');
+}
+function inspectApplicationStructure(string $root): array {
+    global $script;
+    $process = proc_open([PHP_BINARY, '-n', '-r', $script[1], '--', $root], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    fwrite($pipes[0], (string) json_encode(['limits' => ['package.json' => 1048576], 'compose' => ['compose.yaml']]));
+    fclose($pipes[0]);
+    $output = (string) stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    proc_close($process);
+    $decoded = json_decode($output, true);
+    if (!is_array($decoded) || !is_array($decoded['structure'] ?? null)) throw new RuntimeException('Helper failed: ' . $output);
+    return $decoded['structure'];
+}
 function checkStructure(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
 }

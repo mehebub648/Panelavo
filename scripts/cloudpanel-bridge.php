@@ -2316,18 +2316,18 @@ if (!$saved || !@chmod($temporary, 0600) || !@rename($temporary, $path)) {
 }
 PHP;
 
-/** Runs a command as a Unix account with a clean environment, from '/'. */
-function runAsAccount(string $username, string $home, array $command, string $stdin = '', int $timeout = 60): array
+/** Runs a command as a Unix account (null: as the bridge itself) with a clean environment, from '/'. */
+function runAsAccount(?string $username, string $home, array $command, string $stdin = '', int $timeout = 60, int $outputLimit = 1048577): array
 {
-    $process = proc_open(array_merge(
-        ['/usr/bin/timeout', '--signal=KILL', $timeout . 's', '/usr/bin/sudo', '-n', '-u', $username, '--',
-            '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'HOME=' . $home, 'LANG=C.UTF-8'],
-        $command,
-    ), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, '/');
+    $prefix = $username === null ? [] : [
+        '/usr/bin/timeout', '--signal=KILL', $timeout . 's', '/usr/bin/sudo', '-n', '-u', $username, '--',
+        '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'HOME=' . $home, 'LANG=C.UTF-8',
+    ];
+    $process = proc_open(array_merge($prefix, $command), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $username === null ? null : '/');
     if (!is_resource($process)) return ['code' => 1, 'stdout' => ''];
     @fwrite($pipes[0], $stdin);
     fclose($pipes[0]);
-    $stdout = (string) stream_get_contents($pipes[1], 1048577);
+    $stdout = (string) stream_get_contents($pipes[1], $outputLimit);
     fclose($pipes[1]);
     fclose($pipes[2]);
     return ['code' => proc_close($process), 'stdout' => $stdout];
@@ -3010,46 +3010,98 @@ function runTerminalCommand(Site $site, string $command, ?string $requestedCwd):
 // The four Compose filenames Panelavo recognizes, in priority order.
 const COMPOSE_CANDIDATES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
 
-// Locates the site's Compose file relative to the application root. The root is
-// the canonical location and always wins, but projects commonly keep their
-// Compose file in a dedicated subfolder (docker/, deploy/, .docker/, …), so when
-// no root candidate exists a bounded, breadth-first scan looks for one. The
-// scan is deterministic (alphabetical, shallowest-first) and skips dependency
-// and VCS trees so a Compose file vendored by a dependency is never mistaken for
-// the site's own. The returned path is always relative to $root (e.g.
+// Locates the site's Compose file relative to the application root (the search
+// runs in PROJECT_FILES_SCRIPT). The root is the canonical location and always
+// wins; otherwise a bounded, breadth-first scan of non-dependency folders finds
+// one. The returned path is always relative to $root (e.g.
 // "docker/compose.yaml"), so every `docker compose -f` invocation — which runs
 // with the application root as its working directory — and the host-safety scan
 // keep resolving against the application root.
 function findComposeFile(string $root): ?string
 {
-    foreach (COMPOSE_CANDIDATES as $candidate) {
-        if (is_file($root . '/' . $candidate)) return $candidate;
+    $file = projectFiles($root, true)['composeFile'] ?? null;
+    return is_string($file) ? $file : null;
+}
+
+// --- Project files -----------------------------------------------------------
+// Detection, Operations preflight and port repair need the application's own
+// files. Root never opens them: PROJECT_FILES_SCRIPT reads them as the account
+// whose home they are in, once per top-level call (nested checks reuse it), so
+// a link anywhere in the application is followed only with that user's
+// permissions. Values are the byte limits of returned content; 0 asks only
+// whether the file exists.
+const PROJECT_FILE_LIMITS = [
+    'package.json' => 1048576, 'composer.json' => 1048576,
+    'pyproject.toml' => 65536, 'requirements.txt' => 65536, 'Pipfile' => 65536,
+    '.env' => 262144, '.env.local' => 262144, '.env.production' => 262144,
+    'ecosystem.config.js' => 262144, 'ecosystem.config.cjs' => 262144, 'ecosystem.config.json' => 262144,
+    'Dockerfile' => 262144,
+    'package-lock.json' => 0, 'pnpm-lock.yaml' => 0, 'yarn.lock' => 0, 'bun.lock' => 0, 'bun.lockb' => 0,
+    '.yarnrc.yml' => 0, 'pnpm-workspace.yaml' => 0, 'composer.lock' => 0,
+    'uv.lock' => 0, 'poetry.lock' => 0, 'Pipfile.lock' => 0,
+    'wp-config.php' => 0, 'wp-load.php' => 0, 'artisan' => 0, 'bin/console' => 0, 'craft' => 0,
+    'manage.py' => 0, 'index.html' => 0, '.venv/bin/python' => 0, 'venv/bin/python' => 0,
+];
+
+const PROJECT_FILES_SCRIPT = <<<'PHP'
+ini_set('display_errors', 'stderr');
+error_reporting(E_ALL);
+// <root>; stdin {"limits": {name: bytes}, "compose": [names]}. Prints the
+// project files and folder summary root's detection needs, read with this
+// user's own permissions.
+$root = rtrim((string) ($argv[1] ?? ''), '/');
+$request = json_decode((string) stream_get_contents(STDIN), true);
+if ($root === '' || !is_array($request) || !is_array($request['limits'] ?? null) || !is_array($request['compose'] ?? null)) exit(2);
+$read = static function (string $path, int $limit): ?array {
+    if (!@is_file($path)) return null;
+    $size = @filesize($path);
+    $data = $limit > 0 ? @file_get_contents($path, false, null, 0, $limit) : '';
+    return ['size' => is_int($size) ? $size : PHP_INT_MAX, 'link' => is_link($path), 'data' => base64_encode(is_string($data) ? $data : '')];
+};
+$out = ['files' => [], 'dockerfiles' => [], 'composeFile' => null,
+    'structure' => ['manifests' => [], 'candidates' => [], 'scannedDirectories' => 0, 'truncated' => false]];
+if (@is_dir($root)) {
+    foreach ($request['limits'] as $name => $limit) $out['files'][(string) $name] = $read($root . '/' . $name, (int) $limit);
+    $dockerfiles = @glob($root . '/Dockerfile.*') ?: [];
+    sort($dockerfiles, SORT_STRING);
+    foreach (array_slice($dockerfiles, 0, 20) as $path) {
+        $entry = $read($path, 262144);
+        if ($entry === null) continue;
+        $out['files'][basename($path)] = $entry;
+        $out['dockerfiles'][] = basename($path);
+    }
+    // Compose: a root candidate wins; otherwise a deterministic (alphabetical,
+    // shallowest-first) scan that skips dependency and VCS trees, so a Compose
+    // file vendored by a dependency is never mistaken for the site's own.
+    $compose = null;
+    foreach ($request['compose'] as $candidate) {
+        if (@is_file($root . '/' . $candidate)) { $compose = (string) $candidate; break; }
     }
     $ignored = ['node_modules', 'vendor', '.git', '.svn', '.hg', 'backups', 'storage', 'cache', '.cache', 'tmp'];
-    $maxDepth = 3;
-    $queue = [['dir' => $root, 'rel' => '', 'depth' => 0]];
-    while ($queue) {
+    $queue = $compose === null ? [['dir' => $root, 'rel' => '', 'depth' => 0]] : [];
+    while ($queue && $compose === null) {
         $node = array_shift($queue);
-        if ($node['depth'] >= $maxDepth) continue;
+        if ($node['depth'] >= 3) continue;
         $entries = @scandir($node['dir']);
         if ($entries === false) continue;
         sort($entries, SORT_STRING);
         foreach ($entries as $entry) {
             if ($entry === '.' || $entry === '..') continue;
             $path = $node['dir'] . '/' . $entry;
-            if (is_link($path) || !is_dir($path) || in_array($entry, $ignored, true)) continue;
+            if (is_link($path) || !@is_dir($path) || in_array($entry, $ignored, true)) continue;
             $rel = ($node['rel'] === '' ? '' : $node['rel'] . '/') . $entry;
-            foreach (COMPOSE_CANDIDATES as $candidate) {
-                if (is_file($path . '/' . $candidate)) return $rel . '/' . $candidate;
+            foreach ($request['compose'] as $candidate) {
+                if (@is_file($path . '/' . $candidate)) { $compose = $rel . '/' . $candidate; break 2; }
             }
             $queue[] = ['dir' => $path, 'rel' => $rel, 'depth' => $node['depth'] + 1];
         }
     }
-    return null;
-}
-
-function inspectApplicationStructure(string $root): array
-{
+    if ($compose !== null) {
+        $out['composeFile'] = $compose;
+        $out['files'][$compose] = $read($root . '/' . $compose, 1048576);
+    }
+    // Folder summary: manifests in the root and up to two levels below,
+    // never through links, at most 40 folders.
     $markers = [
         'compose.yaml' => 'Docker', 'compose.yml' => 'Docker',
         'docker-compose.yaml' => 'Docker', 'docker-compose.yml' => 'Docker',
@@ -3058,50 +3110,106 @@ function inspectApplicationStructure(string $root): array
         'pyproject.toml' => 'Python', 'Pipfile' => 'Python', 'manage.py' => 'Django',
         'index.html' => 'Static HTML',
     ];
-    $ignored = ['node_modules', 'vendor', '.git', 'backups', 'storage', 'cache', 'tmp',
+    $skipped = ['node_modules', 'vendor', '.git', 'backups', 'storage', 'cache', 'tmp',
         'uploads', 'media', 'logs', 'tests', 'test', '__tests__'];
     $scanRoot = realpath($root);
-    $result = ['manifests' => [], 'candidates' => [], 'scannedDirectories' => 0, 'truncated' => false];
-    if ($scanRoot === false || !is_dir($scanRoot)) return $result;
-    $queue = [['path' => $scanRoot, 'relative' => '', 'depth' => 0]];
+    $structure = $out['structure'];
+    $queue = $scanRoot !== false && is_dir($scanRoot) ? [['path' => $scanRoot, 'relative' => '', 'depth' => 0]] : [];
     while ($queue) {
         $node = array_shift($queue);
-        $result['scannedDirectories']++;
+        $structure['scannedDirectories']++;
         $evidence = [];
         $kinds = [];
         foreach ($markers as $marker => $kind) {
             $file = $node['path'] . '/' . $marker;
-            if (!is_link($file) && is_file($file)) {
+            if (!is_link($file) && @is_file($file)) {
                 $evidence[] = $marker;
                 $kinds[] = $kind;
             }
         }
-        if ($node['relative'] === '') $result['manifests'] = $evidence;
-        elseif ($evidence) $result['candidates'][] = [
+        if ($node['relative'] === '') $structure['manifests'] = $evidence;
+        elseif ($evidence) $structure['candidates'][] = [
             'path' => $node['relative'], 'kinds' => array_values(array_unique($kinds)), 'evidence' => $evidence,
         ];
         if ($node['depth'] >= 2) continue;
         $entries = @scandir($node['path']);
         if ($entries === false) continue;
         foreach ($entries as $entry) {
-            if ($entry[0] === '.' || in_array($entry, $ignored, true)) continue;
+            if ($entry[0] === '.' || in_array($entry, $skipped, true)) continue;
             $path = $node['path'] . '/' . $entry;
-            if (is_link($path) || !is_dir($path)) continue;
+            if (is_link($path) || !@is_dir($path)) continue;
             $real = realpath($path);
             if ($real === false || !str_starts_with($real, $scanRoot . '/')) continue;
-            if ($result['scannedDirectories'] + count($queue) >= 40) {
-                $result['truncated'] = true;
+            if ($structure['scannedDirectories'] + count($queue) >= 40) {
+                $structure['truncated'] = true;
                 continue;
             }
             $queue[] = ['path' => $real, 'relative' => ltrim($node['relative'] . '/' . $entry, '/'), 'depth' => $node['depth'] + 1];
         }
     }
-    return $result;
+    $out['structure'] = $structure;
+}
+echo json_encode($out, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+PHP;
+
+/**
+ * The application's project files and folder summary (PROJECT_FILES_SCRIPT),
+ * read as the account whose home $root is in. $fresh reads them again; the
+ * nested checks of one call reuse the result.
+ */
+function projectFiles(string $root, bool $fresh = false): array
+{
+    static $cache = [];
+    if (!$fresh && isset($cache[$root])) return $cache[$root];
+    $request = (string) json_encode(['limits' => PROJECT_FILE_LIMITS, 'compose' => COMPOSE_CANDIDATES], JSON_UNESCAPED_SLASHES);
+    $command = [PHP_BINARY, '-n', '-r', PROJECT_FILES_SCRIPT, '--', $root];
+    if (preg_match('#^/home/([A-Za-z0-9._-]{1,64})/#', $root, $match) === 1) {
+        $account = function_exists('posix_getpwnam') ? posix_getpwnam($match[1]) : false;
+        if (!is_array($account) || (int) $account['uid'] < 1) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+        $result = runAsAccount($match[1], (string) $account['dir'], $command, $request, 120, 16777216);
+    } elseif (!str_starts_with($root, '/home')) {
+        // Folders outside /home (self-test fixtures) are read by the bridge itself.
+        $result = runAsAccount(null, '', $command, $request, 120, 16777216);
+    } else {
+        invalidBrokerRequest();
+    }
+    $decoded = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    if (!is_array($decoded) || !is_array($decoded['files'] ?? null) || !is_array($decoded['structure'] ?? null)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The application files could not be inspected as the site user.']);
+    }
+    return $cache[$root] = $decoded;
 }
 
-function detectFramework(string $root, ?array $package = null): string
+/** Whether a project file exists as a regular file (links followed as the site user). */
+function projectFileExists(array $files, string $name): bool
 {
-    $package ??= is_file($root . '/package.json') ? json_decode((string) file_get_contents($root . '/package.json'), true) : null;
+    return is_array($files['files'][$name] ?? null);
+}
+
+/**
+ * A project file's content: null when it is missing, when $noLinks and it is
+ * a link, or (unless $prefix) when it is larger than its limit. With $prefix,
+ * its first bytes up to the limit.
+ */
+function projectFileText(array $files, string $name, bool $prefix = false, bool $noLinks = false): ?string
+{
+    $entry = $files['files'][$name] ?? null;
+    if (!is_array($entry) || ($noLinks && !empty($entry['link']))) return null;
+    $data = base64_decode((string) ($entry['data'] ?? ''), true);
+    if (!is_string($data) || (!$prefix && (int) ($entry['size'] ?? -1) !== strlen($data))) return null;
+    return $data;
+}
+
+function projectJson(array $files, string $name): ?array
+{
+    $text = projectFileText($files, $name);
+    $decoded = $text === null ? null : json_decode($text, true);
+    return is_array($decoded) ? $decoded : null;
+}
+
+function detectFramework(array $files, ?array $package = null): string
+{
+    $package ??= projectJson($files, 'package.json');
     $deps = is_array($package) ? array_merge($package['dependencies'] ?? [], $package['devDependencies'] ?? []) : [];
     foreach ([
         'next' => 'Next.js', 'nuxt' => 'Nuxt', '@remix-run/node' => 'Remix', 'astro' => 'Astro',
@@ -3112,25 +3220,25 @@ function detectFramework(string $root, ?array $package = null): string
     ] as $dep => $label) {
         if (isset($deps[$dep])) return $label;
     }
-    $composer = is_file($root . '/composer.json') ? json_decode((string) file_get_contents($root . '/composer.json'), true) : null;
+    $composer = projectJson($files, 'composer.json');
     $phpDeps = is_array($composer) ? ($composer['require'] ?? []) : [];
     if (isset($phpDeps['laravel/framework'])) return 'Laravel';
     if (isset($phpDeps['symfony/framework-bundle'])) return 'Symfony';
-    if (is_file($root . '/wp-config.php') || is_file($root . '/wp-load.php')) return 'WordPress';
-    if (is_file($root . '/artisan')) return 'Laravel';
-    if (is_file($root . '/bin/console')) return 'Symfony';
-    if (is_file($root . '/craft')) return 'Craft CMS';
-    if (is_file($root . '/manage.py')) return 'Django';
+    if (projectFileExists($files, 'wp-config.php') || projectFileExists($files, 'wp-load.php')) return 'WordPress';
+    if (projectFileExists($files, 'artisan')) return 'Laravel';
+    if (projectFileExists($files, 'bin/console')) return 'Symfony';
+    if (projectFileExists($files, 'craft')) return 'Craft CMS';
+    if (projectFileExists($files, 'manage.py')) return 'Django';
     $pythonManifest = '';
     foreach (['pyproject.toml', 'requirements.txt', 'Pipfile'] as $manifest) {
-        if (is_file($root . '/' . $manifest)) $pythonManifest .= (string) @file_get_contents($root . '/' . $manifest, false, null, 0, 65536);
+        $pythonManifest .= (string) projectFileText($files, $manifest, true);
     }
     if ($pythonManifest !== '') {
         foreach (['fastapi' => 'FastAPI', 'flask' => 'Flask', 'django' => 'Django'] as $needle => $label) {
             if (preg_match('/^\s*(?:"|\')?' . $needle . '\b/im', $pythonManifest)) return $label;
         }
     }
-    if (findComposeFile($root) !== null) return 'Docker Compose';
+    if (($files['composeFile'] ?? null) !== null) return 'Docker Compose';
     return '';
 }
 
@@ -3139,14 +3247,14 @@ function detectFramework(string $root, ?array $package = null): string
 // otherwise npm is the safe default. Two disagreeing lockfiles are reported
 // as ambiguous instead of guessing. "detail" carries the exact install
 // command so the UI previews exactly what would run.
-function detectNodeManager(string $root, ?array $package, string $home): array
+function detectNodeManager(array $files, ?array $package, string $home): array
 {
     $locks = [];
-    if (is_file($root . '/package-lock.json')) $locks['npm'] = 'package-lock.json';
-    if (is_file($root . '/pnpm-lock.yaml')) $locks['pnpm'] = 'pnpm-lock.yaml';
-    if (is_file($root . '/yarn.lock')) $locks['yarn'] = 'yarn.lock';
-    if (is_file($root . '/bun.lock')) $locks['bun'] = 'bun.lock';
-    elseif (is_file($root . '/bun.lockb')) $locks['bun'] = 'bun.lockb';
+    if (projectFileExists($files, 'package-lock.json')) $locks['npm'] = 'package-lock.json';
+    if (projectFileExists($files, 'pnpm-lock.yaml')) $locks['pnpm'] = 'pnpm-lock.yaml';
+    if (projectFileExists($files, 'yarn.lock')) $locks['yarn'] = 'yarn.lock';
+    if (projectFileExists($files, 'bun.lock')) $locks['bun'] = 'bun.lock';
+    elseif (projectFileExists($files, 'bun.lockb')) $locks['bun'] = 'bun.lockb';
 
     $declared = null;
     $field = $package['packageManager'] ?? null;
@@ -3168,7 +3276,7 @@ function detectNodeManager(string $root, ?array $package, string $home): array
     $command = match ($id) {
         'npm' => $lockfile ? 'npm ci' : 'npm install',
         'pnpm' => $lockfile ? 'pnpm install --frozen-lockfile' : 'pnpm install',
-        'yarn' => is_file($root . '/.yarnrc.yml') ? 'yarn install --immutable'
+        'yarn' => projectFileExists($files, '.yarnrc.yml') ? 'yarn install --immutable'
             : ($lockfile ? 'yarn install --frozen-lockfile' : 'yarn install'),
         'bun' => $lockfile ? 'bun install --frozen-lockfile' : 'bun install',
     };
@@ -3184,12 +3292,12 @@ function detectNodeManager(string $root, ?array $package, string $home): array
 // Same idea for Python: an explicit lockfile (uv.lock, poetry.lock,
 // Pipfile.lock) selects the tool; without one the manifest decides, and pip
 // with requirements.txt into a project-owned .venv is the fallback.
-function detectPythonManager(string $root, string $home): ?array
+function detectPythonManager(array $files, string $home): ?array
 {
     $locks = [];
-    if (is_file($root . '/uv.lock')) $locks['uv'] = 'uv.lock';
-    if (is_file($root . '/poetry.lock')) $locks['poetry'] = 'poetry.lock';
-    if (is_file($root . '/Pipfile.lock')) $locks['pipenv'] = 'Pipfile.lock';
+    if (projectFileExists($files, 'uv.lock')) $locks['uv'] = 'uv.lock';
+    if (projectFileExists($files, 'poetry.lock')) $locks['poetry'] = 'poetry.lock';
+    if (projectFileExists($files, 'Pipfile.lock')) $locks['pipenv'] = 'Pipfile.lock';
     if (count($locks) > 1) {
         return [
             'id' => 'unknown',
@@ -3200,11 +3308,11 @@ function detectPythonManager(string $root, string $home): ?array
                 . '). Keep the lockfile of one tool only.',
         ];
     }
-    $pyproject = is_file($root . '/pyproject.toml') ? (string) @file_get_contents($root . '/pyproject.toml', false, null, 0, 65536) : '';
+    $pyproject = (string) projectFileText($files, 'pyproject.toml', true);
     $id = count($locks) === 1 ? array_key_first($locks) : null;
     if ($id === null && $pyproject !== '' && str_contains($pyproject, '[tool.poetry]')) $id = 'poetry';
-    if ($id === null && is_file($root . '/Pipfile')) $id = 'pipenv';
-    if ($id === null && is_file($root . '/requirements.txt')) $id = 'pip';
+    if ($id === null && projectFileExists($files, 'Pipfile')) $id = 'pipenv';
+    if ($id === null && projectFileExists($files, 'requirements.txt')) $id = 'pip';
     if ($id === null && $pyproject !== '') $id = 'uv';
     if ($id === null) return null;
     $labels = ['uv' => 'uv', 'poetry' => 'Poetry', 'pipenv' => 'Pipenv', 'pip' => 'pip'];
@@ -4276,21 +4384,17 @@ function textMentionsPort(string $text, int $port): bool
     return preg_match('/(?<!\d)' . preg_quote((string) $port, '/') . '(?!\d)/', $text) === 1;
 }
 
-function directPortSourceHints(string $root, int $port, ?array $package, ?string $ecosystem): array
+function directPortSourceHints(array $files, int $port, ?array $package, ?string $ecosystem): array
 {
     $hints = [];
     foreach (['.env', '.env.local', '.env.production'] as $name) {
-        $path = $root . '/' . $name;
-        $content = !is_link($path) && is_file($path) && filesize($path) <= 262144 ? (string) @file_get_contents($path) : '';
+        $content = (string) projectFileText($files, $name, false, true);
         if ($content !== '' && preg_match('/^\s*(?:export\s+)?PORT\s*=/mi', $content)) {
             $hints[] = $name . ' PORT';
         }
     }
     if ($ecosystem) {
-        $ecosystemPath = $root . '/' . $ecosystem;
-        $content = !is_link($ecosystemPath) && is_file($ecosystemPath)
-            ? (string) @file_get_contents($ecosystemPath, false, null, 0, 262144)
-            : '';
+        $content = (string) projectFileText($files, $ecosystem, true, true);
         if (preg_match('/\bPORT\b\s*[:=]/i', $content)) {
             $hints[] = $ecosystem . ' PORT';
         }
@@ -4301,10 +4405,10 @@ function directPortSourceHints(string $root, int $port, ?array $package, ?string
             break;
         }
     }
-    foreach (array_merge(['Dockerfile'], glob($root . '/Dockerfile.*') ?: []) as $candidate) {
-        $path = str_starts_with($candidate, '/') ? $candidate : $root . '/' . $candidate;
-        if (!is_link($path) && is_file($path) && filesize($path) <= 262144 && textMentionsPort((string) @file_get_contents($path), $port)) {
-            $hints[] = basename($path);
+    foreach (array_merge(['Dockerfile'], (array) ($files['dockerfiles'] ?? [])) as $name) {
+        $content = projectFileText($files, (string) $name, false, true);
+        if ($content !== null && textMentionsPort($content, $port)) {
+            $hints[] = (string) $name;
         }
     }
     return array_values(array_unique($hints));
@@ -4312,7 +4416,7 @@ function directPortSourceHints(string $root, int $port, ?array $package, ?string
 
 function portRepairCapability(
     Site $site,
-    string $root,
+    array $files,
     array $port,
     ?string $composeFile,
     ?array $compose,
@@ -4338,9 +4442,7 @@ function portRepairCapability(
         $service = (string) ($compose['entryService'] ?? '');
         $container = (int) ($compose['containerPort'] ?? 0);
         $published = (int) ($compose['publishedPort'] ?? 0);
-        $source = !is_link($root . '/' . $composeFile) && is_file($root . '/' . $composeFile) && filesize($root . '/' . $composeFile) <= 1048576
-            ? (string) @file_get_contents($root . '/' . $composeFile)
-            : '';
+        $source = (string) projectFileText($files, $composeFile, false, true);
         $loopback = $source !== '' ? rewriteComposePorts($source) : '';
         $rewritten = $loopback !== '' && $service !== '' && $container > 0 && $published > 0
             ? rewriteComposeEntryPort($loopback, $published, $container, $expected)
@@ -4372,11 +4474,10 @@ function portRepairCapability(
             'detail' => 'The application is already listening on the CloudPanel port.'];
     }
 
-    $envPath = $root . '/.env';
-    $source = !is_link($envPath) && is_file($envPath) && filesize($envPath) <= 262144 ? (string) @file_get_contents($envPath) : '';
+    $source = (string) projectFileText($files, '.env', false, true);
     $dotenv = $source !== '' ? rewriteDotenvPort($source, $expected) : null;
     $from = is_array($dotenv) ? (int) $dotenv['from'] : 0;
-    $hints = $from > 0 ? directPortSourceHints($root, $from, $package, $ecosystem) : [];
+    $hints = $from > 0 ? directPortSourceHints($files, $from, $package, $ecosystem) : [];
     $blockingHints = array_values(array_filter($hints, static fn(string $hint): bool => $hint !== '.env PORT' && !str_starts_with($hint, 'Dockerfile')));
     $detected = array_values(array_filter((array) ($port['detected'] ?? []), 'is_numeric'));
     $listenerMatches = !$detected || (count($detected) === 1 && (int) $detected[0] === $from);
@@ -4396,7 +4497,7 @@ function portRepairCapability(
         'canApply' => false,
         'expectedPort' => $expected,
         'detectedPort' => $from ?: (isset($detected[0]) ? (int) $detected[0] : null),
-        'file' => !is_link($envPath) && is_file($envPath) ? '.env' : null,
+        'file' => projectFileText($files, '.env', true, true) !== null ? '.env' : null,
         'detail' => 'Set `PORT=' . $expected . '` in .env, remove any hard-coded `--port`/`-p` or ecosystem PORT override, and make the application read PORT before restarting it.' . $where . ' Panelavo found more than one possible authority or no unique editable setting, so it made no change.',
     ];
 }
@@ -4409,20 +4510,20 @@ function operationsState(Site $site, User $user): array
 {
     $root = siteRootPath($site);
     $home = '/home/' . $site->getUser();
-    $package = is_file($root . '/package.json') ? json_decode((string) file_get_contents($root . '/package.json'), true) : null;
-    $package = is_array($package) ? $package : null;
+    $files = projectFiles($root, true);
+    $package = projectJson($files, 'package.json');
     $scripts = [];
     foreach (($package['scripts'] ?? []) as $name => $command) {
         if (is_string($command)) $scripts[] = ['name' => (string) $name, 'command' => $command];
     }
-    $composeFile = findComposeFile($root);
+    $composeFile = $files['composeFile'] ?? null;
     $ecosystem = null;
     foreach (['ecosystem.config.js', 'ecosystem.config.cjs', 'ecosystem.config.json'] as $candidate) {
-        if (is_file($root . '/' . $candidate)) { $ecosystem = $candidate; break; }
+        if (projectFileExists($files, $candidate)) { $ecosystem = $candidate; break; }
     }
     $venvPython = null;
     foreach (['.venv/bin/python', 'venv/bin/python'] as $candidate) {
-        if (is_file($root . '/' . $candidate)) { $venvPython = $root . '/' . $candidate; break; }
+        if (projectFileExists($files, $candidate)) { $venvPython = $root . '/' . $candidate; break; }
     }
     $tools = [];
     foreach ([
@@ -4445,19 +4546,19 @@ function operationsState(Site $site, User $user): array
     }
     $nodeBin = nodeBinPath($home);
     if ($nodeBin && preg_match('#/node/v?([0-9.]+)/bin$#', $nodeBin, $match)) $tools['node']['version'] = $match[1];
-    $pythonManifest = is_file($root . '/requirements.txt') || is_file($root . '/pyproject.toml') || is_file($root . '/Pipfile');
+    $pythonManifest = projectFileExists($files, 'requirements.txt') || projectFileExists($files, 'pyproject.toml') || projectFileExists($files, 'Pipfile');
     $listenerInspection = hostListeningPortInspection($site);
     $listeners = $listenerInspection['listeners'];
     $port = sitePortCapability($site, $listenerInspection);
     $compose = $composeFile !== null ? composeCapability($site, $root, $composeFile) : null;
-    $portRepair = portRepairCapability($site, $root, $port, $composeFile, $compose, $package, $ecosystem);
+    $portRepair = portRepairCapability($site, $files, $port, $composeFile, $compose, $package, $ecosystem);
     return [
         'type' => $site->getType(),
         'path' => $root,
-        'structure' => array_merge(inspectApplicationStructure($root), [
+        'structure' => array_merge($files['structure'], [
             'servingRoot' => $home . '/htdocs/' . trim((string) $site->getRootDirectory(), '/'),
         ]),
-        'framework' => detectFramework($root, $package),
+        'framework' => detectFramework($files, $package),
         'domain' => $site->getDomainName(),
         'processName' => preg_replace('/[^a-zA-Z0-9._-]/', '-', $site->getDomainName()),
         'pm2ProcessNames' => $pm2ProcessNames,
@@ -4471,27 +4572,27 @@ function operationsState(Site $site, User $user): array
         )),
         'checkedAt' => gmdate(DATE_ATOM),
         'hasPackageJson' => $package !== null,
-        'hasPackageLock' => is_file($root . '/package-lock.json'),
+        'hasPackageLock' => projectFileExists($files, 'package-lock.json'),
         'hasBuildScript' => is_string($package['scripts']['build'] ?? null),
         'hasStartScript' => is_string($package['scripts']['start'] ?? null),
         'scripts' => $scripts,
-        'hasComposer' => is_file($root . '/composer.json'),
-        'hasComposerLock' => is_file($root . '/composer.lock'),
-        'hasArtisan' => is_file($root . '/artisan'),
-        'hasSymfonyConsole' => is_file($root . '/bin/console'),
-        'hasWordPress' => is_file($root . '/wp-config.php') || is_file($root . '/wp-load.php'),
-        'hasRequirements' => is_file($root . '/requirements.txt'),
-        'hasPyproject' => is_file($root . '/pyproject.toml'),
-        'hasPipfile' => is_file($root . '/Pipfile'),
+        'hasComposer' => projectFileExists($files, 'composer.json'),
+        'hasComposerLock' => projectFileExists($files, 'composer.lock'),
+        'hasArtisan' => projectFileExists($files, 'artisan'),
+        'hasSymfonyConsole' => projectFileExists($files, 'bin/console'),
+        'hasWordPress' => projectFileExists($files, 'wp-config.php') || projectFileExists($files, 'wp-load.php'),
+        'hasRequirements' => projectFileExists($files, 'requirements.txt'),
+        'hasPyproject' => projectFileExists($files, 'pyproject.toml'),
+        'hasPipfile' => projectFileExists($files, 'Pipfile'),
         'hasPythonVenv' => $venvPython !== null,
-        'hasManagePy' => is_file($root . '/manage.py'),
+        'hasManagePy' => projectFileExists($files, 'manage.py'),
         'hasCompose' => $composeFile !== null,
         'hasEcosystem' => $ecosystem !== null,
-        'hasIndexHtml' => is_file($root . '/index.html'),
-        'hasWorkspace' => isset($package['workspaces']) || is_file($root . '/pnpm-workspace.yaml'),
-        'hasEnvFile' => is_file($root . '/.env'),
-        'packageManager' => $package !== null ? detectNodeManager($root, $package, $home) : null,
-        'pythonManager' => $pythonManifest ? detectPythonManager($root, $home) : null,
+        'hasIndexHtml' => projectFileExists($files, 'index.html'),
+        'hasWorkspace' => isset($package['workspaces']) || projectFileExists($files, 'pnpm-workspace.yaml'),
+        'hasEnvFile' => projectFileExists($files, '.env'),
+        'packageManager' => $package !== null ? detectNodeManager($files, $package, $home) : null,
+        'pythonManager' => $pythonManifest ? detectPythonManager($files, $home) : null,
         'tools' => $tools,
         'compose' => $compose,
         'permissions' => [
@@ -4531,10 +4632,9 @@ function envDriftForRunning(array $configured, array $runningSets): array
 function actionsSection(Site $site, User $user): array
 {
     $state = operationsState($site, $user);
-    $dotenvPath = $state['path'] . '/.env';
-    $dotenv = is_file($dotenvPath) && filesize($dotenvPath) <= 262144
-        ? parseEnvContent((string) @file_get_contents($dotenvPath))
-        : [];
+    $projectFiles = projectFiles($state['path']);
+    $dotenvText = projectFileText($projectFiles, '.env');
+    $dotenv = $dotenvText !== null ? parseEnvContent($dotenvText) : [];
     $runningEnvSets = [];
     $configuredEnv = $dotenv;
     if (empty($state['hasCompose']) && !empty($state['expectedPort']) && array_key_exists('PORT', $configuredEnv)) $configuredEnv['PORT'] = (string) $state['expectedPort'];
@@ -4631,7 +4731,7 @@ function actionsSection(Site $site, User $user): array
     $runtime = [
         'containers' => $containers,
         'listeners' => $state['listeners'],
-        'envFile' => is_file($dotenvPath) ? '.env' : null,
+        'envFile' => projectFileExists($projectFiles, '.env') ? '.env' : null,
         'env' => $runningEnvSets ? envDriftForRunning($configuredEnv, $runningEnvSets) : [],
         'checkedAt' => gmdate(DATE_ATOM),
     ];
@@ -4724,7 +4824,7 @@ function resolveOperationStep(Site $site, array $state, string $command, array $
             $verb = match ($manager['id'] ?? '') {
                 'npm' => isset($manager['lockfile']) ? ['ci'] : ['install'],
                 'pnpm' => isset($manager['lockfile']) ? ['install', '--frozen-lockfile'] : ['install'],
-                'yarn' => is_file($root . '/.yarnrc.yml') ? ['install', '--immutable']
+                'yarn' => projectFileExists(projectFiles($root), '.yarnrc.yml') ? ['install', '--immutable']
                     : (isset($manager['lockfile']) ? ['install', '--frozen-lockfile'] : ['install']),
                 'bun' => isset($manager['lockfile']) ? ['install', '--frozen-lockfile'] : ['install'],
                 default => null,
@@ -6187,16 +6287,16 @@ function composeDiffSummary(string $before, string $after): string
 function portRepairPlanForSite(Site $site): array
 {
     $root = siteRootPath($site);
-    $composeFile = findComposeFile($root);
+    $files = projectFiles($root, true);
+    $composeFile = $files['composeFile'] ?? null;
     $compose = $composeFile !== null ? composeCapability($site, $root, $composeFile) : null;
-    $package = is_file($root . '/package.json') ? json_decode((string) @file_get_contents($root . '/package.json'), true) : null;
-    $package = is_array($package) ? $package : null;
+    $package = projectJson($files, 'package.json');
     $ecosystem = null;
     foreach (['ecosystem.config.js', 'ecosystem.config.cjs', 'ecosystem.config.json'] as $candidate) {
-        if (is_file($root . '/' . $candidate)) { $ecosystem = $candidate; break; }
+        if (projectFileExists($files, $candidate)) { $ecosystem = $candidate; break; }
     }
     $port = sitePortCapability($site, hostListeningPortInspection($site));
-    return portRepairCapability($site, $root, $port, $composeFile, $compose, $package, $ecosystem);
+    return portRepairCapability($site, $files, $port, $composeFile, $compose, $package, $ecosystem);
 }
 
 function portBackupDirectory(Site $site, bool $create): ?string
@@ -10196,7 +10296,7 @@ function runEnvSelfTest(): never
     mkdir($temporary, 0700);
     file_put_contents($temporary . '/.env', "PORT=3000\n");
     file_put_contents($temporary . '/.env.production', "PORT=4000\n");
-    $hints = directPortSourceHints($temporary, 3000, ['scripts' => ['start' => 'node server.js --port 4000']], null);
+    $hints = directPortSourceHints(projectFiles($temporary, true), 3000, ['scripts' => ['start' => 'node server.js --port 4000']], null);
     $assert(in_array('.env PORT', $hints, true), 'the primary dotenv source should be detected');
     $assert(in_array('.env.production PORT', $hints, true), 'a conflicting dotenv authority should be detected regardless of its value');
     $assert(in_array('package.json script', $hints, true), 'a hard-coded package script port should be detected regardless of its value');
