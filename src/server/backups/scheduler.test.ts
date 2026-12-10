@@ -51,6 +51,28 @@ describe("backup scheduler retries", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  it("backs up every due site in one cycle, one after another", async () => {
+    const sites = ["a.example.com", "b.example.com", "c.example.com"];
+    for (const site of sites)
+      await saveBackupSchedule(site, { enabled: true, frequency: "daily", hour: 2, retention: 5 });
+    let running = 0;
+    mocks.runScheduledBackup.mockImplementation(async ({ domain }: { domain: string }) => {
+      running += 1;
+      expect(running).toBe(1);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return domain === "b.example.com" ? { skipped: true } : { backupId: `backup-${domain.split(".")[0]}` };
+    });
+
+    await runBackupScheduler(new Date("2026-08-03T02:15:00.000Z"));
+
+    // The busy site is retried later, not again within the same cycle.
+    expect(mocks.runScheduledBackup.mock.calls.map(([input]) => input.domain).sort()).toEqual(sites);
+    expect((await getBackupSchedule("a.example.com"))?.lastOutcome).toBe("success");
+    expect((await getBackupSchedule("b.example.com"))?.lastOutcome).toBe("retrying");
+    expect((await getBackupSchedule("c.example.com"))?.lastOutcome).toBe("success");
+  });
+
   it("retries a busy site and alerts only after the bounded final attempt", async () => {
     await saveBackupSchedule("example.com", {
       enabled: true,

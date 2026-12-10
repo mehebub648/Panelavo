@@ -13,6 +13,10 @@ import { assertDiskGrowthAllowed } from "@/server/system/storage-hygiene";
 import { trackSchedulerCycle } from "@/server/health/scheduler-progress";
 
 const INTERVAL_MS = 60_000;
+// Due backups run one at a time (they are disk-heavy and hold site locks), but
+// back to back: a cycle keeps claiming until nothing is due instead of taking
+// one site per minute. The cap only bounds a cycle if claims never run out.
+export const MAX_BACKUPS_PER_CYCLE = 50;
 type SchedulerState = { timer?: NodeJS.Timeout; running: boolean };
 const globals = globalThis as typeof globalThis & {
   __panelBackupScheduler?: SchedulerState;
@@ -24,12 +28,12 @@ export async function runBackupScheduler(now = new Date()) {
   state.running = true;
   try {
     await trackSchedulerCycle("backups", async () => {
-      for (const {
-        domain,
-        schedule,
-        slot,
-        leaseToken,
-      } of await claimDueBackupSchedules(now)) {
+      const startedAt = Date.now();
+      for (let run = 0; run < MAX_BACKUPS_PER_CYCLE; run++) {
+        const at = new Date(now.getTime() + (Date.now() - startedAt));
+        const [claim] = await claimDueBackupSchedules(at);
+        if (!claim) break;
+        const { domain, schedule, slot, leaseToken } = claim;
         try {
           await assertDiskGrowthAllowed();
           let backupId = schedule.pendingBackupId;
@@ -46,7 +50,7 @@ export async function runBackupScheduler(now = new Date()) {
                 slot,
                 leaseToken,
                 "Another site operation held the lock.",
-                now,
+                at,
               );
               if (retry.terminal)
                 void sendNotification({
@@ -101,7 +105,7 @@ export async function runBackupScheduler(now = new Date()) {
             slot,
             leaseToken,
             message,
-            now,
+            at,
           );
           void audit("backups.scheduled", "failure", { site: domain });
           if (retry.terminal)
