@@ -1,4 +1,5 @@
 "use client";
+import { formatBytes, formatUptime } from "@/lib/format";
 import { DeploymentManager } from "@/components/sites/deployment-manager";
 
 import React, {
@@ -135,24 +136,7 @@ const WORKSPACE_TABS = [
 
 type WorkspaceTab = (typeof WORKSPACE_TABS)[number][0];
 
-function formatBytes(bytes: number) {
-  if (!bytes) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  const index = Math.min(
-    Math.floor(Math.log(bytes) / Math.log(1024)),
-    units.length - 1,
-  );
-  return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
-}
 
-function formatUptime(seconds: number) {
-  if (!seconds || seconds < 0) return "—";
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-  if (seconds < 86400)
-    return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
-  return `${Math.floor(seconds / 86400)}d ${Math.floor((seconds % 86400) / 3600)}h`;
-}
 
 function formatCheckedAt(value: string) {
   const date = new Date(value);

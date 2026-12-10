@@ -1,5 +1,6 @@
 "use client";
 
+import { formatBytes } from "@/lib/format";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -34,12 +35,6 @@ export type FileManagerItem = {
 export type FileManagerData = { path: string; relativePath?: string; items?: FileManagerItem[] };
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 
-function formatSize(bytes: number) {
-  if (!bytes) return "—";
-  const units = ["B", "KB", "MB", "GB"];
-  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
-}
 
 const dateFormatter = new Intl.DateTimeFormat("en-US", {
   month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
@@ -269,7 +264,7 @@ export function FileManager({ domain, initialData, canWrite, apiBase = "" }: { d
       {busy && createPortal(<BusyOverlay message={busy} />, document.body)}
       <table className="w-full select-none text-left text-sm"><thead className="border-b bg-slate-50/70 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3 font-semibold">Name</th><th className="hidden px-4 py-3 font-semibold sm:table-cell">Size</th><th className="hidden px-4 py-3 font-semibold lg:table-cell">Permissions</th><th className="hidden px-4 py-3 font-semibold md:table-cell">Modified</th><th className="px-4 py-3 text-right font-semibold">Actions</th></tr></thead>
         <tbody className="divide-y divide-slate-100">{current && canWrite && <tr className="cursor-default hover:bg-panel-50/40" onDoubleClick={() => browse(crumbs.slice(0, -1).join("/"))}><td className="px-5 py-3" colSpan={5}><div className="flex items-center gap-3 font-medium"><Folder className="h-5 w-5 fill-slate-100 text-slate-400" />..</div></td></tr>}
-          {items.map((item) => <tr key={item.name} onClick={() => setSelected(item.name)} onDoubleClick={() => canWrite && void open(item)} onContextMenu={(event) => canWrite && showMenu(event, item)} className={`cursor-default ${selected === item.name ? "bg-panel-50 ring-1 ring-inset ring-panel-200" : "hover:bg-panel-50/40"}`}><td className="px-5 py-3"><div className="flex max-w-md items-center gap-3 font-medium text-ink"><span className="rounded-lg bg-slate-100 p-2">{item.type === "directory" ? <Folder className="h-5 w-5 fill-amber-100 text-amber-500" /> : <FileCode2 className="h-5 w-5 text-panel-600" />}</span><span className="truncate">{item.name}</span></div></td><td className="hidden px-4 py-3 text-slate-500 sm:table-cell">{item.type === "directory" ? "—" : formatSize(item.size)}</td><td className="hidden px-4 py-3 font-mono text-xs text-slate-500 lg:table-cell">{item.permissions ?? "—"}</td><td className="hidden px-4 py-3 text-slate-500 md:table-cell">{formatModified(item.modified)}</td><td className="px-4 py-3">{canWrite ? <div className="flex justify-end gap-1"><Button variant="ghost" size="sm" onClick={(event) => { event.stopPropagation(); void open(item); }}>Open</Button><Button variant="ghost" size="sm" aria-label={`Actions for ${item.name}`} onClick={(event) => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); setSelected(item.name); setMenu({ x: rect.right - 208, y: rect.bottom + 4, item }); }}>Actions</Button></div> : <div className="text-right text-slate-400">—</div>}</td></tr>)}
+          {items.map((item) => <tr key={item.name} onClick={() => setSelected(item.name)} onDoubleClick={() => canWrite && void open(item)} onContextMenu={(event) => canWrite && showMenu(event, item)} className={`cursor-default ${selected === item.name ? "bg-panel-50 ring-1 ring-inset ring-panel-200" : "hover:bg-panel-50/40"}`}><td className="px-5 py-3"><div className="flex max-w-md items-center gap-3 font-medium text-ink"><span className="rounded-lg bg-slate-100 p-2">{item.type === "directory" ? <Folder className="h-5 w-5 fill-amber-100 text-amber-500" /> : <FileCode2 className="h-5 w-5 text-panel-600" />}</span><span className="truncate">{item.name}</span></div></td><td className="hidden px-4 py-3 text-slate-500 sm:table-cell">{item.type === "directory" ? "—" : formatBytes(item.size, "—")}</td><td className="hidden px-4 py-3 font-mono text-xs text-slate-500 lg:table-cell">{item.permissions ?? "—"}</td><td className="hidden px-4 py-3 text-slate-500 md:table-cell">{formatModified(item.modified)}</td><td className="px-4 py-3">{canWrite ? <div className="flex justify-end gap-1"><Button variant="ghost" size="sm" onClick={(event) => { event.stopPropagation(); void open(item); }}>Open</Button><Button variant="ghost" size="sm" aria-label={`Actions for ${item.name}`} onClick={(event) => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); setSelected(item.name); setMenu({ x: rect.right - 208, y: rect.bottom + 4, item }); }}>Actions</Button></div> : <div className="text-right text-slate-400">—</div>}</td></tr>)}
         </tbody></table>
       {!items.length && <div className="flex flex-col items-center py-20 text-slate-400"><File className="mb-3 h-10 w-10" /><p className="font-medium">{search ? "No matching files" : "This folder is empty"}</p></div>}
     </div>

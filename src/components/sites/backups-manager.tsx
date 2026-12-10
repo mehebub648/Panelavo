@@ -1,5 +1,6 @@
 "use client";
 
+import { formatBytes } from "@/lib/format";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -76,15 +77,6 @@ export type BackupsData = {
   };
 };
 
-function formatBytes(bytes: number) {
-  if (!bytes) return "—";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const index = Math.min(
-    Math.floor(Math.log(bytes) / Math.log(1024)),
-    units.length - 1,
-  );
-  return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
-}
 
 const dateFormatter = new Intl.DateTimeFormat("en-US", {
   dateStyle: "medium",
@@ -286,7 +278,7 @@ export function BackupsManager({
   function remove(snapshot: BackupSnapshot) {
     setConfirmAction({
       title: "Delete this backup?",
-      message: `Permanently remove the snapshot from ${formatDate(snapshot.createdAt)} (${formatBytes(snapshot.bytes)})? This cannot be undone.`,
+      message: `Permanently remove the snapshot from ${formatDate(snapshot.createdAt)} (${formatBytes(snapshot.bytes, "—")})? This cannot be undone.`,
       variant: "danger",
       confirmText: "Delete backup",
       onConfirm: () => {
@@ -433,7 +425,7 @@ export function BackupsManager({
                     <Clock className="h-4 w-4 text-slate-400" />
                     <b className="text-sm">{formatDate(snapshot.createdAt)}</b>
                     <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-500">
-                      {formatBytes(snapshot.bytes)}
+                      {formatBytes(snapshot.bytes, "—")}
                     </span>
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
