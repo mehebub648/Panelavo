@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { PublicRegistrationState } from "@/server/registration/store";
 
 export function InstallationRegistration({
@@ -22,6 +23,7 @@ export function InstallationRegistration({
   apiBase?: string;
 }) {
   const [state, setState] = useState(initialState);
+  const [confirmErase, setConfirmErase] = useState(false);
   const [busy, setBusy] = useState<
     "disconnect" | "erase" | "retry-cleanup" | null
   >(null);
@@ -153,14 +155,7 @@ export function InstallationRegistration({
               variant="outline"
               disabled={busy !== null}
               className="text-red-700 hover:bg-red-50 hover:text-red-800"
-              onClick={() => {
-                if (
-                  window.confirm(
-                    "Erase legacy registration and version reports? Account connections are managed separately in Panelavo Cloud.",
-                  )
-                )
-                  void update({ action: "erase" }, "erase");
-              }}
+              onClick={() => setConfirmErase(true)}
             >
               {busy === "erase" ? (
                 <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -186,6 +181,18 @@ export function InstallationRegistration({
           </Button>
         )}
       </div>
+      {confirmErase && (
+        <ConfirmDialog
+          title="Erase legacy history?"
+          message="This erases the legacy registration and version reports. Account connections are managed separately in Panelavo Cloud."
+          confirmText="Erase"
+          onCancel={() => setConfirmErase(false)}
+          onConfirm={() => {
+            setConfirmErase(false);
+            void update({ action: "erase" }, "erase");
+          }}
+        />
+      )}
     </section>
   );
 }

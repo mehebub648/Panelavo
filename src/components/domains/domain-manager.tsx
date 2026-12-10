@@ -428,9 +428,9 @@ export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
         </div>
       )}
 
-      {/* Modals and dialogs stay exactly the same */}
+      {/* Busy indicator while a Cloudflare request is in flight */}
       {busy && (
-        <div className="fixed bottom-6 right-6 flex items-center gap-3 rounded-xl bg-slate-900 px-5 py-3.5 text-sm font-medium text-white shadow-2xl animate-slide-up-fade duration-300 z-50">
+        <div role="status" aria-live="polite" className="fixed bottom-6 right-6 flex items-center gap-3 rounded-xl bg-slate-900 px-5 py-3.5 text-sm font-medium text-white shadow-2xl animate-slide-up-fade duration-300 z-50">
           <LoaderCircle className="h-4 w-4 animate-spin text-slate-400" /> Syncing with Cloudflare…
         </div>
       )}

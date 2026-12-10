@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { BackupSnapshot } from "./backups-manager";
@@ -59,6 +60,10 @@ export function OffsiteBackups({
   const [items, setItems] = useState(initialData.items);
   const [configured, setConfigured] = useState(Boolean(initial));
   const [busy, setBusy] = useState<string | null>(null);
+  const [pending, setPending] = useState<{
+    action: "restore" | "delete";
+    id: string;
+  } | null>(null);
 
   async function request(method: string, body?: Record<string, unknown>) {
     const response = await fetch(
@@ -96,16 +101,16 @@ export function OffsiteBackups({
     }
   }
 
-  async function act(action: "upload" | "restore" | "delete", id: string) {
-    if (
-      (action === "restore" || action === "delete") &&
-      !window.confirm(
-        action === "restore"
-          ? "Download this snapshot and restore it over the live site? This is an in-place overlay and cannot be undone."
-          : "Permanently delete this off-site copy?",
-      )
-    )
+  async function act(
+    action: "upload" | "restore" | "delete",
+    id: string,
+    confirmed = false,
+  ) {
+    if ((action === "restore" || action === "delete") && !confirmed) {
+      setPending({ action, id });
       return;
+    }
+    setPending(null);
     setBusy(`${action}:${id}`);
     try {
       const result = await request("POST", { action, id });
@@ -281,6 +286,7 @@ export function OffsiteBackups({
                       size="sm"
                       variant="outline"
                       disabled={Boolean(busy)}
+                      aria-label={`Delete off-site copy ${item.id}`}
                       onClick={() => void act("delete", item.id)}
                     >
                       <Trash2 className="h-4 w-4 text-red-500" />
@@ -317,6 +323,23 @@ export function OffsiteBackups({
           ) : null}
         </div>
       ) : null}
+      {pending && (
+        <ConfirmDialog
+          title={
+            pending.action === "restore"
+              ? `Restore ${pending.id} from off-site?`
+              : `Delete off-site copy ${pending.id}?`
+          }
+          message={
+            pending.action === "restore"
+              ? "The snapshot is downloaded and restored over the live site. This is an in-place overlay and cannot be undone."
+              : "This permanently deletes the off-site copy. Local snapshots are not affected."
+          }
+          confirmText={pending.action === "restore" ? "Restore" : "Delete"}
+          onCancel={() => setPending(null)}
+          onConfirm={() => void act(pending.action, pending.id, true)}
+        />
+      )}
     </section>
   );
 }
