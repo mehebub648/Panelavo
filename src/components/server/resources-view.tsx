@@ -142,12 +142,14 @@ function HistoryChart({
   if (points.length < 2)
     return (
       <div className="grid h-24 place-items-center rounded-xl border border-dashed border-slate-200 text-xs text-slate-400">
-        Collecting history — check back in a few minutes.
+        Collecting history — check back later.
       </div>
     );
   const width = 600;
   const first = points[0].t;
   const span = Math.max(1, points[points.length - 1].t - first);
+  // Hourly history spans days: label it by date.
+  const byDate = span > 36 * 3_600_000;
   const coords = points.map((point) => ({
     x: ((point.t - first) / span) * width,
     y: height - (Math.max(0, Math.min(100, accessor(point))) / 100) * height,
@@ -157,10 +159,15 @@ function HistoryChart({
     .join(" ");
   const area = `${line} L${width},${height} L0,${height} Z`;
   const label = (t: number) =>
-    new Date(t).toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    byDate
+      ? new Date(t).toLocaleDateString(undefined, {
+          month: "short",
+          day: "numeric",
+        })
+      : new Date(t).toLocaleTimeString(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
   return (
     <div>
       <svg
@@ -265,16 +272,22 @@ function StatCard({
 export function ResourcesView({
   initialData,
   initialHistory,
+  initialHourly = [],
   canReclaimStorage = false,
   apiBase = "",
 }: {
   initialData: ServerResources | null;
   initialHistory: ResourceHistoryPoint[];
+  /** Hourly averages for 30 days; older servers send none. */
+  initialHourly?: ResourceHistoryPoint[];
   canReclaimStorage?: boolean;
   apiBase?: string;
 }) {
   const [data, setData] = useState(initialData ?? EMPTY_RESOURCES);
   const [history, setHistory] = useState(initialHistory);
+  const [hourly, setHourly] = useState(initialHourly);
+  const [range, setRange] = useState<"day" | "month">("day");
+  const chartPoints = range === "day" ? history : hourly;
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(initialData !== null);
   const [loadError, setLoadError] = useState("");
@@ -305,6 +318,7 @@ export function ResourcesView({
           );
         setData(result.data.resources as ServerResources);
         setHistory((result.data.history ?? []) as ResourceHistoryPoint[]);
+        setHourly((result.data.hourly ?? []) as ResourceHistoryPoint[]);
         setLoaded(true);
         setLoadError("");
       } catch (error) {
@@ -672,7 +686,37 @@ export function ResourcesView({
 
       <section className="rounded-2xl border border-white/60 bg-white/70 p-5 shadow-card backdrop-blur-md sm:p-6">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-bold">Last 24 hours</h3>
+          <div className="flex flex-wrap items-center gap-3">
+            <h3 className="font-bold">
+              {range === "day" ? "Last 24 hours" : "Last 30 days"}
+            </h3>
+            <div
+              role="group"
+              aria-label="History range"
+              className="flex rounded-lg bg-slate-100 p-0.5 text-xs font-semibold"
+            >
+              {(
+                [
+                  ["day", "24 hours"],
+                  ["month", "30 days"],
+                ] as const
+              ).map(([value, text]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={range === value}
+                  onClick={() => setRange(value)}
+                  className={
+                    range === value
+                      ? "rounded-md bg-white px-2.5 py-1 text-ink shadow-sm"
+                      : "rounded-md px-2.5 py-1 text-slate-500 hover:text-ink"
+                  }
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="flex gap-4 text-xs text-slate-500">
             <span>CPU {data.cpu.usedPercent}%</span>
             <span>Memory {data.memory.usedPercent}%</span>
@@ -695,7 +739,7 @@ export function ResourcesView({
                     : "Disk"}
               </p>
               <HistoryChart
-                points={history}
+                points={chartPoints}
                 accessor={metricConfig[metric].accessor}
                 height={80}
                 showAxis={false}
@@ -980,9 +1024,9 @@ export function ResourcesView({
                 </div>
                 <div>
                   <h4 className="mb-2 text-sm font-bold text-slate-700">
-                    History (24h)
+                    History ({range === "day" ? "24 hours" : "30 days, hourly averages"})
                   </h4>
-                  <HistoryChart points={history} accessor={active.accessor} />
+                  <HistoryChart points={chartPoints} accessor={active.accessor} />
                 </div>
                 {detail === "disk" ? (
                   <div>

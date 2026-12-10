@@ -74,6 +74,21 @@ afterEach(() => {
 });
 
 describe("ResourcesView", () => {
+  it("switches the usage charts to 30 days of hourly averages", () => {
+    const point = (t: number, cpu: number) => ({ t, cpu, mem: 40, disk: 30 });
+    render(
+      <ResourcesView
+        initialData={resources()}
+        initialHistory={[point(0, 10), point(60_000, 20)]}
+        initialHourly={[point(0, 15), point(10 * 86_400_000, 25)]}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "Last 24 hours" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "30 days" }));
+    expect(screen.getByRole("heading", { name: "Last 30 days" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("paginates and filters website rows without mixing in system users", () => {
     render(<ResourcesView initialData={resources()} initialHistory={[]} />);
 
