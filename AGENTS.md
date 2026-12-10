@@ -49,3 +49,4 @@ Self-updates must run as the panel site user, preserve `.data` and `.env.local`,
 - Export every new route handler as `export const GET = withRequestScope(handleGET)`; `src/server/request-scope.test.ts` fails otherwise. `React.cache` does nothing in route handlers, MCP or schedulers.
 - `setup.sh` heredocs that must expand shell variables (ProxySQL/MySQL SQL) must be unquoted; pass DB passwords via `MYSQL_PWD`, never `-p<password>`.
 - Windows dev box PHP: winget `PHP.PHP.8.3` (not on Git Bash `PATH`); prefix `export PATH="/c/Users/mehebub/AppData/Local/Microsoft/WinGet/Packages/PHP.PHP.8.3_Microsoft.Winget.Source_8wekyb3d8bbwe:$PATH"`. Bridge lint and `--self-test-*` run there; `scripts/test-site-roots.php` needs Linux symlinks, so leave it to CI.
+- `setup.sh` runs under `set -o pipefail`: never write `cmd | grep -q`; grep exits at the first match, `cmd` dies from SIGPIPE (141) and the check fails at random. Use `grep -c ... >/dev/null`.

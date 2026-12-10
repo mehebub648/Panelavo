@@ -50,6 +50,8 @@
 # only through the HTTPS CloudPanel/Nginx site once DNS points at the server.
 
 set -euo pipefail
+# Under pipefail, `cmd | grep -q` can fail when grep exits at its first match
+# and cmd dies from SIGPIPE. Use `grep -c ... >/dev/null`, which reads all input.
 
 SITE_USER="${PANEL_SITE_USER:-panelavo}"
 APP_PORT="10443"
@@ -115,7 +117,7 @@ if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client status sshd >/d
   if [ "${KEEP_FAIL2BAN_SSHD_RUNNING:-false}" = "true" ]; then
     [ -n "${SSH_CLIENT_IP}" ] || die "Could not detect the current SSH client IP for the requested fail2ban exemption."
     fail2ban-client set sshd unbanip "${SSH_CLIENT_IP}" >/dev/null 2>&1 || true
-    if fail2ban-client get sshd ignoreip 2>/dev/null | tr ' ' '\n' | grep -Fqx "${SSH_CLIENT_IP}"; then
+    if fail2ban-client get sshd ignoreip 2>/dev/null | tr ' ' '\n' | grep -Fcx "${SSH_CLIENT_IP}" >/dev/null; then
       log "Current SSH client ${SSH_CLIENT_IP} is already exempt from fail2ban."
     elif fail2ban-client set sshd addignoreip "${SSH_CLIENT_IP}" >/dev/null 2>&1; then
       FAIL2BAN_SSH_GUARD_ADDED=true
@@ -648,7 +650,7 @@ MYSQL_FLAVOR="$(mysql_admin -NBe 'SELECT @@version_comment, @@version' 2>/dev/nu
   case "${MYSQL_FLAVOR}" in *mariadb*) ;; *) echo 'mysqlx-bind-address=127.0.0.1' ;; esac
 } > "${MYSQL_PRIVATE_CONFIG}"
 chmod 0644 "${MYSQL_PRIVATE_CONFIG}"
-if command -v mysqld >/dev/null 2>&1 && mysqld --help --verbose 2>&1 | grep -q -- '--validate-config'; then
+if command -v mysqld >/dev/null 2>&1 && mysqld --help --verbose 2>&1 | grep -c -- '--validate-config' >/dev/null; then
   if ! mysqld --validate-config >/dev/null 2>&1; then
     [ -z "${MYSQL_PRIVATE_BACKUP}" ] && rm -f "${MYSQL_PRIVATE_CONFIG}" || cp "${MYSQL_PRIVATE_BACKUP}" "${MYSQL_PRIVATE_CONFIG}"
     rm -f "${MYSQL_PRIVATE_BACKUP}"
@@ -713,7 +715,7 @@ else
 fi
 [[ "${DATABASE_GATEWAY_MONITOR_USER}" =~ ^[A-Za-z0-9_-]{8,64}$ ]] || die "The database gateway monitor name is invalid."
 [ "${#DATABASE_GATEWAY_MONITOR_PASSWORD}" -ge 24 ] || die "The database gateway monitor password is invalid."
-if mysql --help 2>&1 | grep -q -- '--ssl-mode'; then
+if mysql --help 2>&1 | grep -c -- '--ssl-mode' >/dev/null; then
   MYSQL_TLS_OPTIONS=(--ssl-mode=REQUIRED)
 else
   MYSQL_TLS_OPTIONS=(--ssl)
@@ -762,7 +764,7 @@ elif [ ! -f "${DATABASE_GATEWAY_CERT}" ] || ! openssl x509 -in "${DATABASE_GATEW
   chmod 0644 "${DATABASE_GATEWAY_CERT}" "${DATABASE_GATEWAY_CA}"
   chmod 0600 "${DATABASE_GATEWAY_KEY}" "${DATABASE_GATEWAY_ROOT}/panelavo-ca.key"
 else
-  if openssl x509 -in "${DATABASE_GATEWAY_CERT}" -issuer -noout 2>/dev/null | grep -q 'Panelavo Database Client CA'; then
+  if openssl x509 -in "${DATABASE_GATEWAY_CERT}" -issuer -noout 2>/dev/null | grep -c 'Panelavo Database Client CA' >/dev/null; then
     DATABASE_GATEWAY_TLS_TRUST=panelavo-ca
   else
     DATABASE_GATEWAY_TLS_TRUST=public
@@ -881,7 +883,7 @@ NODE
 chown root:root "${DATABASE_GATEWAY_STATE}" "${DATABASE_GATEWAY_ADMIN}"
 chmod 0600 "${DATABASE_GATEWAY_STATE}" "${DATABASE_GATEWAY_ADMIN}"
 
-nginx -V 2>&1 | grep -q -- '--with-stream=dynamic' || die "The CloudPanel Nginx build does not provide the required Stream module."
+nginx -V 2>&1 | grep -c -- '--with-stream=dynamic' >/dev/null || die "The CloudPanel Nginx build does not provide the required Stream module."
 [ -f /etc/nginx/modules-enabled/50-mod-stream.conf ] || die "The Nginx Stream module is not enabled."
 install -d -o root -g root -m 0755 /etc/nginx/panelavo-streams
 NGINX_MAIN_BACKUP="$(mktemp)"
@@ -1007,9 +1009,9 @@ EOF
 chmod 0644 "${PANELAVO_CLOUD_SSH_DROPIN}"
 chown root:root "${PANELAVO_CLOUD_SSH_DROPIN}"
 if ! "${SSHD_BIN}" -t \
-  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fq "authorizedkeysfile ${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" \
-  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fq 'passwordauthentication no' \
-  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fq 'permittty no'; then
+  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fc "authorizedkeysfile ${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" >/dev/null \
+  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fc 'passwordauthentication no' >/dev/null \
+  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fc 'permittty no' >/dev/null; then
   if [ "${CLOUD_SSH_DROPIN_EXISTED}" -eq 1 ]; then
     install -o root -g root -m 0644 "${CLOUD_SSH_DROPIN_BACKUP}" "${PANELAVO_CLOUD_SSH_DROPIN}"
   else
@@ -1196,7 +1198,7 @@ NODE
 CLOUDPANEL_PORT="8443"
 if command -v ufw >/dev/null 2>&1; then
   UFW_WAS_ACTIVE=false
-  ufw status 2>/dev/null | grep -q "Status: active" && UFW_WAS_ACTIVE=true
+  ufw status 2>/dev/null | grep -c "Status: active" >/dev/null && UFW_WAS_ACTIVE=true
 
   # Preserve the actual port used by this SSH session before making any UFW
   # change. This also supports servers whose sshd does not listen on port 22.
