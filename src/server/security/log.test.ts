@@ -208,10 +208,10 @@ describe("audit reads", () => {
     const lockHeld = () => existsSync(join(directory, "audit", ".write-lock"));
     const heldWhileParsing: boolean[] = [];
     const parse = JSON.parse;
-    const spy = vi.spyOn(JSON, "parse").mockImplementation((text: string, reviver?: never) => {
-      if (typeof text === "string" && text.includes('"previousHash"'))
+    const spy = vi.spyOn(JSON, "parse").mockImplementation((...args: Parameters<typeof JSON.parse>) => {
+      if (typeof args[0] === "string" && args[0].includes('"previousHash"'))
         heldWhileParsing.push(lockHeld());
-      return parse(text, reviver);
+      return parse(...args);
     });
     const page = await readAuditEvents({ pageSize: 5 });
     spy.mockRestore();

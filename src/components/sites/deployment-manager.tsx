@@ -103,6 +103,11 @@ export function DeploymentManager({
   const [confirm, setConfirm] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<string>();
+  // Read by refresh without making it re-run on every selection change: a new
+  // deployment arrives complete from its POST, and history picks fetch
+  // their own details.
+  const selectedRef = useRef<string | undefined>(undefined);
+  selectedRef.current = selected;
   const active = jobs.find((job) =>
     ["queued", "running", "cancelling", "unknown"].includes(job.status),
   );
@@ -114,7 +119,8 @@ export function DeploymentManager({
     (lastSuccess?.result as DeploymentResult | undefined)?.source?.commit;
   const refresh = useCallback(async () => {
     try {
-      const detail = selected ? `&detail=${encodeURIComponent(selected)}` : "";
+      const shownId = selectedRef.current;
+      const detail = shownId ? `&detail=${encodeURIComponent(shownId)}` : "";
       const response = await fetch(`${base}/deployments?view=summary${detail}`, {
         cache: "no-store",
       });
@@ -141,10 +147,15 @@ export function DeploymentManager({
     } finally {
       setLoading(false);
     }
-  }, [base, selected]);
+  }, [base]);
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  function showJob(id: string) {
+    selectedRef.current = id;
+    setSelected(id);
+    void refresh();
+  }
   // Each poll re-checks live site access through the privileged broker, so
   // slow down during long deployments and pause in hidden tabs.
   usePolling(refresh, Boolean(active) || submissionUnknown, {
@@ -354,7 +365,7 @@ export function DeploymentManager({
             {jobs.map((job) => (
               <button
                 key={job.id}
-                onClick={() => setSelected(job.id)}
+                onClick={() => showJob(job.id)}
                 className="block w-full rounded p-2 text-left text-xs hover:bg-slate-50"
               >
                 {new Date(job.createdAt).toLocaleString()} · {job.kind} ·{" "}
