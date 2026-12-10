@@ -1,5 +1,6 @@
 "use client";
 
+import { ApiError, apiFetch } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { useState } from "react";
 import { createPortal } from "react-dom";
@@ -200,37 +201,22 @@ export function BackupsManager({
           ].join(" · ")
         : undefined;
     try {
-      let response: Response;
+      let data: BackupsData | undefined;
       try {
-        response = await fetch(
+        data = await apiFetch<BackupsData>(
           `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/backups`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(body),
-          },
+          { body, errorMessage: "The backup operation failed." },
         );
-      } catch {
-        setUnknownOutcome({ summary: submitted, details: submittedDetails });
-        return "unknown";
+      } catch (error) {
+        // The panel may have acted although no readable answer arrived.
+        if (error instanceof ApiError && error.outcomeUnknown) {
+          setUnknownOutcome({ summary: submitted, details: submittedDetails });
+          return "unknown";
+        }
+        throw error;
       }
-      let result: {
-        success?: boolean;
-        data?: BackupsData;
-        error?: { message?: string };
-      };
-      try {
-        result = await response.json();
-      } catch {
-        setUnknownOutcome({ summary: submitted, details: submittedDetails });
-        return "unknown";
-      }
-      if (!result.success)
-        throw new Error(
-          result.error?.message || "The backup operation failed.",
-        );
-      if (result.data) setData(result.data as BackupsData);
-      const restoreResult = (result.data as BackupsData | undefined)?.restore;
+      if (data) setData(data);
+      const restoreResult = data?.restore;
       toast.success(
         restoreResult
           ? `Backup restored. Recovery snapshot ${restoreResult.recoveryBackupId} was kept.`

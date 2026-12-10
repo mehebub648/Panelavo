@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -130,15 +131,14 @@ export function FileManager({ domain, initialData, canWrite, apiBase = "" }: { d
   async function request(input: Record<string, unknown>, success?: string, loadingMessage?: string) {
     setBusy(loadingMessage || "Working…");
     try {
-      const response = await fetch(`${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/file-manager`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+      const data = await apiFetch<FileManagerData & { content?: string }>(`${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/file-manager`, {
+        body: input,
+        errorMessage: "File operation failed.",
+        statusMessages: { 413: "The upload is too large. Files must be 64 MiB or smaller." },
       });
-      if (response.status === 413) throw new Error("The upload is too large. Files must be 64 MiB or smaller.");
-      const result = await response.json();
-      if (!result.success) throw new Error(result.error?.message || "File operation failed.");
-      if (result.data?.items) setData(result.data);
+      if (data?.items) setData(data);
       if (success) toast.success(success);
-      return { ok: true as const, data: result.data as FileManagerData & { content?: string } };
+      return { ok: true as const, data };
     } catch (error) {
       const message = error instanceof Error ? error.message : "File operation failed.";
       toast.error(message);

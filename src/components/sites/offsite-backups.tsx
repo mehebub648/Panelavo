@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
 import { useState } from "react";
 import {
   CloudDownload,
@@ -65,21 +66,11 @@ export function OffsiteBackups({
     id: string;
   } | null>(null);
 
-  async function request(method: string, body?: Record<string, unknown>) {
-    const response = await fetch(
+  function request(method: string, body?: Record<string, unknown>) {
+    return apiFetch<OffsiteBackupData>(
       `${apiBase}/api/sites/${encodeURIComponent(domain)}/backups/offsite`,
-      {
-        method,
-        headers: body ? { "content-type": "application/json" } : undefined,
-        body: body ? JSON.stringify(body) : undefined,
-      },
+      { method, body, errorMessage: "The off-site operation failed." },
     );
-    const result = await response.json();
-    if (!result.success)
-      throw new Error(
-        result.error?.message || "The off-site operation failed.",
-      );
-    return result.data as OffsiteBackupData;
   }
 
   async function save() {

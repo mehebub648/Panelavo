@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
 import { useState } from "react";
 import { BellRing, LoaderCircle, Send, Save } from "lucide-react";
 import { toast } from "sonner";
@@ -19,11 +20,8 @@ export function NotificationManager({ initialSettings, apiBase = "" }: { initial
   });
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
   const [configured, setConfigured] = useState(Boolean(initialSettings));
-  async function request(method: "PUT" | "POST", body?: unknown) {
-    const response = await fetch(`${apiBase}/api/notifications/settings`, { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
-    const result = await response.json();
-    if (!result.success) throw new Error(result.error?.message || "Notification operation failed.");
-    return result.data;
+  function request(method: "PUT" | "POST", body?: unknown) {
+    return apiFetch<{ smtp: { hasPassword: boolean } }>(`${apiBase}/api/notifications/settings`, { method, body, errorMessage: "Notification operation failed." });
   }
   async function save() {
     setBusy("save");

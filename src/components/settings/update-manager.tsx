@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
 import { useState } from "react";
 import { DownloadCloud, LoaderCircle, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
@@ -27,13 +28,13 @@ export function UpdateManager({
   );
   const installable = state.status === "available";
 
-  async function call(url: string, init?: RequestInit) {
-    const response = await fetch(url, init);
-    const body = await response.json();
-    if (!body.success)
-      throw new Error(body.error?.message || "Update operation failed.");
-    setState(body.data);
-    return body.data as UpdateState;
+  async function call(url: string, body?: Record<string, unknown>) {
+    const data = await apiFetch<UpdateState>(url, {
+      body,
+      errorMessage: "Update operation failed.",
+    });
+    setState(data);
+    return data;
   }
   async function check() {
     setBusy("check");
@@ -51,9 +52,8 @@ export function UpdateManager({
     setBusy("save");
     try {
       await call(`${apiBase}/api/updates`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "save-repository", repository }),
+        action: "save-repository",
+        repository,
       });
       toast.success("Update repository saved.");
     } catch (error) {
@@ -67,11 +67,7 @@ export function UpdateManager({
   async function update() {
     setBusy("update");
     try {
-      await call(`${apiBase}/api/updates`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "update" }),
-      });
+      await call(`${apiBase}/api/updates`, { action: "update" });
       toast.success(
         "Update started. Panelavo will reload when the staged build is ready.",
       );
