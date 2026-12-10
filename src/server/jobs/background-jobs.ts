@@ -87,6 +87,9 @@ const store = jsonStore<McpJobStore>(
 );
 
 const runtimes = new Map<string, AbortController>();
+// Job transactions load and save themselves and flush buffered events first,
+// so they share this queue instead of store.mutate. Every write to the jobs
+// store goes through it.
 let mutationQueue: Promise<unknown> = Promise.resolve();
 let initializedFor: string | undefined;
 

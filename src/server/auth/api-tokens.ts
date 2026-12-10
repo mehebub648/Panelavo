@@ -37,12 +37,6 @@ const store = jsonStore<Store>(
   undefined,
   true,
 );
-let mutationQueue: Promise<unknown> = Promise.resolve();
-function mutate<T>(work: () => Promise<T>): Promise<T> {
-  const pending = mutationQueue.then(work, work);
-  mutationQueue = pending.catch(() => undefined);
-  return pending;
-}
 
 function digest(id: string, secret: string) {
   return createHmac("sha256", appSecret())
@@ -109,8 +103,7 @@ export async function createApiToken(
       "The deployment token owner does not match the current account.",
       400,
     );
-  return mutate(async () => {
-    const value = await store.load();
+  return store.mutate((value) => {
     const owned = value.tokens.filter(
       (item) => tokenOwnerUserId(item) === ownerUserId,
     );
@@ -140,18 +133,15 @@ export async function createApiToken(
         : {}),
     };
     value.tokens.push(record);
-    await store.save(value);
     return { token: `pnl_${id}_${secret}`, record: publicRecord(record) };
   });
 }
 
 export async function revokeApiToken(ownerUserId: string, id: string) {
-  return mutate(async () => {
-    const value = await store.load();
+  await store.mutate((value) => {
     value.tokens = value.tokens.filter(
       (item) => !(item.id === id && tokenOwnerUserId(item) === ownerUserId),
     );
-    await store.save(value);
   });
 }
 
@@ -237,8 +227,7 @@ export async function authenticateApiToken(
         403,
       );
   }
-  await mutate(async () => {
-    const current = await store.load();
+  await store.mutate((current) => {
     const active = current.tokens.find(
       (item) => item.id === record.id && item.hash === record.hash,
     );
@@ -251,12 +240,12 @@ export async function authenticateApiToken(
         "The API token was revoked or expired.",
         401,
       );
-    // Record use at most once a minute; the revocation check above still
-    // runs against the freshly loaded store on every request.
+    // Record use at most once a minute (an unchanged store is not
+    // rewritten); the revocation check above still runs against the freshly
+    // loaded store on every request.
     const lastUsed = active.lastUsedAt ? Date.parse(active.lastUsedAt) : NaN;
     if (Date.now() - lastUsed < LAST_USED_WRITE_INTERVAL_MS) return;
     active.lastUsedAt = new Date().toISOString();
-    await store.save(current);
   });
   return { id: record.id, user, cloudPanel, scopes: record.scopes };
 }

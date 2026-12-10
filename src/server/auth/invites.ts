@@ -51,6 +51,9 @@ const store = jsonStore<InvitationStore>(
   undefined,
   true,
 );
+// A lock, not just a store queue: redemption saves a "redeeming" mark, creates
+// the CloudPanel user, then saves again, so it cannot be one store.mutate.
+// Every write to this store goes through it.
 let mutationQueue: Promise<unknown> = Promise.resolve();
 
 function mutate<T>(work: () => Promise<T>) {

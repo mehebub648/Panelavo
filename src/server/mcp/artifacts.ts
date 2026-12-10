@@ -57,6 +57,9 @@ const store = jsonStore<ArtifactStore>(
   },
 );
 
+// A lock, not just a store queue: a chunk write streams the request body to
+// disk and may save a failed upload before throwing, so it cannot be one
+// store.mutate. Every write to this store goes through it.
 let mutationQueue: Promise<unknown> = Promise.resolve();
 
 function dataDirectory() {
