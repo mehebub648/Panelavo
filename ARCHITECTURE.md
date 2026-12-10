@@ -247,6 +247,8 @@ Domain metadata stores optional wwwCanonical preferences and legacy wwwRedirects
 
 Panel settings blocks (security policy, notifications, monitoring, connected servers, panel address, recovery, Cloud account) render their content only. The page that composes them supplies the frame and heading from `src/components/settings/sections.ts`: the Settings page shows each topic as one collapsible card, and the Fleet server workspace wraps the same blocks in plain cards. This avoids cards nested inside cards and repeated titles.
 
+The command palette (`src/components/layout/command-palette.tsx`) lives in the app shell. It searches the shell's role-filtered navigation and the same `GET /api/sites` list the Websites page uses, which it loads each time it opens, so it never shows a website the user can no longer open. Matching and ordering are a pure function in `src/lib/command-palette.ts`. Project endpoints are offered only the sections their workspace shows.
+
 ## Shared deployment jobs and CI
 
 `src/server/deploy/deployments.ts` owns settings, live authorization, browser/API jobs and website-specific tokens. `.data/deployment-settings.json` binds settings to stable CloudPanel site IDs; `.data/deploy-hooks.json` retains legacy recipes. Corrupt settings fail visibly. Custom sequences are validated before saving and after source update, carrying forward prerequisites created by earlier steps. The browser polls `GET /api/sites/<domain>/deployments?view=summary[&detail=<id>]`, which returns small summaries (status, times, error, commit) for the history plus the full record of the shown job only; the default listing used by API and CI callers is unchanged.

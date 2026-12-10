@@ -4,10 +4,19 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { ChevronRight, LogOut, Menu, UserRound, X } from "lucide-react";
+import {
+  ChevronRight,
+  LogOut,
+  Menu,
+  Plus,
+  Search,
+  UserRound,
+  X,
+} from "lucide-react";
 import type { CloudPanelUser } from "@/types/cloudpanel";
 import { Brand } from "@/components/brand";
 import { ServerSwitchDropdown } from "./server-switch-dropdown";
+import { CommandPalette } from "./command-palette";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -21,6 +30,7 @@ import {
   visibleNavigation,
   type NavItem,
 } from "@/lib/navigation";
+import { siteFromPath, type PaletteCommand } from "@/lib/command-palette";
 
 export function AppShell({
   user,
@@ -59,6 +69,31 @@ export function AppShell({
   }, [remote]);
   const [open, setOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [mac, setMac] = useState(false);
+  useEffect(() => {
+    setMac(/Mac|iPhone|iPad/.test(navigator.userAgent));
+    const toggle = (event: KeyboardEvent) => {
+      if (
+        !(event.ctrlKey || event.metaKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.key.toLowerCase() !== "k"
+      )
+        return;
+      // Code editors use the shortcut for their own commands.
+      if (
+        event.defaultPrevented ||
+        (event.target instanceof Element &&
+          event.target.closest(".monaco-editor"))
+      )
+        return;
+      event.preventDefault();
+      setPaletteOpen((value) => !value);
+    };
+    window.addEventListener("keydown", toggle);
+    return () => window.removeEventListener("keydown", toggle);
+  }, []);
   useEffect(() => {
     if (!open) return;
     const previous = document.body.style.overflow;
@@ -118,6 +153,24 @@ export function AppShell({
       router.refresh();
     }
   }
+  const palettePages: PaletteCommand[] = [
+    ...groups.flatMap((group) =>
+      group.items.map((item) => ({
+        label: item.label,
+        href: item.href,
+        icon: item.icon,
+        group: group.label,
+      })),
+    ),
+    { label: aboutItem.label, href: aboutItem.href, icon: aboutItem.icon },
+    { label: "My profile", href: "/profile", icon: UserRound },
+  ];
+  const paletteActions: PaletteCommand[] = [
+    ...(user.canCreateSites
+      ? [{ label: "Add website", href: "/sites/new", icon: Plus }]
+      : []),
+    { label: "Sign out", run: () => void logout(), icon: LogOut },
+  ];
   const sidebar = (
     <>
       <div className="flex h-20 items-center border-b border-slate-100 px-6">
@@ -228,55 +281,77 @@ export function AppShell({
               )}
             </nav>
           </div>
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild>
-              <button
-                aria-label="Open account menu"
-                className="flex items-center gap-3 rounded-xl px-2 py-1.5 text-left outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-panel-500"
-              >
-                <span className="hidden text-right sm:block">
-                  <span className="block text-sm font-semibold text-slate-800">
-                    {user.username}
-                  </span>
-                  <span className="block text-xs capitalize text-slate-400">
-                    {user.panelRole?.replace("-", " ") || "Server user"}
-                  </span>
-                </span>
-                <span className="grid h-9 w-9 place-items-center rounded-full bg-panel-100 text-panel-700">
-                  <UserRound className="h-4 w-4" />
-                </span>
-              </button>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content
-                align="end"
-                sideOffset={8}
-                className="z-50 min-w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-card"
-              >
-                <DropdownMenu.Label className="px-2.5 py-2 text-xs text-slate-400">
-                  Signed in as {user.username}
-                  {remote ? " on this panel" : ""}
-                </DropdownMenu.Label>
-                <DropdownMenu.Separator className="my-1 h-px bg-slate-100" />
-                <DropdownMenu.Item
-                  onSelect={() => router.push("/profile")}
-                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-slate-700 outline-none hover:bg-slate-50"
+          <div className="flex items-center gap-1 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Search pages and websites"
+              aria-keyshortcuts="Control+K Meta+K"
+              className="flex h-9 items-center gap-2 rounded-xl px-2.5 text-sm text-slate-400 transition hover:bg-slate-50 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500 md:w-52 md:border md:border-slate-200 md:bg-white"
+            >
+              <Search className="h-4 w-4 shrink-0" />
+              <span className="hidden flex-1 text-left md:inline">Search…</span>
+              <kbd className="hidden rounded border border-slate-200 bg-slate-50 px-1.5 font-sans text-[11px] font-medium text-slate-500 md:inline">
+                {mac ? "⌘K" : "Ctrl K"}
+              </kbd>
+            </button>
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  aria-label="Open account menu"
+                  className="flex items-center gap-3 rounded-xl px-2 py-1.5 text-left outline-none hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-panel-500"
                 >
-                  <UserRound className="h-4 w-4" />
-                  {remote ? "My profile on this panel" : "My profile"}
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  onSelect={logout}
-                  disabled={loggingOut}
-                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-red-600 outline-none hover:bg-red-50"
+                  <span className="hidden text-right sm:block">
+                    <span className="block text-sm font-semibold text-slate-800">
+                      {user.username}
+                    </span>
+                    <span className="block text-xs capitalize text-slate-400">
+                      {user.panelRole?.replace("-", " ") || "Server user"}
+                    </span>
+                  </span>
+                  <span className="grid h-9 w-9 place-items-center rounded-full bg-panel-100 text-panel-700">
+                    <UserRound className="h-4 w-4" />
+                  </span>
+                </button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  align="end"
+                  sideOffset={8}
+                  className="z-50 min-w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-card"
                 >
-                  <LogOut className="h-4 w-4" />
-                  {loggingOut ? "Signing out…" : "Sign out"}
-                </DropdownMenu.Item>
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Root>
+                  <DropdownMenu.Label className="px-2.5 py-2 text-xs text-slate-400">
+                    Signed in as {user.username}
+                    {remote ? " on this panel" : ""}
+                  </DropdownMenu.Label>
+                  <DropdownMenu.Separator className="my-1 h-px bg-slate-100" />
+                  <DropdownMenu.Item
+                    onSelect={() => router.push("/profile")}
+                    className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-slate-700 outline-none hover:bg-slate-50"
+                  >
+                    <UserRound className="h-4 w-4" />
+                    {remote ? "My profile on this panel" : "My profile"}
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    onSelect={logout}
+                    disabled={loggingOut}
+                    className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-red-600 outline-none hover:bg-red-50"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    {loggingOut ? "Signing out…" : "Sign out"}
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+          </div>
         </header>
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          pages={palettePages}
+          actions={paletteActions}
+          currentDomain={remote ? undefined : siteFromPath(pathname)}
+        />
         <main className="min-w-0 overflow-x-clip px-4 py-6 sm:px-8 sm:py-9">
           {children}
         </main>

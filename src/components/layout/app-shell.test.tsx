@@ -277,6 +277,27 @@ describe("Fleet navigation visibility", () => {
     expect(screen.getByText("Local content")).toBeInTheDocument();
   });
 
+  it("opens the command palette from the header and with Ctrl+K", () => {
+    render(
+      <AppShell user={user("user")}>
+        <p>Content</p>
+      </AppShell>,
+    );
+    const palette = () =>
+      screen.queryByRole("dialog", { name: "Search the panel" });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(palette()).toBeVisible();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(palette()).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Search pages and websites" }),
+    );
+    expect(palette()).toBeVisible();
+    expect(
+      within(palette()!).getByRole("option", { name: "Dashboard" }),
+    ).toBeVisible();
+  });
+
   it("locks background scrolling while the responsive menu is open", () => {
     render(
       <AppShell user={user("user")}>

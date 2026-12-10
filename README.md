@@ -209,6 +209,10 @@ Signing in opens the **Dashboard**. Its **Needs attention** list covers the webs
 
 Each entry links to the website section that fixes it. A Websites card counts websites, monitored websites and websites that are down. Managers and Super Admins also see the newest CPU, memory and disk sample against the alert thresholds. Certificate expiry comes from CloudPanel's record of each website's installed certificate, so it covers every website. For websites with uptime checks, the certificate visitors are actually served also counts, and the earlier expiry wins. On a server whose root bridge predates v0.1.260, only websites with uptime checks are covered until `sudo bash setup.sh` installs the newer bridge.
 
+### Command palette
+
+Press **Ctrl+K** (**⌘K** on a Mac), or use **Search** in the header, to jump to any page, website or website section you can open. Every word you type must match. Section names match the website you are viewing, so `files` opens its Files; add part of another website's name to reach that one, as in `shop backups`. Typing a tab's name, such as `data`, lists every section in that tab. **Add website** and **Sign out** are there too. Use the arrow keys and Enter, or click. In the code editor, Ctrl+K stays with the editor.
+
 ### Site list
 
 The bridge loads sites through CloudPanel's own Doctrine entities. Admins and Site Managers receive all sites; restricted users receive only their assigned collection.

@@ -21,7 +21,8 @@ import {
   type WorkspacePage,
 } from "@/lib/site-sections";
 
-const groupIcons: Record<SiteSectionGroup["id"], LucideIcon> = {
+/** The icon of each workspace tab, also used by the command palette. */
+export const SITE_GROUP_ICONS: Record<SiteSectionGroup["id"], LucideIcon> = {
   overview: Gauge,
   deploy: Rocket,
   files: Files,
@@ -75,7 +76,7 @@ export function SiteSectionNav({
           className="flex w-max min-w-full gap-1 rounded-2xl border border-slate-200/60 bg-slate-100/50 p-1"
         >
           {groups.map((group) => {
-            const Icon = groupIcons[group.id];
+            const Icon = SITE_GROUP_ICONS[group.id];
             const active = group === activeGroup;
             return (
               <Link
