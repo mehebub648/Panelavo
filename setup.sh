@@ -432,11 +432,16 @@ fi
 # shellcheck disable=SC1091
 . "${NVM_DIR}/nvm.sh"
 
-log "Installing latest Node.js via nvm ..."
-nvm install node >/dev/null
-nvm alias default node >/dev/null
+# Use the newest LTS release. nvm's `node` alias follows upstream "latest",
+# which can be a prerelease, and this runtime is shared by every site user.
+log "Installing the latest LTS Node.js via nvm ..."
+nvm install --lts >/dev/null
+nvm alias default 'lts/*' >/dev/null
 NODE_BIN="$(dirname "$(nvm which default)")"
-log "Node.js $("${NODE_BIN}/node" -v) installed for root."
+NODE_INSTALLED_VERSION="$("${NODE_BIN}/node" -v)"
+[[ "${NODE_INSTALLED_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || die "Refusing to publish prerelease Node.js ${NODE_INSTALLED_VERSION} as the shared runtime."
+log "Node.js ${NODE_INSTALLED_VERSION} installed for root."
 
 # A symlink into /root/.nvm is unusable by site users because /root is not
 # traversable. Publish the complete distribution (bin + lib) in /usr/local so

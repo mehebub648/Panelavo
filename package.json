@@ -1,6 +1,6 @@
 {
   "name": "panelavo",
-  "version": "0.1.228",
+  "version": "0.1.229",
   "private": true,
   "engines": {
     "node": ">=20.9.0"
