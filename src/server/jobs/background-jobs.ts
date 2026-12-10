@@ -94,8 +94,82 @@ function dataDirectory() {
   return process.env.PANEL_DATA_DIR || join(process.cwd(), ".data");
 }
 
+// Log lines and progress events from running work are buffered briefly and
+// written together instead of rewriting mcp-jobs.json once per event. Every
+// queued store operation writes the buffer first, so reads, cancellation and
+// the final job state always include earlier events. A crash can lose at most
+// the last JOB_EVENT_FLUSH_MS of events of a job that is then interrupted.
+export const JOB_EVENT_FLUSH_MS = 250;
+type PendingEvents = {
+  logs: McpJobRecord["logs"];
+  progress: { at: string; event: DeploymentProgress }[];
+};
+const pendingEvents = new Map<string, PendingEvents>();
+let flushTimer: NodeJS.Timeout | undefined;
+
+function progressKey(event: DeploymentProgress) {
+  return `${event.type}:${event.index ?? 0}`;
+}
+
+function bufferEvent(id: string, add: (pending: PendingEvents) => void) {
+  let pending = pendingEvents.get(id);
+  if (!pending) {
+    pending = { logs: [], progress: [] };
+    pendingEvents.set(id, pending);
+  }
+  add(pending);
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = undefined;
+    void mutate(async () => undefined).catch(() => undefined);
+  }, JOB_EVENT_FLUSH_MS);
+  flushTimer.unref?.();
+}
+
+/** Moves every buffered event into `state`; returns whether a job changed. */
+function applyPendingEvents(state: McpJobStore) {
+  let changed = false;
+  for (const [id, pending] of pendingEvents) {
+    const job = state.jobs.find((candidate) => candidate.id === id);
+    if (!job) continue;
+    if (pending.logs.length) {
+      job.logs = [
+        ...(Array.isArray(job.logs) ? job.logs : []),
+        ...pending.logs,
+      ].slice(-MAX_LOG_ENTRIES);
+      job.updatedAt = pending.logs[pending.logs.length - 1].at;
+      changed = true;
+    }
+    // Progress reported after a job settled is ignored, as before.
+    if (pending.progress.length && isActive(job.status)) {
+      for (const { at, event } of pending.progress) {
+        const key = progressKey(event);
+        job.progress = [
+          ...(job.progress ?? []).filter((item) => progressKey(item) !== key),
+          event,
+        ].slice(-32);
+        job.updatedAt = at;
+      }
+      changed = true;
+    }
+  }
+  pendingEvents.clear();
+  return changed;
+}
+
+async function flushPendingEvents() {
+  if (!pendingEvents.size) return;
+  try {
+    const state = await store.load();
+    if (applyPendingEvents(state)) await store.save(state);
+  } catch {
+    // The queued operation still runs; it reports its own store failure.
+  }
+}
+
 function mutate<T>(work: () => Promise<T>): Promise<T> {
-  const operation = mutationQueue.then(work, work);
+  const run = () => flushPendingEvents().then(work);
+  const operation = mutationQueue.then(run, run);
   mutationQueue = operation.catch(() => undefined);
   return operation;
 }
@@ -308,23 +382,12 @@ async function reconcileDurableJobs(filter?: {
 }
 
 async function appendLog(id: string, message: string) {
-  await mutate(async () => {
-    const state = await store.load();
-    const job = state.jobs.find((candidate) => candidate.id === id);
-    if (!job) return;
-    const at = new Date().toISOString();
-    job.updatedAt = at;
-    job.logs = [
-      ...(Array.isArray(job.logs) ? job.logs : []),
-      {
-        at,
-        message: redactDeploymentOutput(message.trim()).slice(
-          0,
-          MAX_LOG_LENGTH,
-        ),
-      },
-    ].slice(-MAX_LOG_ENTRIES);
-    await store.save(state);
+  const entry = {
+    at: new Date().toISOString(),
+    message: redactDeploymentOutput(message.trim()).slice(0, MAX_LOG_LENGTH),
+  };
+  bufferEvent(id, (pending) => {
+    pending.logs = [...pending.logs, entry].slice(-MAX_LOG_ENTRIES);
   });
 }
 
@@ -403,20 +466,16 @@ export function executionFailure(value: unknown): string | undefined {
 }
 
 async function appendProgress(id: string, event: DeploymentProgress) {
-  await mutate(async () => {
-    const state = await store.load();
-    const job = state.jobs.find((candidate) => candidate.id === id);
-    if (!job || !isActive(job.status)) return;
-    const progress = boundedResult(event) as DeploymentProgress;
-    const key = `${event.type}:${event.index ?? 0}`;
-    job.progress = [
-      ...(job.progress ?? []).filter(
-        (item) => `${item.type}:${item.index ?? 0}` !== key,
-      ),
-      progress,
+  const entry = {
+    at: new Date().toISOString(),
+    event: boundedResult(event) as DeploymentProgress,
+  };
+  const key = progressKey(event);
+  bufferEvent(id, (pending) => {
+    pending.progress = [
+      ...pending.progress.filter((item) => progressKey(item.event) !== key),
+      entry,
     ].slice(-32);
-    job.updatedAt = new Date().toISOString();
-    await store.save(state);
   });
 }
 
