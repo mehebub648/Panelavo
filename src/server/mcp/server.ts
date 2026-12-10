@@ -430,13 +430,15 @@ function decodeArtifactChunk(content: string) {
   return bytes;
 }
 
+// Compact JSON: the text copy exists for clients without structured content,
+// and indentation only adds tokens for the AI reading it.
 function result(value: unknown) {
   const structured =
     value && typeof value === "object" && !Array.isArray(value)
       ? (value as Record<string, unknown>)
       : { result: value };
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+    content: [{ type: "text" as const, text: JSON.stringify(value) }],
     structuredContent: structured,
   };
 }
