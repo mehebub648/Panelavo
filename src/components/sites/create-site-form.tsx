@@ -241,12 +241,27 @@ export function CreateSiteForm({
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (!type || !category) return;
+    const draftAlias = normalizeDomain(aliasDraft);
+    if (
+      draftAlias &&
+      !/^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/.test(
+        draftAlias,
+      )
+    ) {
+      setError("Enter a valid domain, such as example.com.");
+      return;
+    }
+    const submittedAliases = [
+      ...aliases,
+      ...(draftAlias ? [draftAlias] : []),
+      ...(draftAlias && includeAliasWww ? [`www.${draftAlias}`] : []),
+    ];
     setBusy(true);
     setError("");
     const shared = {
       type,
       category: category.id,
-      aliases,
+      aliases: [...new Set(submittedAliases)],
       siteUserPassword: values.siteUserPassword,
       label: values.label,
     };

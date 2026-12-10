@@ -18,8 +18,20 @@ function getActor(authInfo?: AuthInfo) {
   return resolveMcpActor(authInfo);
 }
 
+function cloudInterfaceEnabled(authInfo?: AuthInfo) {
+  return authInfo?.extra?.panelavoCloudInterface === true;
+}
+
+function scopes(authInfo?: AuthInfo) {
+  return authInfo?.scopes ?? [];
+}
+
 const handler = createMcpHandler(
-  ({ authInfo }) => createPanelavoMcpServer(getActor(authInfo)),
+  ({ authInfo }) =>
+    createPanelavoMcpServer(getActor(authInfo), {
+      cloudInterface: cloudInterfaceEnabled(authInfo),
+      scopes: scopes(authInfo),
+    }),
   {
     legacy: "reject",
     responseMode: "auto",
@@ -30,7 +42,10 @@ const handler = createMcpHandler(
 );
 
 const legacyHandler = createLegacyMcpHandler((authInfo) =>
-  createPanelavoMcpServer(getActor(authInfo)),
+  createPanelavoMcpServer(getActor(authInfo), {
+    cloudInterface: cloudInterfaceEnabled(authInfo),
+    scopes: scopes(authInfo),
+  }),
 );
 
 function allowedHostname(request: Request, urls?: McpPublicUrls) {

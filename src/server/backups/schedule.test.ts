@@ -46,6 +46,39 @@ describe("backup schedules", () => {
     ).toBe("2026-07-27-w1");
   });
 
+  it("preserves all websites when schedule changes overlap", async () => {
+    await Promise.all(
+      Array.from({ length: 24 }, (_, index) =>
+        saveBackupSchedule(`race-${index}.example`, {
+          enabled: true,
+          frequency: "daily",
+          hour: 2,
+          retention: 5,
+        }),
+      ),
+    );
+    const value = JSON.parse(
+      await readFile(join(directory, "backup-schedules.json"), "utf8"),
+    );
+    expect(Object.keys(value.sites)).toHaveLength(24);
+  });
+
+  it("allows only one concurrent scheduler claim", async () => {
+    for (const domain of ["one.example", "two.example"])
+      await saveBackupSchedule(domain, {
+        enabled: true,
+        frequency: "daily",
+        hour: 2,
+        retention: 5,
+      });
+    const claims = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        claimDueBackupSchedules(new Date("2026-08-03T02:15:00.000Z")),
+      ),
+    );
+    expect(claims.flat()).toHaveLength(1);
+  });
+
   it("claims one due site at a time and finalizes only after success", async () => {
     for (const domain of ["one.example.com", "two.example.com"])
       await saveBackupSchedule(domain, {

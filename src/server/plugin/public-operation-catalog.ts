@@ -69,7 +69,7 @@ const sectionActions = {
     "discard-all",
   ],
   env: ["save", "upsert"],
-  backups: ["delete", "restore"],
+  backups: ["delete", "restore", "recover"],
   "cron-jobs": ["add", "delete"],
   logs: ["clear"],
 } as const;
@@ -456,6 +456,8 @@ const publicDescriptions: Record<string, string> = {
     "Recover this website after an interrupted rootless migration by restoring its saved numeric-ownership journal and restarting the retained rootful containers. Changes website availability and requires Super Admin authorization. The journal is retained until recovery is verified.",
   panelavo_recover_recover_rootless_migration:
     "Restore this website's saved ownership journal and restart its retained rootful containers after an interrupted rootless migration. This controlled recovery affects website availability, requires Super Admin authorization, and retains the journal until recovery succeeds.",
+  panelavo_backups_recover:
+    "Recover the website's pre-restore state from the retained recovery snapshot identified by id. This destructive recovery replaces files and imports the saved databases, stays bound to the selected website, and requires the originating Panelavo server's confirmation.",
   panelavo_repair_align_application_port:
     "Align the verified .env PORT value or Compose host-port mapping shown in Operations with this website's authoritative CloudPanel application port. Keep a timestamped backup and loopback-only published ports. Does not restart the website; ambiguous settings must be resolved first.",
   panelavo_security_add_ip:

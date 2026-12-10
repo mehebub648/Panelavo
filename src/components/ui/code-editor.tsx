@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Editor, { loader, type BeforeMount } from "@monaco-editor/react";
 import type { editor, Position } from "monaco-editor";
 
@@ -10,11 +11,27 @@ const nginxDirectives = [
   "rewrite", "client_max_body_size", "add_header", "gzip", "expires", "allow", "deny",
 ];
 
-loader.config({ paths: { vs: "/monaco/vs" } });
+type MonacoEnvironment = { getWorker(moduleId: string, label: string): Worker };
+function configureMonacoEnvironment() {
+  (globalThis as typeof globalThis & { MonacoEnvironment?: MonacoEnvironment }).MonacoEnvironment ??= {
+    getWorker(_moduleId, label) {
+      if (label === "json") return new Worker(new URL("monaco-editor/esm/vs/language/json/json.worker.js", import.meta.url), { type: "module" });
+      if (["css", "scss", "less"].includes(label)) return new Worker(new URL("monaco-editor/esm/vs/language/css/css.worker.js", import.meta.url), { type: "module" });
+      if (["html", "handlebars", "razor"].includes(label)) return new Worker(new URL("monaco-editor/esm/vs/language/html/html.worker.js", import.meta.url), { type: "module" });
+      if (["typescript", "javascript"].includes(label)) return new Worker(new URL("monaco-editor/esm/vs/language/typescript/ts.worker.js", import.meta.url), { type: "module" });
+      return new Worker(new URL("monaco-editor/esm/vs/editor/editor.worker.js", import.meta.url), { type: "module" });
+    },
+  };
+}
 
-let preloadPromise: ReturnType<typeof loader.init> | null = null;
+let preloadPromise: Promise<typeof import("monaco-editor")> | null = null;
 export function preloadCodeEditor() {
-  preloadPromise ??= loader.init();
+  configureMonacoEnvironment();
+  preloadPromise ??= import("monaco-editor").then(async (monaco) => {
+    loader.config({ monaco });
+    await loader.init();
+    return monaco;
+  });
   return preloadPromise;
 }
 
@@ -48,6 +65,15 @@ export function languageForFile(name: string) {
 export function CodeEditor({ value, onChange, language, height = "60vh", ariaLabel = "Code editor" }: {
   value: string; onChange: (value: string) => void; language: string; height?: string; ariaLabel?: string;
 }) {
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "failed">("loading");
+  useEffect(() => {
+    let active = true;
+    void preloadCodeEditor().then(
+      () => active && setLoadState("ready"),
+      () => active && setLoadState("failed"),
+    );
+    return () => { active = false; };
+  }, []);
   const options: editor.IStandaloneEditorConstructionOptions = {
     automaticLayout: true, fontSize: 14, lineHeight: 22, fontLigatures: true,
     minimap: { enabled: true }, smoothScrolling: true, scrollBeyondLastLine: false,
@@ -56,6 +82,7 @@ export function CodeEditor({ value, onChange, language, height = "60vh", ariaLab
     bracketPairColorization: { enabled: true }, guides: { bracketPairs: true, indentation: true },
     padding: { top: 14, bottom: 14 }, renderWhitespace: "selection",
   };
+  if (loadState !== "ready") return <div className="grid overflow-hidden rounded-xl border border-slate-700 bg-[#1e1e1e] text-sm text-slate-300 shadow-inner" style={{ height }} aria-label={ariaLabel} role={loadState === "failed" ? "alert" : "status"}><span className="place-self-center">{loadState === "failed" ? "The code editor could not be loaded." : "Loading editor…"}</span></div>;
   return <div className="overflow-hidden rounded-xl border border-slate-700 bg-[#1e1e1e] shadow-inner" aria-label={ariaLabel}>
     <Editor beforeMount={beforeMount} height={height} language={language} theme="vs-dark" value={value} onChange={(next) => onChange(next ?? "")} options={options} loading={<div className="grid h-full place-items-center text-sm text-slate-300">Loading editor…</div>} />
   </div>;

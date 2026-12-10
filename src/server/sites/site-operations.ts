@@ -232,6 +232,14 @@ const FIXES: Record<
       confirmText: "Fix port configuration",
     },
   },
+  "authorize-rootless-socket": {
+    id: "authorize-rootless-socket",
+    label: "Authorize rootless socket",
+    description:
+      "Authorize the exact site-owned rootless Docker socket requested by this Compose configuration.",
+    risk: "disruptive",
+    scope: "site",
+  },
   "initialize-rootless-docker": {
     id: "initialize-rootless-docker",
     label: "Initialize rootless Docker",
@@ -315,7 +323,122 @@ const FIXES: Record<
       confirmText: "Install Composer",
     },
   },
+  "revoke-rootless-socket": {
+    id: "revoke-rootless-socket",
+    label: "Revoke socket authorization",
+    description:
+      "Prevent future Panelavo deployments from mounting this rootless Docker socket.",
+    risk: "disruptive",
+    scope: "site",
+  },
 };
+
+function rootlessSocketCheck(raw: RawOperationsData): OperationCheck | undefined {
+  const access = raw.compose?.socketAccess;
+  if (!access || (!access.requested && !access.hasAuthorization)) return undefined;
+
+  const services = access.services.length
+    ? access.services.map((service) => `\`${service}\``).join(", ")
+    : "the detected Compose service";
+  const identity = `${access.user} (UID ${access.uid})`;
+  const warning = `This grants ${services} control of the entire private Docker daemon at ${access.socket} as ${identity}, including its other projects and volumes and files accessible to the site user. Processes using the socket can bypass Panelavo's Compose restrictions inside that daemon.`;
+  const revokeMessage = `${warning} Revoking this authorization prevents future Panelavo deployments from mounting the socket; it does not stop or remove existing containers, and Panelavo will not restart the project automatically.`;
+
+  const authorizeFix =
+    access.canAuthorize && access.requestDigest
+      ? makeFix(raw, {
+          ...FIXES["authorize-rootless-socket"],
+          socketRequest: access.requestDigest,
+          description: `Authorize ${access.socket} for ${services}.`,
+          confirmation: {
+            title: "Authorize this rootless Docker socket?",
+            message: `${warning} This authorization is limited to this exact verified socket request. Panelavo will not restart the project automatically.`,
+            confirmText: "Authorize socket access",
+          },
+        })
+      : undefined;
+  const revokeFix = access.hasAuthorization
+    ? makeFix(raw, {
+          ...FIXES["revoke-rootless-socket"],
+          description: `Revoke the saved authorization for ${access.socket}.`,
+          confirmation: {
+            title: "Revoke this rootless Docker socket authorization?",
+            message: revokeMessage,
+            confirmText: "Revoke socket access",
+          },
+        })
+    : undefined;
+
+  if (access.authorized)
+    return {
+      id: "rootless-socket-access",
+      label: "Rootless socket access",
+      status: "warning",
+      detail: `${access.detail} ${warning}`,
+      blocker: false,
+      remediation:
+        "Keep this authorization only while the application needs daemon-wide container orchestration.",
+      fix: revokeFix,
+    };
+
+  if (access.requested)
+    return {
+      id: "rootless-socket-access",
+      label: "Rootless socket access",
+      status: "blocked",
+      detail: access.detail,
+      blocker: true,
+      remediation: access.canAuthorize
+        ? "Review the exact socket, site user, UID, and services, then explicitly authorize this request."
+        : "Refresh the preflight to obtain a current verifiable socket request, or remove the socket mount from Compose.",
+      fix: authorizeFix,
+    };
+
+  return {
+    id: "rootless-socket-access",
+    label: "Rootless socket access",
+    status: "warning",
+    detail: `${access.detail} The saved authorization is not used by the current Compose configuration.`,
+    blocker: false,
+    remediation:
+      "Revoke the unused authorization unless this website will use the same verified socket request again.",
+    fix: revokeFix,
+  };
+}
+
+function staleRootlessSocketAuthorizationCheck(
+  raw: RawOperationsData,
+): OperationCheck | undefined {
+  const access = raw.compose?.socketAccess;
+  if (
+    !access?.hasAuthorization ||
+    !access.requested ||
+    access.authorized
+  )
+    return undefined;
+  const services = access.services.length
+    ? access.services.map((service) => `\`${service}\``).join(", ")
+    : "the detected Compose service";
+  return {
+    id: "rootless-socket-saved-authorization",
+    label: "Saved socket authorization",
+    status: "warning",
+    detail:
+      "A previous rootless Docker socket authorization exists, but it does not authorize the current exact Compose request.",
+    blocker: false,
+    remediation:
+      "Authorize the current request above to replace the stale authorization, or revoke the saved authorization if socket access is no longer needed.",
+    fix: makeFix(raw, {
+      ...FIXES["revoke-rootless-socket"],
+      description: `Revoke the saved authorization for ${access.socket}.`,
+      confirmation: {
+        title: "Revoke the saved rootless Docker socket authorization?",
+        message: `This revokes the saved authorization for ${services} to mount ${access.socket} as ${access.user} (UID ${access.uid}). It prevents future Panelavo deployments using that authorization, but does not stop or remove existing containers. Panelavo will not restart the project automatically.`,
+        confirmText: "Revoke socket access",
+      },
+    }),
+  };
+}
 
 function preflightChecks(raw: RawOperationsData, type: string) {
   const composeFailure = composeConfigFailure(raw.compose?.detail);
@@ -346,6 +469,9 @@ function preflightChecks(raw: RawOperationsData, type: string) {
     const rootlessRuntimeFix = raw.compose?.rootless?.hostRootlessReady
       ? makeFix(raw, FIXES["initialize-rootless-runtime"])
       : makeFix(raw, FIXES["initialize-rootless-docker"]);
+    const socketCheck = rootlessSocketCheck(raw);
+    const staleSocketAuthorizationCheck =
+      staleRootlessSocketAuthorizationCheck(raw);
     checks.push(
       check(
         "compose-file",
@@ -436,6 +562,27 @@ function preflightChecks(raw: RawOperationsData, type: string) {
         composeFailure.detail,
         composeFailure.remediation,
       ),
+      ...(raw.compose?.projectIdentity
+        ? [
+            check(
+              "compose-project",
+              "Compose project",
+              Boolean(
+                raw.compose.projectIdentity.name &&
+                  ["existing", "new"].includes(
+                    raw.compose.projectIdentity.status,
+                  ),
+              ),
+              raw.compose.projectIdentity.detail,
+              raw.compose.projectIdentity.detail,
+              "Resolve the conflicting or unavailable project evidence, then refresh preflight. Panelavo will not start a replacement project or change data volumes.",
+            ),
+          ]
+        : []),
+      ...(socketCheck ? [socketCheck] : []),
+      ...(staleSocketAuthorizationCheck
+        ? [staleSocketAuthorizationCheck]
+        : []),
       raw.compose?.configValid !== true
         ? {
             id: "compose-safety",

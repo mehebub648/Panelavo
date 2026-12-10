@@ -1,5 +1,8 @@
 import type { NextRequest } from "next/server";
-import { authenticateMcpBearer } from "@/server/mcp/oauth";
+import {
+  authenticateMcpBearer,
+  isMcpCloudInterfaceGrantActive,
+} from "@/server/mcp/oauth";
 import {
   serveMcpRequest,
   validateMcpRequestOrigin,
@@ -21,6 +24,17 @@ async function handle(request: NextRequest) {
   if (rejected) return rejected;
   const authenticated = await authenticateMcpBearer(request);
   if (authenticated instanceof Response) return authenticated;
+  const credentialId = authenticated.actor.credentialId;
+  authenticated.authInfo.extra = {
+    ...authenticated.authInfo.extra,
+    panelavoCloudInterface: Boolean(
+      credentialId &&
+        (await isMcpCloudInterfaceGrantActive(
+          credentialId,
+          String(authenticated.actor.user.id),
+        )),
+    ),
+  };
   try {
     rateLimit(
       `mcp:${authenticated.actor.credentialId ?? authenticated.authInfo.clientId}`,

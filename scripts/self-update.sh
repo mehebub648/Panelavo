@@ -56,9 +56,9 @@ fs.renameSync(process.env.STATE_FILE + '.tmp', process.env.STATE_FILE);
 NODE
 }
 write_journal() {
-  JOURNAL_STATUS="$1" JOURNAL_ERROR="${2:-}" RECOVERY_JOURNAL="${RECOVERY_JOURNAL}" RECOVERY_DIR="${RECOVERY_DIR}" TARGET_COMMIT="${TARGET_COMMIT}" PREVIOUS_COMMIT="${PREVIOUS_COMMIT}" node <<'NODE'
+  JOURNAL_STATUS="$1" JOURNAL_ERROR="${2:-}" RECOVERY_JOURNAL="${RECOVERY_JOURNAL}" RECOVERY_DIR="${RECOVERY_DIR}" TARGET_COMMIT="${TARGET_COMMIT}" PREVIOUS_COMMIT="${PREVIOUS_COMMIT}" PREVIOUS_VERSION="${PREVIOUS_VERSION}" node <<'NODE'
 const fs = require('node:fs');
-const value = { status: process.env.JOURNAL_STATUS, recoveryPath: process.env.RECOVERY_DIR, targetCommit: process.env.TARGET_COMMIT || undefined, previousCommit: process.env.PREVIOUS_COMMIT || undefined, updatedAt: new Date().toISOString() };
+const value = { status: process.env.JOURNAL_STATUS, recoveryPath: process.env.RECOVERY_DIR, targetCommit: process.env.TARGET_COMMIT || undefined, previousCommit: process.env.PREVIOUS_COMMIT || undefined, previousVersion: process.env.PREVIOUS_VERSION || undefined, updatedAt: new Date().toISOString() };
 if (process.env.JOURNAL_ERROR) value.error = process.env.JOURNAL_ERROR;
 fs.writeFileSync(process.env.RECOVERY_JOURNAL + '.tmp', JSON.stringify(value), { mode: 0o600 });
 fs.renameSync(process.env.RECOVERY_JOURNAL + '.tmp', process.env.RECOVERY_JOURNAL);

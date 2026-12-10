@@ -3,11 +3,12 @@
   "mcpServers": {
     "panelavo": {
       "type": "streamable-http",
-      "url": "https://connect.panelavo.cloud/connect/openai/mcp",
+      "url": "https://panelavo.cloud/mcp",
       "extensions": {
         "com.openai": {
           "auth": {
             "type": "oauth",
+            "oidcEnabled": false,
             "client": {
               "mode": "dcr"
             },

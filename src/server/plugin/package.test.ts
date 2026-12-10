@@ -87,9 +87,23 @@ describe("downloadable Panelavo plugin", () => {
     expect(
       files.get("panelavo-servers/plugin.json")!.toString("utf8"),
     ).toContain("https://selected.panel.example/connect/privacy");
-    expect(
-      files.get("panelavo-servers/skills/panelavo/SKILL.md")!.toString("utf8"),
-    ).toContain("default application port matches the site id");
+    const skill = files
+      .get("panelavo-servers/skills/panelavo/SKILL.md")!
+      .toString("utf8");
+    expect(skill).toContain("default application port matches the site id");
+    expect(skill).toContain("Inspection is read-only");
+    expect(skill).toContain("without asking for another confirmation");
+    expect(skill).toContain("ask the user in chat whether to proceed");
+    expect(skill).toContain("Panelavo enforces this rule on the server");
+    expect(skill).toContain("panelavo_report_issue");
+    expect(skill).toContain("`bug`");
+    expect(skill).toContain("`limitation`");
+    expect(skill).toContain("`improvement`");
+    expect(skill).toContain("unless the user opts out");
+    expect(skill).toContain("Do not upload raw logs, files, conversation transcripts");
+    expect(skill).toContain('`status: "received"` and `reportId`');
+    expect(skill).toContain("avoid retry loops");
+    expect(skill).not.toContain("Exact approvals are one-use");
     expect(archive.readUInt32LE(archive.length - 22)).toBe(0x06054b50);
   });
 
@@ -115,11 +129,14 @@ describe("downloadable Panelavo plugin", () => {
     expect(openai.publication.countries).toEqual([]);
     expect(openai.publication.release_notes).toContain("Install → Connect");
     expect(openai.review.commerce).toBe(false);
-    expect(openai.review.demo_recording_url).toBe(
-      "https://connect.panelavo.cloud/panelavo-review-v1.1.2.mp4",
+    expect(openai.review.demo_recording_url).toBeUndefined();
+    expect(openai.review.test_cases.positive).toHaveLength(8);
+    expect(openai.review.test_cases.negative).toHaveLength(4);
+    expect(openai.review.test_cases.positive).toContainEqual(
+      expect.objectContaining({
+        tools_triggered: "panelavo_list_websites, panelavo_report_issue",
+      }),
     );
-    expect(openai.review.test_cases.positive).toHaveLength(5);
-    expect(openai.review.test_cases.negative).toHaveLength(3);
     for (const test of openai.review.test_cases.positive) {
       for (const field of [
         "description",

@@ -115,6 +115,47 @@ describe("operationsRequestSchema", () => {
     ).toThrow();
   });
 
+  it("binds rootless socket authorization to an exact request digest", () => {
+    const socketRequest = "a".repeat(64);
+    expect(
+      operationsRequestSchema.parse({
+        action: "fix",
+        fix: "authorize-rootless-socket",
+        socketRequest,
+      }),
+    ).toEqual({
+      action: "fix",
+      fix: "authorize-rootless-socket",
+      socketRequest,
+    });
+    expect(() =>
+      operationsRequestSchema.parse({
+        action: "fix",
+        fix: "authorize-rootless-socket",
+      }),
+    ).toThrow();
+    expect(() =>
+      operationsRequestSchema.parse({
+        action: "fix",
+        fix: "authorize-rootless-socket",
+        socketRequest: "not-a-digest",
+      }),
+    ).toThrow();
+    expect(() =>
+      operationsRequestSchema.parse({
+        action: "fix",
+        fix: "revoke-rootless-socket",
+        socketRequest,
+      }),
+    ).toThrow();
+    expect(
+      operationsRequestSchema.parse({
+        action: "fix",
+        fix: "revoke-rootless-socket",
+      }),
+    ).toEqual({ action: "fix", fix: "revoke-rootless-socket" });
+  });
+
   it("requires the matching script or process target and rejects extras", () => {
     expect(() =>
       operationsRequestSchema.parse({ action: "run", command: "node-run" }),
@@ -255,7 +296,7 @@ describe("terminalRequestSchema", () => {
 });
 
 describe("backupRequestSchema", () => {
-  it("accepts create, delete, and restore with valid identifiers", () => {
+  it("accepts create, delete, restore, and recovery with valid identifiers", () => {
     expect(
       backupRequestSchema.parse({
         action: "create",
@@ -279,11 +320,17 @@ describe("backupRequestSchema", () => {
         scope: "files",
       }),
     ).toEqual({ action: "restore", id: "20260712-153000", scope: "files" });
+    expect(
+      backupRequestSchema.parse({ action: "recover", id: "20260712-153000" }),
+    ).toEqual({ action: "recover", id: "20260712-153000" });
   });
 
   it("rejects bad ids, database names, scopes, and extra fields", () => {
     expect(() =>
       backupRequestSchema.parse({ action: "delete", id: "../etc/passwd" }),
+    ).toThrow();
+    expect(() =>
+      backupRequestSchema.parse({ action: "recover", id: "../etc/passwd" }),
     ).toThrow();
     expect(() =>
       backupRequestSchema.parse({

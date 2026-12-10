@@ -1,0 +1,778 @@
+import { getPolicySetting, policyActionsForTool, policyControlId } from "./access-policy.mjs";
+
+const escapeHtml = (value) =>
+  String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+
+const pathPart = (value) => encodeURIComponent(String(value ?? ""));
+
+const safeHttps = (value) => {
+  try {
+    const url = new URL(String(value || ""));
+    return url.protocol === "https:" && !url.username && !url.password
+      ? url.toString()
+      : "";
+  } catch {
+    return "";
+  }
+};
+
+const managerUrl = (connection) => {
+  const origin = safeHttps(connectionOrigin(connection));
+  if (!origin || !connection?.id) return "";
+  const url = new URL("/api/auth/panelavo/start", origin);
+  url.searchParams.set("connection", String(connection.id));
+  return url.toString();
+};
+
+const cloudOrigin = "https://panelavo.cloud";
+const socialDescription =
+  "Connect your Panelavo servers, see their status, and manage access from one private account.";
+
+const formatDate = (value) => {
+  if (!value) return "Never";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return escapeHtml(value);
+  return escapeHtml(
+    new Intl.DateTimeFormat("en-GB", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "UTC",
+    }).format(date) + " UTC",
+  );
+};
+
+const icon = (name, className = "") => {
+  const paths = {
+    boxes:
+      '<path d="M12 2 3.5 6.5v9L12 20l8.5-4.5v-9L12 2Z"/><path d="m3.8 6.7 8.2 4.4 8.2-4.4M12 11.1V20"/>',
+    shield:
+      '<path d="M12 3 4.5 6v5.4c0 4.4 3.1 7.7 7.5 9.6 4.4-1.9 7.5-5.2 7.5-9.6V6L12 3Z"/><path d="m9.2 12 1.8 1.8 4-4"/>',
+    history:
+      '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
+    arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    check: '<path d="m5 12 4 4L19 6"/>',
+    server:
+      '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/>',
+    people:
+      '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+    globe:
+      '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/>',
+    file: '<path d="M6 2h8l4 4v16H6z"/><path d="M14 2v5h5M9 13h6M9 17h6"/>',
+    terminal:
+      '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M12 15h5"/>',
+    logs: '<path d="M4 5h16M4 10h16M4 15h10M4 20h7"/>',
+    pencil: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/>',
+    chat: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2v-9.5A8.5 8.5 0 0 1 10.5 4h2A8.5 8.5 0 0 1 21 11.5Z"/><path d="M7 10h9M7 14h6"/>',
+    external: '<path d="M14 3h7v7M21 3l-9 9M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"/>',
+    search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+    settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="currentColor"/><circle cx="15" cy="17" r="3" fill="currentColor"/>',
+    key: '<circle cx="8" cy="15" r="5"/><path d="m11.5 11.5 8-8M16 7l3 3M18 5l3 3"/>',
+    chevron: '<path d="m8 5 7 7-7 7"/>',
+    copy: '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/>',
+    logout: '<path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M14 8l4 4-4 4M8 12h13"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
+    sparkle: '<path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4L12 3Z"/>',
+    refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 6a8 8 0 0 1 13 2M4.9 16a8 8 0 0 0 13 2"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
+    close: '<path d="m6 6 12 12M18 6 6 18"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
+    link: '<path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0M16 8l1-1a4 4 0 0 1 6 6l-5 5a4 4 0 0 1-6 0"/>',
+    eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  };
+  return `<svg class="icon ${escapeHtml(className)}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name] ?? paths.boxes}</svg>`;
+};
+
+const brand = () => `<a class="brand" href="/" aria-label="Panelavo Cloud home">
+  <span class="brand-mark">${icon("boxes")}</span><span>panelavo<span class="brand-dot">.cloud</span></span>
+</a>`;
+
+const layout = ({
+  title,
+  description,
+  body,
+  nav = "public",
+  bodyClass = "",
+  csrf = "",
+  account,
+  navActive = "",
+}) => `<!doctype html>
+<html lang="en"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>${escapeHtml(title)} · Panelavo Cloud</title>
+  <meta name="description" content="${escapeHtml(description)}">
+  <meta name="application-name" content="Panelavo Cloud">
+  <meta name="theme-color" content="#168447">
+  ${nav === "dashboard" || ["Sign in", "Create account", "Review server access", "Approve app access"].includes(title) ? '<meta name="robots" content="noindex,nofollow">' : ""}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Panelavo Cloud">
+  <meta property="og:title" content="Panelavo Cloud · Your servers. One clear view.">
+  <meta property="og:description" content="${socialDescription}">
+  <meta property="og:url" content="${cloudOrigin}/">
+  <meta property="og:image" content="${cloudOrigin}/branding/social-preview.png?v=199">
+  <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Panelavo Cloud · Your servers. One clear view.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Panelavo Cloud · Your servers. One clear view.">
+  <meta name="twitter:description" content="${socialDescription}">
+  <meta name="twitter:image" content="${cloudOrigin}/branding/social-preview.png?v=199">
+  <link rel="icon" href="/branding/favicon.svg?v=199" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico?v=199" sizes="16x16 32x32 48x48">
+  <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=199" sizes="180x180">
+  <link rel="manifest" href="/site.webmanifest?v=199">
+  <link rel="stylesheet" href="/styles.css?v=cloud-201">
+  <script src="/app.js?v=cloud-196-final" defer></script>
+</head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header${nav === "dashboard" ? " app-header" : ""}"><div class="header-inner">${brand()}
+    <nav class="${nav === "dashboard" ? "workspace-nav" : "public-nav"}" aria-label="Main navigation">
+      ${
+        nav === "dashboard"
+          ? [["servers", "Servers", "server"], ["chatgpt", "ChatGPT", "chat"], ["account", "Account", "user"]].map(([key, label, glyph]) => `<a class="nav-link" href="/${key}"${navActive === key ? ' aria-current="page"' : ""}>${icon(glyph)}<span>${label}</span></a>`).join("") + `<span class="nav-spacer"></span>${account?.role === "owner" ? `<a class="nav-link" href="/admin"${navActive === "admin" ? ' aria-current="page"' : ""}>${icon("settings")}<span>Admin</span></a>` : ""}<a class="nav-account" href="/account"><span class="avatar">${escapeHtml(String(account?.displayName || account?.username || "P").slice(0, 1).toUpperCase())}</span><span>${escapeHtml(account?.displayName || account?.username || "Account")}</span></a><form method="post" action="/logout" class="inline-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="link-button" type="submit">${icon("logout")}<span>Sign out</span></button></form>`
+          : '<a href="/chatgpt">ChatGPT</a><a href="/privacy">Privacy</a><a href="/signup">Create account</a><a class="button button-small" href="/login">Sign in</a>'
+      }
+    </nav>
+  </div></header>
+  <main id="main" class="${escapeHtml(bodyClass)}">${body}</main>
+  <footer><div class="footer-inner"><span>Panelavo Cloud</span><span>${icon("shield")} Your account. Your permissions.</span><span><a href="https://db-ip.com" rel="noreferrer">IP data: DB-IP</a> · <a href="/privacy">Privacy</a></span></div></footer>
+</body></html>`;
+
+export function renderHome() {
+  return layout({
+    title: "Your Panelavo servers in one place",
+    description:
+      "Optional Panelavo server history and user-authorized management from one private account.",
+    body: `<section class="hero"><div class="hero-copy">
+      <span class="eyebrow">Panelavo Cloud</span>
+      <h1>Every Panelavo server, one clear view.</h1>
+      <p class="lede">Find a server by IP or region, check its version, and open its manager with the local account you linked.</p>
+      <div class="hero-actions"><a class="button" href="/signup">Create account ${icon("arrow")}</a><a class="button button-quiet" href="/login">Sign in</a></div>
+      <a class="trust-line" href="/privacy">${icon("shield")} Private by design · see what is stored</a>
+    </div><div class="boundary-card connection-visual" aria-label="How a Panelavo connection works">
+      <div class="boundary-head"><span class="status-dot"></span><span>Connected with your approval</span></div>
+      <div class="flow"><div class="flow-node">${icon("server")}<span>Server</span></div><div class="flow-arrow"><span>Local approval</span><strong>→</strong></div><div class="flow-node cloud">${icon("shield")}<span>Panelavo</span></div></div>
+      <div class="boundary-rule"><span>${icon("check")}</span><p><strong>Live local permissions</strong><br>Your server remains the authority.</p></div>
+      <div class="boundary-rule"><span>${icon("lock")}</span><p><strong>No server password stored</strong><br>Connections use encrypted delegated access.</p></div>
+    </div></section>
+    <section class="feature-band" aria-labelledby="why"><div><span class="eyebrow">The essentials</span><h2 id="why">Less hunting. More control.</h2></div>
+      <div class="feature-grid"><article><span class="section-icon">${icon("server")}</span><h3>Servers at a glance</h3><p>IP, editable label, estimated region, version and connection status.</p></article><article><span class="section-icon">${icon("history")}</span><h3>Useful history</h3><p>See registrations, reports and Panelavo version changes.</p></article><article><span class="section-icon">${icon("shield")}</span><h3>Your permission boundary</h3><p>Every action follows the linked local account’s current permissions.</p></article></div>
+    </section>`,
+  });
+}
+
+export function renderPrivacy() {
+  return layout({
+    title: "Privacy",
+    description:
+      "The exact information Panelavo Cloud stores for optional installation registration.",
+    body: `<section class="page-shell narrow"><span class="eyebrow">Privacy</span><h1 class="page-heading">Clear boundaries, by design.</h1><p class="page-subtitle">Registration is optional. Panelavo keeps working when Cloud is disconnected or unavailable.</p>
+      <div class="metric-strip privacy-summary" aria-label="Privacy summary"><div class="metric-item"><span class="section-icon">${icon("server")}</span><strong>Small metadata record</strong><span>IP, version and report times</span></div><div class="metric-item"><span class="section-icon">${icon("lock")}</span><strong>No server password</strong><span>Credentials stay on the server</span></div><div class="metric-item"><span class="section-icon">${icon("shield")}</span><strong>Live permissions</strong><span>Your server remains authoritative</span></div></div>
+      <div class="section-card privacy-card"><div class="section-heading"><span class="section-icon">${icon("server")}</span><div><h2>Registration data</h2><p>What an enabled installation reports.</p></div></div><ul class="check-list"><li>A random installation ID created locally</li><li>The server’s public IP address</li><li>The installed Panelavo version</li><li>Registration and report times</li></ul>
+      <details><summary>Dashboard notes and estimated region</summary><h3>Information the dashboard owner may add</h3><p>A client name, internal reference, contact details and support notes. These are entered in the private dashboard; the client server does not send them.</p><h3>Estimated server region</h3><p>Panelavo Cloud estimates a broad geographic region from the reported public server IP using a bundled DB-IP City Lite database. The lookup runs locally: the server IP is not sent to DB-IP or another geolocation service. This is an IP estimate and does not verify a datacenter or precise physical location. <a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a>.</p></details>
+      <details><summary>What passive registration does not collect</summary><p>Passive registration does not receive CloudPanel accounts, users, passwords, sessions, SSH keys, API tokens, website lists, website files, domains, server specifications, logs or environment values.</p></details>
+      <details><summary>Optional server management</summary><p>Open manager starts the selected server’s Panelavo login in a new browser tab. That server verifies the exact cloud connection and linked local identity, then applies its normal permissions and MFA. The manager is never embedded in Panelavo Cloud, and Panelavo Cloud cannot read its password or native session cookie. Cloud retains the encrypted, user-authorized OAuth connection for account linking and metadata. A linked native manager may separately receive a read-only credential to show the account’s connected servers in its Switch server menu. The native server encrypts it locally, while Cloud stores only its hash; it expires with the Cloud session within 12 hours and cannot open manager sessions or authorize SSH and terminal commands. Cloud receives no local CloudPanel or root password. Separately requested Cloud SSH stores an encrypted private key and requires native website approval before use.</p></details>
+      <details><summary>Optional ChatGPT connection</summary><p>Connecting the Panelavo plugin authorizes the app to use this account’s currently connected servers and servers added later. Each request uses that server’s live local permissions. ChatGPT receives the server metadata and results of requested website tools, which may include files, logs or other website information. It never receives the stored delegation tokens, local passwords, native browser sessions or Cloud SSH private keys. App bearer credentials are stored only as hashes, expire after 15 minutes, and use rotating refresh credentials for a connection lasting up to 30 days. Disconnect the app on the ChatGPT page to revoke access without disconnecting your servers. Changing the Cloud account password also invalidates app access.</p></details>
+      <details><summary>Optional issue reports and suggestions</summary><p>AI clients may submit concise bug reports, Panelavo limitations, and improvement suggestions during work, unless you ask them not to. These reports store the submitted title, description, reproduction steps, expected and actual behavior, workaround, tool/client/version details, account or installation identity, optional connected server ID, and submission time. The Panelavo service owner can read them in the private Admin inbox. Reports are separate from passive metadata reporting and do not automatically collect files, logs, environment values or conversation history. Clients must omit secrets; common credential patterns are also redacted before storage. Disconnecting an app or installation stops new reports but does not erase reports already submitted.</p></details>
+      <details><summary>Registration, owner visibility and removal</summary><h3>Passive registration remains separate</h3><p>Metadata-only registration reports an installation ID, public server IP, version and timestamps. It grants no server capability. The account owner can disconnect cloud management separately from passive reporting.</p><h3>Owner visibility</h3><p>The service owner may see account and server metadata for support and operations. That overview does not provide the owner with another user’s delegated server access.</p><h3>Control and removal</h3><p>Users can disconnect an authorized server and change their Panelavo Cloud password. Passive registration can also be disconnected independently.</p></details></div>
+    </section>`,
+  });
+}
+
+const policyLabel = (mode) => mode === "allow" ? "Permitted" : mode === "block" ? "Blocked" : "Ask";
+
+const policyToolGroups = [
+  ["Websites", [
+    ["panelavo_get_installation_identity", "Read installation identity"], ["panelavo_whoami", "Read linked local account"], ["panelavo_list_sites", "List websites"], ["panelavo_get_site", "Read website overview"], ["panelavo_get_site_section", "Read a website area"], ["panelavo_get_site_domains", "Read domains"], ["panelavo_get_site_dns", "Read DNS"], ["panelavo_list_linked_services", "List linked services"], ["panelavo_get_site_uptime", "Read uptime"], ["panelavo_get_site_creation_options", "Read creation options"], ["panelavo_create_site", "Create website"], ["panelavo_update_site", "Update website"], ["panelavo_delete_site", "Delete website"], ["panelavo_manage_site_section", "Manage website area"], ["panelavo_manage_site_domains", "Manage domains"], ["panelavo_point_site_dns", "Change DNS"], ["panelavo_create_linked_service", "Create linked service"], ["panelavo_list_project_ports", "List project ports"], ["panelavo_create_project_endpoint", "Create project endpoint"], ["panelavo_update_project_endpoint", "Update project endpoint"], ["panelavo_verify_project_endpoint", "Verify project endpoint"], ["panelavo_delete_project_endpoint", "Delete project endpoint"],
+  ]],
+  ["Files, releases and operations", [
+    ["panelavo_list_files", "List files"], ["panelavo_read_file", "Read file"], ["panelavo_write_file", "Write file"], ["panelavo_upload_file", "Upload file"], ["panelavo_read_site_log", "Read website log"], ["panelavo_execute_terminal_command", "Run terminal command"], ["panelavo_restart_site", "Restart website"], ["panelavo_begin_artifact_upload", "Begin artifact upload"], ["panelavo_upload_artifact_chunk", "Upload artifact chunk"], ["panelavo_get_artifact_upload", "Read artifact upload"], ["panelavo_delete_artifact_upload", "Delete artifact upload"], ["panelavo_deploy_site", "Deploy website"], ["panelavo_deploy_artifact_release", "Deploy artifact release"], ["panelavo_list_site_releases", "List releases"], ["panelavo_rollback_site_release", "Roll back release"], ["panelavo_diagnose_site_proxy", "Diagnose website proxy"], ["panelavo_run_site_recovery", "Run website recovery"], ["panelavo_run_site_operation", "Run website operation"], ["panelavo_start_site_job", "Start background job"], ["panelavo_get_site_job", "Read background job"], ["panelavo_list_site_jobs", "List site jobs"], ["panelavo_cancel_site_job", "Cancel background job"],
+  ]],
+  ["Automation, backups and datastores", [
+    ["panelavo_get_site_automation", "Read website automation"], ["panelavo_configure_site_uptime", "Configure uptime"], ["panelavo_configure_deploy_hooks", "Configure deploy hooks"], ["panelavo_configure_backup_schedule", "Configure backup schedule"], ["panelavo_configure_offsite_backup", "Configure off-site backup"], ["panelavo_manage_offsite_backup", "Manage off-site backup"], ["panelavo_create_backup", "Create backup"], ["panelavo_inspect_lancedb", "Inspect LanceDB"], ["panelavo_create_lancedb_snapshot", "Create datastore snapshot"], ["panelavo_restore_lancedb_snapshot", "Restore datastore snapshot"],
+  ]],
+  ["Server administration", [
+    ["panelavo_get_server_information", "Read server information"], ["panelavo_get_server_resources", "Read server resources"], ["panelavo_list_users", "List server users"], ["panelavo_manage_user", "Manage server user"], ["panelavo_get_panel_settings", "Read panel settings"], ["panelavo_update_panel_settings", "Change panel settings"], ["panelavo_test_notifications", "Test notifications"], ["panelavo_get_update_status", "Check updates"], ["panelavo_install_update", "Install update"], ["panelavo_get_vpn", "Read VPN"], ["panelavo_manage_vpn", "Manage VPN"], ["panelavo_read_audit_log", "Read audit log"],
+  ]],
+  ["Account SSH", [["panelavo_ssh_command", "Run authorized SSH command"]]],
+];
+
+const renderPolicyToolOptions = () => policyToolGroups.map(([group, tools]) => `<optgroup label="${escapeHtml(group)}">${tools.map(([tool, label]) => `<option value="${escapeHtml(tool)}">${escapeHtml(label)}</option>`).join("")}</optgroup>`).join("");
+
+const sshRiskWarning = `<div class="ssh-risk" data-ssh-risk><label><input type="checkbox" name="acknowledgeSshRisk" value="1"> I understand that commands have this Unix account’s full access; root or passwordless sudo can make unrestricted system changes beyond finer website tool boundaries.</label></div>`;
+const policyName = (tool) => ({ $read: "Ordinary reads", $write: "Changes", $sensitive: "Sensitive actions", $ssh: "Account SSH" })[tool] || policyToolGroups.flatMap(([, tools]) => tools).find(([name]) => name === tool)?.[1] || tool;
+const modeControl = (mode, label) => `<fieldset class="policy-modes"><legend class="sr-only">${escapeHtml(label)} access</legend><div class="segmented-control">${["allow", "ask", "block"].map((item) => `<label><input type="radio" name="mode" value="${item}"${item === mode ? " checked" : ""} required><span>${icon(item === "allow" ? "check" : item === "block" ? "close" : "bell")}${policyLabel(item)}</span></label>`).join("")}</div></fieldset>`;
+const renderPolicyForm = ({ csrf, serverId = "account", tool, action = "", mode = "ask", label, description = "", glyph = "shield", setting = null, focusTarget = false }) => {
+  const focusId = focusTarget ? policyControlId({ serverId: serverId === "account" ? null : serverId, tool, action: action || null }) : "";
+  return `<form method="post" action="/chatgpt/access-policy" class="access-card" data-policy-form${focusId ? ` id="${escapeHtml(focusId)}" data-policy-focus="${escapeHtml(focusId)}" tabindex="-1"` : ""}><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="serverId" value="${escapeHtml(serverId)}"><input type="hidden" name="tool" value="${escapeHtml(tool)}"><input type="hidden" name="action" value="${escapeHtml(action)}"><strong>${icon(glyph)} ${escapeHtml(label)}</strong>${description ? `<span>${escapeHtml(description)}</span>` : ""}${setting ? `<small class="policy-source">${escapeHtml(inheritedPolicyLabel(setting, serverId === "account" ? null : serverId))}</small>` : ""}${modeControl(mode, label)}${tool === "$ssh" || tool === "panelavo_ssh_command" ? sshRiskWarning : ""}<div class="policy-save"><small data-unsaved hidden>Unsaved changes</small>${setting?.exactOverride ? '<button class="text-button" type="submit" name="operation" value="reset" formnovalidate>Use inherited</button>' : ""}<button class="button button-small button-quiet" type="submit">Save</button></div></form>`;
+};
+
+const categoryName = (category) => ({ read: "Ordinary reads", write: "Changes", sensitive: "Sensitive actions", ssh: "Account SSH", unknown: "New or unclassified actions" })[category] || "App access";
+
+export const inheritedPolicyLabel = (setting, serverId) => {
+  if (!setting?.inherited) return `Custom · ${policyLabel(setting?.mode)}`;
+  const inherited = setting?.policy;
+  if (!inherited) return `Inherited · ${policyLabel(setting?.mode)} built-in default`;
+  const scope = inherited.serverId ? (inherited.serverId === serverId ? "server" : "another server") : "account";
+  const source = inherited.tool?.startsWith("$") ? policyName(inherited.tool) : policyName(inherited.tool || "");
+  return `Inherited · ${policyLabel(setting.mode)} from ${scope} ${source}`;
+};
+
+const policyBinding = ({ csrf, serverId, tool, action = "" }) => `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="serverId" value="${escapeHtml(serverId ?? "account")}"><input type="hidden" name="tool" value="${escapeHtml(tool)}"><input type="hidden" name="action" value="${escapeHtml(action)}">`;
+
+const actionLabel = (action) => {
+  const title = (value) => String(value || "").split("-").filter(Boolean).map((part) => ({ ssl: "SSL", dns: "DNS", vpn: "VPN", ssh: "SSH", ftp: "FTP", ip: "IP", www: "www" })[part] || `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`).join(" ");
+  const parts = String(action || "").split(/[:./]/).filter(Boolean);
+  return parts.length > 1 ? `${title(parts.slice(0, -1).join("-"))} · ${title(parts.at(-1))}` : title(parts[0]);
+};
+
+const renderAdvancedPolicyControl = ({ csrf, serverId = null, tool, action = "", label, setting, search = "", actionRow = false }) => {
+  const binding = policyBinding({ csrf, serverId, tool, action });
+  const focusId = policyControlId({ serverId, tool, action: action || null });
+  const reset = setting.exactOverride ? `<form method="post" action="/chatgpt/access-policy" class="policy-reset-form" data-policy-reset>${binding}<input type="hidden" name="operation" value="reset"><button class="text-button" type="submit">Use inherited setting</button></form>` : "";
+  return `<div class="advanced-policy-row${actionRow ? " advanced-operation-row" : ""}" id="${escapeHtml(focusId)}" data-policy-focus="${escapeHtml(focusId)}" tabindex="-1" data-filter-item data-search="${escapeHtml(search || `${label} ${tool} ${action}`)}"><div class="advanced-policy-name"><strong>${escapeHtml(label)}</strong><small>${escapeHtml(inheritedPolicyLabel(setting, serverId))}</small></div><form method="post" action="/chatgpt/access-policy" class="advanced-policy-form" data-policy-form>${binding}${modeControl(setting.mode, label)}${tool === "panelavo_ssh_command" ? sshRiskWarning : ""}<div class="advanced-policy-actions"><small data-unsaved hidden>Unsaved changes</small><button class="button button-small button-quiet" type="submit">Save</button></div></form>${reset}</div>`;
+};
+
+const renderAdvancedPolicyTool = ({ account, csrf, policies, serverId = null, tool, label }) => {
+  const actions = policyActionsForTool(tool);
+  const toolSetting = getPolicySetting({ policies, accountId: account.id, serverId, tool });
+  const toolRow = renderAdvancedPolicyControl({ csrf, serverId, tool, label, setting: toolSetting, search: `${label} ${tool} ${actions.join(" ")}` });
+  if (!actions.length) return `<div class="advanced-tool-block">${toolRow}</div>`;
+  const rows = actions.map((action) => renderAdvancedPolicyControl({ csrf, serverId, tool, action, label: actionLabel(action), setting: getPolicySetting({ policies, accountId: account.id, serverId, tool, action }), search: `${label} ${tool} ${action} ${actionLabel(action)}`, actionRow: true })).join("");
+  return `<div class="advanced-tool-block">${toolRow}<details class="advanced-operation-group" data-filter-group><summary><strong>Operations</strong><span>${actions.length}</span></summary><div class="advanced-operation-list">${rows}</div></details></div>`;
+};
+
+const renderAdvancedPermissions = ({ account, csrf, policies, serverId = null }) => {
+  const total = policyToolGroups.reduce((count, [, tools]) => count + tools.length, 0);
+  const operationTotal = policyToolGroups.reduce((count, [, tools]) => count + tools.reduce((sum, [tool]) => sum + policyActionsForTool(tool).length, 0), 0);
+  return `<details class="advanced-permissions"><summary><span>${icon("settings")} <strong>Advanced permissions</strong><small>Set every feature separately</small></span><span class="policy-count">${total} features</span></summary><div class="advanced-permissions-body" data-filter-scope><div class="advanced-permissions-intro"><p>These exact feature settings take priority over the four defaults above. Sensitive arguments can still use the Sensitive actions rule until you save an exact feature setting; live server rights, Blocked rules, and required account enrollment always apply.</p><label class="advanced-policy-search"><span class="sr-only">Search advanced permissions</span>${icon("search")}<input type="search" placeholder="Search features or operations" data-filter-input autocomplete="off"></label><small class="advanced-policy-result"><span data-filter-count>${total + operationTotal}</span> settings</small></div><div class="advanced-policy-groups">${policyToolGroups.map(([group, tools]) => `<details class="advanced-policy-group" data-filter-group><summary><strong>${escapeHtml(group)}</strong><span>${tools.length} features</span></summary><div class="advanced-policy-list">${tools.map(([tool, label]) => renderAdvancedPolicyTool({ account, csrf, policies, serverId, tool, label })).join("")}</div></details>`).join("")}</div><div class="empty-state advanced-policy-empty" data-filter-empty hidden><p>No matching features or operations.</p></div></div></details>`;
+};
+
+const renderAccountSshCard = (model, csrf) => {
+  const connection = model.connection || { id: model.connectionId };
+  const authorizations = Array.isArray(model.authorizations) ? model.authorizations : [];
+  const renderAuthorization = (authorization) => {
+    const status = authorization.status || "unknown";
+    const connected = model.active && ["approved", "active"].includes(status);
+    const title = connected ? "Connected" : status === "pending" ? "Awaiting approval" : status === "revocation_pending" ? "Key cleanup pending" : status.replaceAll("_", " ");
+    const approvalUrl = safeHttps(authorization.approvalUrl);
+    return `<div class="ssh-row"><span class="section-icon">${icon("terminal")}</span><div class="ssh-account"><strong>${escapeHtml(authorization.unixUser || "Unix account")}</strong><small>${connected ? "Commands follow your app permissions" : !model.active ? "Server disconnected · cleanup may be pending" : "Native server approval applies"}</small></div><span class="status-chip ${connected ? "status-active" : ["pending", "revocation_pending"].includes(status) ? "status-warning" : "status-neutral"}">${escapeHtml(title)}</span>${approvalUrl ? `<a class="button button-small" href="${escapeHtml(approvalUrl)}" target="_blank" rel="noopener noreferrer">Review on server ${icon("external")}</a>` : ""}${model.active && authorization.id && !["revoked", "denied"].includes(status) ? `<form method="post" action="/chatgpt/ssh" class="inline-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="connectionId" value="${escapeHtml(connection.id)}"><input type="hidden" name="authorizationId" value="${escapeHtml(authorization.id)}"><button class="icon-button" name="operation" value="refresh" aria-label="Refresh SSH status for ${escapeHtml(serverTitle(connection))}" title="Refresh status">${icon("refresh")}</button><button class="button button-small button-quiet" name="operation" value="revoke">Revoke</button></form>` : ""}</div>`;
+  };
+  const historic = authorizations.filter((item) => ["revoked", "denied"].includes(item.status));
+  const current = authorizations.filter((item) => !historic.includes(item));
+  const canRequest = model.active && !authorizations.some((item) => ["pending", "approved", "active", "revocation_pending"].includes(item.status));
+  return `<article class="section-card"><div class="section-heading"><span class="section-icon">${icon("server")}</span><div><h3>${escapeHtml(serverTitle(connection))}</h3><p>${escapeHtml(connection.region || "Region unavailable")}</p></div></div>${current.map(renderAuthorization).join("")}${canRequest ? `<form method="post" action="/chatgpt/ssh" class="ssh-enroll"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="connectionId" value="${escapeHtml(connection.id)}"><input type="hidden" name="operation" value="request"><label>Unix account<input name="unixUser" maxlength="64" placeholder="e.g. root" required></label><button class="button button-small" type="submit">Connect SSH ${icon("arrow")}</button></form>` : ""}${historic.length ? `<details class="ssh-history"><summary>Previous connections (${historic.length})</summary>${historic.map(renderAuthorization).join("")}</details>` : ""}</article>`;
+};
+
+export function renderChatgpt({ account, csrf = "", grants = [], connections = [], policies = [], policyEvents = [], accountSsh = [], disconnected = false, saved = false, policyError = "", sshMessage = "" } = {}) {
+  const pluginUrl = "https://chatgpt.com/plugins/plugin_asdk_app_6ad9e642f51c81918c03b0400228f5dc";
+  const scopedPolicies = account ? policies.map((item) => item.accountId ? item : { ...item, accountId: account.id }) : [];
+  const policySetting = (serverId, tool, action = null) => getPolicySetting({ policies: scopedPolicies, accountId: account?.id, serverId, tool, action });
+  const activeSsh = accountSsh.filter((model) => model.active && model.authorizations?.some((item) => ["approved", "active"].includes(item.status))).length;
+  const orbit = `<div class="integration-orbit" aria-hidden="true">${icon("chat")}${icon("server")}${icon("shield")}</div>`;
+  const openPlugin = `<a class="button" href="${pluginUrl}" target="_blank" rel="noopener noreferrer">Open in ChatGPT ${icon("external")}</a>`;
+  const setupHelp = `<details class="help-details"><summary>${icon("info")} Connection &amp; privacy</summary><ol><li>Open the private Panelavo plugin in a ChatGPT account with access.</li><li>Choose Connect, sign in to Panelavo, and review app access.</li><li>Ask about your servers, then select one to work on.</li></ol><p>Future connected servers are included. Each action follows the linked account’s live server permissions and your Cloud policies. Blocked actions stay blocked, while Ask tells ChatGPT to ask you in the conversation before invoking an action. Passwords, MFA, recovery material and credential entry stay in the native browser. ChatGPT never receives local passwords or stored SSH private keys.</p><a href="/privacy">Read the privacy details ${icon("arrow")}</a></details>`;
+  const defaultCards = [
+    ["$read", "Ordinary reads", "Server and website information.", "eye"],
+    ["$write", "Changes", "Files, releases and website operations.", "pencil"],
+    ["$sensitive", "Sensitive actions", "Administration and sensitive information.", "shield"],
+    ["$ssh", "Account SSH", "Blocked until an exact Unix account is connected.", "terminal"],
+  ].map(([tool, label, description, glyph]) => {
+    const setting = policySetting(null, tool);
+    return renderPolicyForm({ csrf, tool, label, description, glyph, mode: setting.mode, setting, focusTarget: true });
+  }).join("");
+  const serverPolicies = connections.map((connection) => {
+    const overrides = scopedPolicies.filter((item) => item.serverId === connection.id);
+    const actionOverrides = overrides.filter((item) => item.action);
+    const serverDefaults = [
+      ["$read", "Ordinary reads", "Server and website information.", "eye"],
+      ["$write", "Changes", "Files, releases and website operations.", "pencil"],
+      ["$sensitive", "Sensitive actions", "Administration and sensitive information.", "shield"],
+      ["$ssh", "Account SSH", "Requires an approved Unix account.", "terminal"],
+    ].map(([tool, label, description, glyph]) => {
+      const setting = policySetting(connection.id, tool);
+      return renderPolicyForm({ csrf, serverId: connection.id, tool, label, description, glyph, mode: setting.mode, setting, focusTarget: true });
+    }).join("");
+    return `<details class="server-policy-row"><summary class="server-policy-summary"><span class="section-icon">${icon("server")}</span><span class="server-summary-main"><strong>${escapeHtml(serverTitle(connection))}</strong><span class="server-summary-meta">${escapeHtml(connection.region || "Region unavailable")} · ${escapeHtml(connection.remoteUser?.username || "Linked account")}</span></span><span class="policy-count">${overrides.length ? `${overrides.length} overrides` : "Uses defaults"}</span></summary>
+      <div class="server-defaults"><div class="subsection-heading"><div><strong>Server defaults</strong><small>Override the account defaults for this server.</small></div></div><div class="access-grid">${serverDefaults}</div></div>
+      ${renderAdvancedPermissions({ account, csrf, policies: scopedPolicies, serverId: connection.id })}
+      ${actionOverrides.length ? `<details class="saved-action-overrides"><summary>Saved operation overrides <span class="policy-count">${actionOverrides.length}</span></summary><div class="access-grid override-list">${actionOverrides.map((item) => renderPolicyForm({ csrf, serverId: connection.id, tool: item.tool, action: item.action || "", mode: item.mode, label: policyName(item.tool), description: `Operation: ${item.action}`, setting: policySetting(connection.id, item.tool, item.action) })).join("")}</div></details>` : ""}
+      <details class="help-details"><summary>${icon("plus")} Add an action override</summary><form method="post" action="/chatgpt/access-policy" class="stack-form" data-policy-form><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="serverId" value="${escapeHtml(connection.id)}"><label>Feature<select name="tool" required>${renderPolicyToolOptions()}</select></label><label>Operation <span class="field-hint">Optional</span><input name="action" maxlength="80" placeholder="e.g. update or delete"></label>${modeControl("ask", "Feature")}${sshRiskWarning}<div class="policy-save"><small data-unsaved hidden>Unsaved changes</small><button class="button button-small" type="submit">Save override</button></div></form></details>
+      <details class="help-details"><summary>${icon("shield")} Administration consent</summary><p>Renew on the native server when this connection needs permission-controlled administration. The local account must still have the required role.</p><form method="post" action="/servers/connect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="origin" value="${escapeHtml(connection.origin)}"><input type="hidden" name="administration" value="1"><button class="button button-small button-quiet" type="submit">Renew administration consent ${icon("external")}</button></form></details></details>`;
+  }).join("");
+  const eventTitles = { "app.policy_changed": "Permission updated", "app.policy_reset": "Permission reset", "app.connection_removed": "App connection removed", "app.approval_requested": "Approval requested", "app.approval_approved": "Request approved", "app.approval_denied": "Request blocked", "app.approval_expired": "Approval expired", "app.approval_consumed": "Approved action used" };
+  const events = policyEvents.map((item) => {
+    const server = connections.find((connection) => connection.id === (item.serverId || item.connectionId));
+    const title = eventTitles[item.type] || String(item.type || "Activity").replace(/^app\./, "").replaceAll("_", " ");
+    return `<li class="activity-item"><span class="activity-icon">${icon(item.type?.includes("policy") ? "settings" : "shield")}</span><div class="activity-content"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(item.tool ? policyName(item.tool) : "App access")}${item.action ? ` · ${escapeHtml(item.action)}` : ""}${server ? ` · ${escapeHtml(serverTitle(server))}` : ""}</small></div><time>${formatDate(item.at)}</time></li>`;
+  }).join("");
+  return layout({
+    title: "ChatGPT", description: "Manage Panelavo in ChatGPT, app permissions and authorized SSH connections.",
+    nav: account ? "dashboard" : "public", navActive: "chatgpt", account, csrf, bodyClass: account ? "dashboard-main" : "",
+    body: `<section class="${account ? "dashboard-shell" : "page-shell"}"><div class="dashboard-heading"><div><span class="eyebrow">Integrations</span><h1 class="page-heading">ChatGPT</h1><p class="page-subtitle">Your servers. Your rules.</p></div>${account ? `<a class="button button-quiet" href="/servers">${icon("server")} View servers</a>` : ""}</div>
+      ${disconnected ? '<div class="alert alert-success" role="status">App disconnected.</div>' : ""}${saved ? '<div class="alert alert-success" role="status" data-policy-saved>Permissions saved.</div>' : ""}${policyError ? `<div class="alert alert-error" role="alert">${escapeHtml(policyError)}</div>` : ""}${sshMessage ? `<div class="alert" role="status">${escapeHtml(sshMessage)}</div>` : ""}
+      <div class="integration-hero"><div><span class="integration-icon">${icon("chat")}</span><h2>Panelavo, inside ChatGPT.</h2><p>Work across your connected servers with the permissions you choose.</p><div class="heading-actions">${openPlugin}${account ? `<span class="status-chip ${grants.length ? "status-active" : "status-neutral"}">${grants.length ? "Account connected" : "Ready to connect"}</span>` : '<a class="button button-quiet" href="/login?next=%2Fchatgpt">Sign in with Panelavo</a>'}</div></div>${orbit}</div>
+      ${account ? `<div class="metric-strip" aria-label="Integration summary"><div class="metric-item"><strong>${connections.length}</strong><span>Connected servers</span></div><div class="metric-item"><strong>${grants.length}</strong><span>App connections</span></div><div class="metric-item"><strong>${activeSsh}</strong><span>Servers with SSH</span></div><div class="metric-item"><strong>${policies.filter((item) => item.serverId).length}</strong><span>Server overrides</span></div></div>
+      <div data-tabs><div class="tabs" role="tablist" aria-label="ChatGPT settings">${[["overview", "Overview", "chat"], ["permissions", "Permissions", "shield"], ["ssh", "SSH", "terminal"], ["activity", "Activity", "history"]].map(([key, label, glyph]) => `<a class="tab-button" href="#${key}" role="tab" id="tab-${key}" aria-controls="${key}" aria-selected="${key === "overview"}" data-tab="${key}">${icon(glyph)} ${label}</a>`).join("")}</div>
+      <section class="tab-panel" data-panel="overview" id="overview" role="tabpanel" aria-labelledby="tab-overview"><div class="section-card"><div class="section-heading"><span class="section-icon">${icon("link")}</span><div><h2>Connected apps</h2><p>Disconnect an app to stop its server access.</p></div></div><div class="app-list">${grants.length ? grants.map((grant) => `<article class="app-row"><span class="avatar app-avatar">${icon("chat")}</span><div class="app-meta"><strong>${escapeHtml(grant.clientName || "Connected app")}</strong><small>Connected ${formatDate(grant.createdAt)}</small>${Number(grant.capabilityRevision || 1) < 2 ? '<small class="consent-note">Reconnect this app to review administration and Account SSH access.</small>' : '<small>Website tools · authorized administration · connected SSH</small>'}<details class="app-connection-details"><summary>Connection details</summary><p>Expires ${formatDate(grant.expiresAt)}. Disconnecting leaves server connections and local logins available.</p><form method="post" action="/plugin/oauth/disconnect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="grantId" value="${escapeHtml(grant.id)}"><button class="button button-small button-danger" type="submit">Disconnect app</button></form></details></div><span class="status-chip status-active">Connected</span></article>`).join("") : '<div class="empty-state"><span class="empty-icon">'+icon("chat")+'</span><h3>Connect your first app</h3><p>Open Panelavo in ChatGPT, then choose Connect.</p></div>'}</div></div>
+      <div class="section-card" data-copy-root><div class="section-heading"><span class="section-icon">${icon("sparkle")}</span><div><h2>Start a conversation</h2><p>Copy a prompt, then paste it into ChatGPT.</p></div></div><div class="quick-prompts">${["List my connected servers and their websites.", "Show the status of my servers.", "Help me choose a server to manage."].map((prompt) => `<button type="button" class="prompt-chip" data-copy="${escapeHtml(prompt)}">${icon("copy")}<span data-copy-label>${escapeHtml(prompt)}</span></button>`).join("")}</div><p class="copy-feedback" data-copy-status role="status" aria-live="polite"></p>${setupHelp}</div></section>
+      <section class="tab-panel" data-panel="permissions" id="permissions" role="tabpanel" aria-labelledby="tab-permissions"><div class="section-card"><div class="section-heading"><span class="section-icon">${icon("settings")}</span><div><h2>Default app access</h2><p>For all connected apps. Server and action overrides take priority.</p></div></div><div class="access-grid">${defaultCards}</div>${renderAdvancedPermissions({ account, csrf, policies: scopedPolicies })}<details class="help-details"><summary>${icon("info")} How permissions work</summary><p>Permitted tells ChatGPT to carry out your request without asking again, while still working carefully and asking if something is unclear. Ask tells ChatGPT to ask you in the conversation before invoking the action. Blocked is enforced by Panelavo and prevents execution. These are app instructions, not per-action approval switches. Live local rights, OAuth and administration consent, MFA, and SSH enrollment still apply; these settings cannot grant rights your local account lacks. Unknown actions introduced by updates default to Ask. Local browser actions are unchanged.</p></details></div><div class="section-card"><div class="section-heading"><span class="section-icon">${icon("server")}</span><div><h2>Server overrides</h2><p>Fine-tune a server or individual feature.</p></div></div><div class="server-policy-list">${serverPolicies || '<div class="empty-state"><p>Connect a server to add overrides.</p><a href="/servers">View servers</a></div>'}</div></div></section>
+      <section class="tab-panel" data-panel="ssh" id="ssh" role="tabpanel" aria-labelledby="tab-ssh"><div class="section-card"><div class="section-heading"><span class="section-icon">${icon("key")}</span><div><h2>Account SSH</h2><p>Connect an exact Unix account, then approve its key on the native server.</p></div><a class="button button-small button-quiet" href="#permissions">${icon("settings")} Permissions</a></div><details class="help-details"><summary>${icon("shield")} SSH access &amp; revocation</summary><p>SSH is blocked until enrolled and approved by a live local Super Admin. Commands have the Unix account’s full access; root commands can bypass finer tool restrictions. Cloud stores an encrypted dedicated key and never shows it to ChatGPT. Revocation blocks new commands immediately. Key cleanup can remain pending when a server is unavailable; a running command may continue.</p></details></div><div class="ssh-grid">${accountSsh.length ? accountSsh.map((model) => renderAccountSshCard(model, csrf)).join("") : '<div class="empty-state"><p>No connected servers.</p><a href="/servers">Add a server</a></div>'}</div></section>
+      <section class="tab-panel" data-panel="activity" id="activity" role="tabpanel" aria-labelledby="tab-activity"><div class="section-card"><div class="section-heading"><span class="section-icon">${icon("history")}</span><div><h2>App access activity</h2><p>Recent app requests and permission changes.</p></div></div>${events ? `<ul class="activity-list">${events}</ul>` : '<div class="empty-state"><p>No app activity yet.</p></div>'}</div></section></div>` : `<div class="section-card public-connect">${setupHelp}</div>`}
+    </section>`,
+  });
+}
+
+export function renderLogin({ error, next = "/servers" } = {}) {
+  const returnTo = String(next || "/servers");
+  return layout({
+    title: "Sign in",
+    description: "Sign in to your private Panelavo Cloud account.",
+    bodyClass: "auth-main",
+    body: `<section class="auth-wrap"><div class="auth-card"><span class="auth-icon">${icon("lock")}</span><span class="eyebrow">Panelavo Cloud</span><h1>Welcome back</h1><p>Sign in to open your connected servers.</p>
+      ${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}
+      <form method="post" action="/login" class="stack-form">
+        <input type="hidden" name="next" value="${escapeHtml(returnTo)}">
+        <div class="field-row"><label for="username">Username</label><input id="username" name="username" autocomplete="username" required maxlength="120"></div>
+        <div class="field-row"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
+        <div class="field-row"><label for="mfa-code">Authentication or recovery code <span class="field-hint">When MFA is enabled</span></label><input id="mfa-code" name="mfaCode" autocomplete="one-time-code" inputmode="numeric" maxlength="11"></div>
+        <button class="button button-wide" type="submit">Sign in ${icon("arrow")}</button>
+      </form><p class="form-note">New to Panelavo Cloud? <a href="/signup?next=${encodeURIComponent(returnTo)}">Create an account</a>.</p></div></section>`,
+  });
+}
+
+export function renderSignup({ error, next = "/servers" } = {}) {
+  const returnTo = String(next || "/servers");
+  return layout({
+    title: "Create account",
+    description: "Create your private Panelavo Cloud account.",
+    bodyClass: "auth-main",
+    body: `<section class="auth-wrap"><div class="auth-card"><span class="auth-icon">${icon("people")}</span><span class="eyebrow">Panelavo Cloud</span><h1>Create your account</h1><p>Keep your Panelavo servers together in one private view.</p>
+      ${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}
+      <form method="post" action="/signup" class="stack-form">
+        <input type="hidden" name="next" value="${escapeHtml(returnTo)}">
+        <div class="field-row"><label for="displayName">Your name</label><input id="displayName" name="displayName" autocomplete="name" required maxlength="100"></div>
+        <div class="field-row"><label for="username">Username</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="64"></div>
+        <div class="field-row"><label for="password">Password <span class="field-hint">12+ characters</span></label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="12"></div>
+        <button class="button button-wide" type="submit">Create account ${icon("arrow")}</button>
+      </form><p class="form-note">Already have an account? <a href="/login?next=${encodeURIComponent(returnTo)}">Sign in</a>. Your CloudPanel password is never requested here.</p></div></section>`,
+  });
+}
+
+export function renderAppApproval({ account = {}, csrf = "", opaque = "", approval } = {}) {
+  return layout({
+    title: "Review app action",
+    description: "Approve one exact Panelavo app action.",
+    nav: "dashboard",
+    account,
+    csrf,
+    bodyClass: "auth-main",
+    body: `<section class="auth-wrap"><div class="auth-card authorization-card"><span class="auth-icon">${icon("shield")}</span><span class="eyebrow">One-use app approval</span><h1>${approval ? "Review this exact action" : "Approval unavailable"}</h1>${approval ? `<p><strong>${escapeHtml(approval.clientName || "Connected app")}</strong> requests:</p><p><strong>${escapeHtml(approval.tool)}</strong>${approval.action ? ` · ${escapeHtml(approval.action)}` : ""}</p><p>${escapeHtml(serverTitle(approval.server || {}))} · ${escapeHtml(approval.server?.region || "Region unavailable")}</p>${approval.reviewFields?.length ? `<dl>${approval.reviewFields.map((item) => `<dt>${escapeHtml(item.label)}</dt><dd><code>${escapeHtml(item.value)}</code></dd>`).join("")}</dl>` : ""}<p>This approval expires in two minutes and can be used once. Panelavo rechecks your policy, app credential, server connection and exact arguments before the action runs.</p><form method="post" action="/chatgpt/approvals/${escapeHtml(opaque)}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="button" name="decision" value="approve">Allow once</button><button class="button button-secondary" name="decision" value="deny">Block this request</button></form>` : '<div class="alert alert-error">This request expired, was already used, or does not belong to your account.</div>'}<a class="back-link" href="/chatgpt">← Back to ChatGPT settings</a></div></section>`,
+  });
+}
+
+export function renderNativeApproval({ account, csrf, opaque, approval, result }) {
+  const fields = approval ? [
+    ["Server", [approval.serverIp, approval.label].filter(Boolean).join(" · ")],
+    ["Website", approval.domain], ["Tool", approval.tool], ["Area", approval.section],
+    ["Action", approval.action || approval.operation],
+    ["Password protection", approval.enabled === null ? null : approval.enabled ? "Enable" : "Disable"],
+    ["Expires", formatDate(approval.expiresAt)],
+  ].filter(([, value]) => value !== null && value !== undefined && value !== "") : [];
+  const complete = result === "approve" ? "Approval recorded. Return to your chat to resume this exact action before it expires. Nothing has run yet." : result === "deny" ? "Request declined. Nothing was run." : result === "cancel" ? "Request cancelled. Nothing was run." : null;
+  return layout({ title: "Confirm website action", description: "Review one exact website action.", nav: "dashboard", account, csrf, bodyClass: "auth-main", body: `<section class="auth-wrap"><div class="auth-card authorization-card"><span class="auth-icon">${icon("shield")}</span><h1>${complete ? "Decision saved" : approval ? "Confirm this website action" : "Confirmation unavailable"}</h1>${complete ? `<p>${escapeHtml(complete)}</p>` : approval ? `<dl>${fields.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(value)}</code></dd>`).join("")}</dl><p>Credentials and other private argument values are hidden. This approval applies only to the original request and can be used once.</p><form method="post" action="/chatgpt/native-approvals/${escapeHtml(opaque)}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label><input type="checkbox" name="confirm" value="yes" required> I approve this exact action</label>${approval.phrase ? `<label>Type <strong>${escapeHtml(approval.phrase)}</strong> exactly<input type="text" name="confirmation" autocomplete="off" required></label>` : ""}<div class="actions"><button class="button" name="decision" value="approve">Approve once</button><button class="button button-secondary" name="decision" value="deny" formnovalidate>Decline</button><button class="button button-secondary" name="decision" value="cancel" formnovalidate>Cancel</button></div></form>` : '<p>This confirmation expired, changed, was already decided, or does not belong to your account. Opening this page sent no new action. An earlier approved request may have run; check its result in your chat. Do not repeatedly request replacement links.</p>'}<a class="back-link" href="/chatgpt">Back to app settings</a></div></section>` });
+}
+
+const badge = (status) => {
+  const normalized = String(status || "active").toLowerCase();
+  return `<span class="badge badge-${escapeHtml(normalized)}"><span></span>${escapeHtml(normalized === "reauthorize" ? "Reconnect required" : normalized.replaceAll("_", " "))}</span>`;
+};
+
+const eventLabel = (event) => {
+  if (
+    event.type === "version_changed" ||
+    event.type === "installation.version_changed"
+  ) {
+    if (event.fromVersion && event.version)
+      return `Version changed from ${escapeHtml(event.fromVersion)} to ${escapeHtml(event.version)}`;
+    return `Version changed${event.version ? ` to ${escapeHtml(event.version)}` : ""}`;
+  }
+  if (event.type === "registered" || event.type === "installation.registered")
+    return `Installation registered${event.version ? ` with version ${escapeHtml(event.version)}` : ""}`;
+  if (
+    event.type === "disconnected" ||
+    event.type === "installation.disconnected"
+  )
+    return "Reporting disconnected";
+  if (event.type === "retired" || event.type === "installation.retired")
+    return "Installation retired";
+  if (event.type === "activated" || event.type === "installation.active")
+    return "Installation reactivated";
+  if (
+    event.type === "address_changed" ||
+    event.type === "installation.address_changed"
+  ) {
+    if (event.fromIp && event.toIp)
+      return `Server IP changed from ${escapeHtml(event.fromIp)} to ${escapeHtml(event.toIp)}`;
+    return `Server IP recorded${event.toIp ? ` as ${escapeHtml(event.toIp)}` : ""}`;
+  }
+  return escapeHtml(String(event.type || "Activity").replaceAll("_", " "));
+};
+
+const renderEvents = (events = []) => {
+  if (!events.length)
+    return '<p class="empty-inline">No history recorded yet.</p>';
+  return `<ol class="timeline">${events
+    .slice()
+    .sort(
+      (a, b) =>
+        new Date(b.at || b.createdAt || 0) - new Date(a.at || a.createdAt || 0),
+    )
+    .map(
+      (event) =>
+        `<li><span class="timeline-dot"></span><div><strong>${eventLabel(event)}</strong><time>${formatDate(event.at || event.createdAt)}</time></div></li>`,
+    )
+    .join("")}</ol>`;
+};
+
+const renderInstallation = (installation, csrf) => {
+  const id = pathPart(installation.id);
+  const status = String(installation.status || "active").toLowerCase();
+  const nextStatus = status === "active" ? "retired" : "active";
+  return `<article class="installation-card"><div class="installation-top"><div class="installation-title"><span class="mini-icon">${icon("server")}</span><div><h4>${escapeHtml(installation.serverIp || "Waiting for server IP")}</h4><div class="server-location"><span class="region-name">${escapeHtml(installation.region || "Region unavailable")}</span><span class="estimate-cue">Server region · IP estimate</span></div><code title="Random installation ID">Installation ID ${escapeHtml(installation.id || "")}</code></div></div>${badge(status)}</div>
+    <dl class="facts"><div><dt>Current version</dt><dd>${escapeHtml(installation.version || "Unknown")}</dd></div><div><dt>Registered</dt><dd>${formatDate(installation.registeredAt || installation.createdAt)}</dd></div><div><dt>Last report received</dt><dd>${formatDate(installation.lastSeenAt || installation.lastReportedAt)}</dd></div></dl>
+    <details class="history"><summary>Version and registration history</summary>${renderEvents(installation.events)}</details>
+    ${
+      status === "disconnected"
+        ? '<p class="disconnected-note">Reporting was disconnected on this installation. To report again, enable registration there with a new one-use code.</p>'
+        : `<form method="post" action="/admin/installations/${id}/status" class="compact-action"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="status" value="${nextStatus}"><button class="button button-quiet" type="submit">${nextStatus === "retired" ? "Retire and pause incoming reports" : "Accept incoming reports again"}</button></form>`
+    }
+  </article>`;
+};
+
+const renderClient = (client, csrf) => {
+  const id = pathPart(client.id);
+  const installs = Array.isArray(client.installations)
+    ? client.installations
+    : [];
+  return `<article class="client-card" id="client-${id}"><div class="client-head"><div><div class="title-row"><h3>${escapeHtml(client.name || "Unnamed client")}</h3>${badge(client.status || "active")}</div><p>${escapeHtml(client.reference || "No internal reference")}${client.contact ? ` · ${escapeHtml(client.contact)}` : ""}</p></div><span class="count-pill">${installs.length} installation${installs.length === 1 ? "" : "s"}</span></div>
+    ${client.notes ? `<p class="client-notes">${escapeHtml(client.notes)}</p>` : ""}
+    <div class="client-actions"><form method="post" action="/admin/clients/${id}/invites"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="button button-small" type="submit">${icon("plus")} Create one-use registration code</button></form>
+      <details class="edit-details"><summary>Edit client</summary><form method="post" action="/admin/clients/${id}" class="grid-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label>Name<input name="name" required maxlength="100" value="${escapeHtml(client.name)}"></label><label>Reference<input name="reference" maxlength="100" value="${escapeHtml(client.reference)}"></label><label>Contact<input name="contact" maxlength="160" value="${escapeHtml(client.contact)}"></label><label>Status<select name="status"><option value="active"${client.status !== "retired" ? " selected" : ""}>Active</option><option value="retired"${client.status === "retired" ? " selected" : ""}>Retired</option></select></label><label class="full">Notes<textarea name="notes" maxlength="4000" rows="3">${escapeHtml(client.notes)}</textarea></label><button class="button button-small" type="submit">Save changes</button></form></details>
+    </div>
+    <section class="installations" aria-label="Installations for ${escapeHtml(client.name)}">${installs.length ? installs.map((item) => renderInstallation(item, csrf)).join("") : '<div class="empty-small"><strong>No installations yet</strong><span>Create a one-use code, then enter it in the client server’s Panelavo settings.</span></div>'}</section>
+    <details class="danger-zone"><summary>Delete client and history</summary><div><p>Permanently removes this client, its installation records and version history.</p><form method="post" action="/admin/clients/${id}/delete"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="button button-danger" type="submit">Delete client and history</button></form></div></details>
+  </article>`;
+};
+
+function renderLegacyDashboard(model = {}) {
+  const clients = Array.isArray(model.clients) ? model.clients : [];
+  const csrf = model.csrf || "";
+  const installationCount = clients.reduce(
+    (total, client) => total + (client.installations?.length || 0),
+    0,
+  );
+  const activeCount = clients.reduce(
+    (total, client) =>
+      total +
+      (client.installations || []).filter(
+        (item) => (item.status || "active") === "active",
+      ).length,
+    0,
+  );
+  const summary = model.summary || {};
+  const invite = model.invite;
+  const inviteClient = invite
+    ? clients.find((client) => String(client.id) === String(invite.clientId))
+    : undefined;
+  return layout({
+    title: "Registry dashboard",
+    description: "Private Panelavo client and installation history.",
+    nav: "dashboard",
+    csrf,
+    bodyClass: "dashboard-main",
+    body: `<section class="dashboard-shell"><div class="dashboard-heading"><div><span class="eyebrow">Private registry</span><h1>Clients and installations</h1><p>Optional version reports, support history and nothing that can access a server.</p></div><details class="new-client"${clients.length ? "" : " open"}><summary class="button">${icon("plus")} Add client</summary><form method="post" action="/admin/clients" class="grid-form pop-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label>Name<input name="name" required maxlength="100"></label><label>Reference<input name="reference" maxlength="100"></label><label>Contact<input name="contact" maxlength="160"></label><label class="full">Notes<textarea name="notes" maxlength="4000" rows="3"></textarea></label><button class="button button-small" type="submit">Save client</button></form></details></div>
+      ${model.flash ? `<div class="alert ${model.flash.type === "error" ? "alert-error" : "alert-success"}" role="status">${escapeHtml(model.flash.message || model.flash)}</div>` : ""}
+      ${invite ? `<section class="invite-banner" aria-labelledby="invite-title"><div><span class="eyebrow">Shown once</span><h2 id="invite-title">Registration code for ${escapeHtml(invite.clientName || inviteClient?.name || "client")}</h2><p>Enter this code in that server’s Panelavo settings before ${formatDate(invite.expiresAt)}. It can register one installation and cannot access the server.</p></div><code>${escapeHtml(invite.code)}</code></section>` : ""}
+      <section class="stats" aria-label="Registry summary"><article>${icon("people")}<div><strong>${escapeHtml(summary.clients ?? clients.length)}</strong><span>Clients</span></div></article><article>${icon("server")}<div><strong>${escapeHtml(summary.installations ?? installationCount)}</strong><span>Installations</span></div></article><article>${icon("check")}<div><strong>${escapeHtml(summary.active ?? activeCount)}</strong><span>Active reporters</span></div></article></section>
+      <div class="privacy-strip">${icon("shield")}<p><strong>Passive registration boundary:</strong> reporting credentials can submit installation metadata only and cannot access or manage a server.</p><a href="/privacy">Full privacy details</a></div>
+      <section class="client-list" aria-live="polite">${clients.length ? clients.map((client) => renderClient(client, csrf)).join("") : '<div class="empty-state"><span class="empty-icon">' + icon("people") + "</span><h2>No clients yet</h2><p>Add your first client to create a one-use registration code.</p></div>"}</section>
+    </section>`,
+  });
+}
+
+const connectionOrigin = (connection) =>
+  connection?.origin || connection?.panelOrigin || "";
+
+const serverTitle = (connection, fallback = "IP address unavailable") => {
+  const ip = connection?.serverIp || fallback;
+  return connection?.label ? `${ip} (${connection.label})` : ip;
+};
+
+const renderLabelEditor = (connection, csrf, returnTo) => {
+  const id = pathPart(connection.id);
+  return `<details class="server-label-editor"><summary aria-label="Edit server label" title="Edit server label">${icon("pencil")}</summary><form method="post" action="/servers/${id}/label"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="returnTo" value="${escapeHtml(returnTo)}"><label for="server-label-${id}">Server label</label><div><input id="server-label-${id}" name="label" type="text" maxlength="80" value="${escapeHtml(connection.label || "")}" placeholder="For example: Production"><button class="button button-small" type="submit">Save</button></div><p>Leave empty to remove it.</p></form></details>`;
+};
+
+const renderReconnect = (connection, csrf, quiet = false) => {
+  const id = pathPart(connection.id);
+  return `<form method="post" action="/servers/${id}/reconnect" aria-labelledby="reconnect-${id}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button id="reconnect-${id}" class="button button-small${quiet ? " button-quiet" : ""}" type="submit">Reconnect server ${icon("arrow")}</button></form>`;
+};
+
+const renderConnectionCard = (connection, csrf) => {
+  const id = pathPart(connection.id);
+  const origin = safeHttps(connectionOrigin(connection));
+  const manager = managerUrl(connection);
+  const remoteUser = connection.remoteUser || {};
+  const disconnected = connection.status === "disconnected";
+  const reconnectRequired = connection.status === "reauthorize";
+  const serverIp = connection.serverIp || "Waiting for server IP";
+  const searchText = [serverIp, connection.label, connection.region, origin, connection.version, remoteUser.username, remoteUser.panelRole].filter(Boolean).join(" ");
+  const primaryAction = disconnected || reconnectRequired
+    ? renderReconnect(connection, csrf)
+    : manager ? `<a class="button button-small" href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open manager ${icon("external")}</a>` : "";
+  return `<article class="server-card" data-filter-item data-search="${escapeHtml(searchText)}"><div class="server-card-head"><div class="server-identity" aria-label="${escapeHtml(serverTitle(connection, "Waiting for server IP"))}"><span class="mini-icon">${icon("server")}</span><div><div class="server-name-row"><h2>${escapeHtml(serverIp)}</h2>${connection.label ? `<span class="server-label">${escapeHtml(connection.label)}</span>` : ""}${renderLabelEditor(connection, csrf, "/servers")}</div><div class="server-location"><span class="region-name">${escapeHtml(connection.region || "Region unavailable")}</span><span class="estimate-cue">IP estimate</span></div></div></div>${badge(connection.status || "connected")}</div>
+    <dl class="server-facts"><div><dt>Version</dt><dd>${escapeHtml(connection.version || "Unknown")}</dd></div><div><dt>Local account</dt><dd>${escapeHtml(remoteUser.username || "Unknown")}${remoteUser.panelRole ? ` · ${escapeHtml(remoteUser.panelRole)}` : ""}</dd></div></dl>
+    ${disconnected ? '<p class="disconnected-note">Kept in history. Reconnect to approve fresh access.</p>' : ""}
+    ${reconnectRequired ? '<p class="disconnected-note">Sign in to this server and approve fresh access for Panelavo Cloud.</p>' : ""}
+    <div class="server-actions">${primaryAction}${connection.serverIp ? `<button class="button button-small button-quiet" type="button" data-copy="${escapeHtml(serverIp)}" aria-label="Copy server IP"><span data-copy-label>Copy IP</span> ${icon("copy")}</button>` : ""}</div>
+    <details class="disconnect-details"><summary>Details &amp; access ${icon("chevron")}</summary><dl class="server-facts server-facts-secondary"><div><dt>Panel address</dt><dd>${escapeHtml(origin || "Unavailable")}</dd></div><div><dt>Last checked</dt><dd>${formatDate(connection.lastCheckedAt)}</dd></div><div><dt>Installation ID</dt><dd><code>${escapeHtml(connection.installationId || "Unavailable")}</code></dd></div></dl><div class="server-actions">${!disconnected ? `<a class="button button-small button-quiet" href="/servers/${id}">Cloud SSH &amp; history</a>` : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in ${icon("external")}</a>` : ""}</div>${!disconnected ? `<form method="post" action="/servers/${id}/disconnect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><p>Disconnects this server from your account and requests token revocation. Other users’ connections are unaffected.</p><button class="button button-danger button-small" type="submit">Disconnect my account</button></form>` : ""}</details>
+  </article>`;
+};
+
+export function renderDashboard(model = {}) {
+  if (!model.account) return renderLegacyDashboard(model);
+  const account = model.account;
+  const csrf = model.csrf || "";
+  const connections = Array.isArray(model.connections) ? model.connections : [];
+  const flash = model.flash;
+  const connectedCount = connections.filter((item) => item.status !== "disconnected").length;
+  const regionCount = new Set(connections.map((item) => item.region).filter(Boolean)).size;
+  const localAccountCount = new Set(connections.map((item) => item.remoteUser?.username).filter(Boolean)).size;
+  return layout({
+    title: "Servers",
+    description: "The Panelavo servers connected to your account.",
+    nav: "dashboard",
+    navActive: "servers",
+    csrf,
+    account,
+    bodyClass: "dashboard-main",
+    body: `<section class="dashboard-shell"><div class="dashboard-heading"><div><span class="eyebrow">${escapeHtml(account.displayName || account.username)}</span><h1 class="page-heading">Your servers</h1><p class="page-subtitle">Open a linked manager or find a server by IP, label or region.</p></div><details class="connect-server"${connections.length && !model.pendingOrigin ? "" : " open"}><summary class="button">${icon("plus")} Add server</summary><form method="post" action="/servers/connect" class="connect-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label for="panel-origin">Panelavo HTTPS address</label><div><input id="panel-origin" name="origin" type="url" inputmode="url" placeholder="https://panel.example.com" value="${escapeHtml(model.pendingOrigin || "")}" required pattern="https://.*"><button class="button button-small" type="submit">Continue ${icon("arrow")}</button></div><p>Sign in and approve access on that server. Your CloudPanel password stays there.</p></form></details></div>
+      ${flash ? `<div class="alert ${flash.type === "error" ? "alert-error" : "alert-success"}" role="status">${escapeHtml(flash.message || flash)}</div>` : ""}
+      <div class="metric-strip" aria-label="Server summary"><div class="metric-item"><strong>${connectedCount}</strong><span>Connected</span></div><div class="metric-item"><strong>${regionCount}</strong><span>Regions</span></div><div class="metric-item"><strong>${localAccountCount}</strong><span>Local accounts</span></div></div>
+      <div class="privacy-strip">${icon("shield")}<p>Every connection follows the linked account’s live server permissions.</p><a href="/privacy">How access works</a></div>
+      <section data-filter-scope><form class="server-search" method="get" action="/servers"><label for="server-search">Find a server</label><div><input id="server-search" name="q" type="search" value="${escapeHtml(model.query || "")}" placeholder="IP, label, region or panel address" data-filter-input><button class="button button-small button-quiet" type="submit">${icon("search")} Search</button></div><span class="server-result-count" data-filter-count>${connections.length}</span></form>
+      <section class="server-grid" aria-live="polite">${connections.length ? connections.map((item) => renderConnectionCard(item, csrf)).join("") : `<div class="empty-state"><span class="empty-icon">${icon("server")}</span>${model.query ? "<h2>No matching servers</h2><p>Try another IP, label, region or panel address.</p>" : "<h2>No connected servers</h2><p>Add a Panelavo address, then approve the connection on that server.</p>"}</div>`}<div class="empty-state" data-filter-empty hidden><span class="empty-icon">${icon("search")}</span><h2>No matching servers</h2><p>Try another IP, label, region or panel address.</p></div></section></section>
+    </section>`,
+  });
+}
+
+const renderSwitchServerCard = (connection, currentOrigin, csrf) => {
+  const origin = safeHttps(connectionOrigin(connection));
+  const manager = connection.status === "active" ? managerUrl(connection) : "";
+  const current = Boolean(origin && currentOrigin && new URL(origin).origin === currentOrigin);
+  return `<article class="server-card switch-server-card"><div class="server-card-head"><div class="server-identity"><span class="mini-icon">${icon("server")}</span><div><div class="server-name-row"><h2>${escapeHtml(serverTitle(connection))}</h2>${renderLabelEditor(connection, csrf, "/switch-server")}</div><div class="server-location"><span class="region-name">${escapeHtml(connection.region || "Region unavailable")}</span><span class="estimate-cue">Server region · IP estimate</span></div></div></div>${current ? badge("current") : badge(connection.status || "active")}</div>
+    <dl class="server-facts"><div><dt>Local account</dt><dd>${escapeHtml(connection.remoteUser?.username || "Linked account unavailable")}</dd></div><div><dt>Panel address</dt><dd>${escapeHtml(origin || "Unavailable")}</dd></div></dl>
+    <div class="server-actions">${manager ? `<a class="button button-small" href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open manager ${icon("arrow")}</a>` : `<a class="button button-small button-quiet" href="/dashboard${origin ? `?server=${encodeURIComponent(new URL(origin).origin)}` : ""}">Reconnect in My servers</a>`}</div>
+  </article>`;
+};
+
+export function renderSwitchServer(model = {}) {
+  const account = model.account || {};
+  const csrf = model.csrf || "";
+  const connections = Array.isArray(model.connections) ? model.connections : [];
+  const currentOrigin = safeHttps(model.currentOrigin) ? new URL(model.currentOrigin).origin : "";
+  return layout({
+    title: "Switch server",
+    description: "Open a Panelavo server connected to your account.",
+    nav: "dashboard",
+    csrf,
+    account,
+    bodyClass: "dashboard-main",
+    body: `<section class="dashboard-shell"><div class="dashboard-heading"><div><span class="eyebrow">Your Panelavo account</span><h1>Switch server</h1><p>Choose a connected server. Its manager opens already signed in in a new tab, using your linked local account and live permissions.</p></div></div>
+      <form class="server-search" method="get" action="/switch-server"><label for="switch-server-search">Find a server</label>${currentOrigin ? `<input type="hidden" name="server" value="${escapeHtml(currentOrigin)}">` : ""}<div><input id="switch-server-search" name="q" type="search" value="${escapeHtml(model.query || "")}" placeholder="IP, label, region, panel address or local account"><button class="button button-small button-quiet" type="submit">Search</button></div></form>
+      <section class="server-grid" aria-live="polite">${connections.length ? connections.map((connection) => renderSwitchServerCard(connection, currentOrigin, csrf)).join("") : `<div class="empty-state"><span class="empty-icon">${icon("server")}</span>${model.query ? "<h2>No matching servers</h2><p>Try another IP, label, region, panel address or local account.</p>" : "<h2>No connected servers</h2><p>Add or reconnect a server from My servers first.</p>"}</div>`}</section>
+    </section>`,
+  });
+}
+
+export function renderServerAuthorization({
+  account = {},
+  csrf = "",
+  origin,
+  authorizationUrl,
+} = {}) {
+  const panelOrigin = safeHttps(origin);
+  const approveUrl = safeHttps(authorizationUrl);
+  return layout({
+    title: "Review server access",
+    description: "Continue to your Panelavo server to review this connection.",
+    nav: "dashboard",
+    csrf,
+    account,
+    bodyClass: "auth-main",
+    body: `<section class="auth-wrap"><div class="auth-card authorization-card"><span class="auth-icon">${icon("server")}</span><span class="eyebrow">Connect a server</span><h1>Review access on your server</h1><p>You are connecting this Panelavo server:</p><p class="authorization-origin">${escapeHtml(panelOrigin || origin || "Unavailable")}</p><p>Your server will ask you to sign in and approve the permissions there. Panelavo Cloud does not receive your CloudPanel password. An encrypted delegated grant is stored only after you approve the connection.</p>${approveUrl ? `<a class="button authorization-button" href="${escapeHtml(approveUrl)}" rel="noreferrer">Review access on server ${icon("arrow")}</a>` : '<div class="alert alert-error" role="alert">The server authorization address is unavailable. Return to Servers and try again.</div>'}<a class="back-link authorization-back" href="/servers">← Back to Servers</a></div></section>`,
+  });
+}
+
+export function renderAccount({
+  account = {},
+  csrf = "",
+  error,
+  success,
+  mfaSetup,
+  recoveryCodes = [],
+  recent = false,
+  reauthRequired = false,
+  reauthServerId = null,
+} = {}) {
+  return layout({
+    title: "Account",
+    description: "Manage your Panelavo Cloud account.",
+    nav: "dashboard",
+    navActive: "account",
+    csrf,
+    account,
+    bodyClass: "dashboard-main",
+    body: `<section class="page-shell account-page"><div class="dashboard-heading"><div><span class="eyebrow">Account</span><h1 class="page-heading">${escapeHtml(account.displayName || account.username || "Your account")}</h1><p class="page-subtitle">@${escapeHtml(account.username || "")}</p></div><span class="avatar account-avatar" aria-hidden="true">${escapeHtml(String(account.displayName || account.username || "P").slice(0, 1).toUpperCase())}</span></div>
+      ${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}${success ? `<div class="alert alert-success" role="status">${escapeHtml(success)}</div>` : ""}${reauthRequired ? '<div class="alert alert-error" role="alert">Confirm your password and current MFA code before continuing the sensitive action.</div>' : ""}
+      ${recoveryCodes.length ? `<section class="section-card"><h2>Save your recovery codes</h2><p>Each code works once. Store them offline; they cannot be shown again.</p><pre>${recoveryCodes.map(escapeHtml).join("\n")}</pre></section>` : ""}
+      <div class="field-grid account-grid"><section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon("user")}</span><div><h2>Profile</h2><p>Your Panelavo Cloud identity.</p></div></div><form method="post" action="/account/profile" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="account-display-name">Name</label><input id="account-display-name" name="displayName" autocomplete="name" maxlength="100" value="${escapeHtml(account.displayName || "")}" required></div><div class="field-row"><label for="account-username">Username</label><input id="account-username" name="username" autocomplete="username" minlength="3" maxlength="64" value="${escapeHtml(account.username || "")}" required></div><button class="button" type="submit">Save profile</button></form></section>
+      <section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon("lock")}</span><div><h2>Password</h2><p>Changes only your Cloud password.</p></div></div><form method="post" action="/account" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="current-password">Current password</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field-row"><label for="new-password">New password <span class="field-hint">12+ characters</span></label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" required></div><button class="button" type="submit">Change password</button></form><p class="form-note">Connected server passwords are unchanged.</p></section></div>
+      <div class="field-grid account-grid"><section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon("shield")}</span><div><h2>Multi-factor authentication</h2><p>${account.mfaEnabled ? "Enabled for sign-in and sensitive actions." : "Required before granting administration or SSH access."}</p></div></div>${mfaSetup ? `<p>Add this key to your authenticator:</p><code>${escapeHtml(mfaSetup.secret)}</code><details><summary>Authenticator URI</summary><code>${escapeHtml(mfaSetup.uri)}</code></details><form method="post" action="/account/mfa" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="operation" value="confirm"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label><label>Six-digit code<input name="mfaCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label><button class="button" type="submit">Enable MFA</button></form>` : account.mfaEnabled ? `<form method="post" action="/account/mfa" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="operation" value="regenerate"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label><label>Authentication or recovery code<input name="mfaCode" autocomplete="one-time-code" required></label><button class="button" type="submit">Replace recovery codes</button></form><form method="post" action="/account/mfa" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="operation" value="disable"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label><label>Authentication or recovery code<input name="mfaCode" autocomplete="one-time-code" required></label><button class="button button-danger" type="submit">Disable MFA</button></form>` : `<form method="post" action="/account/mfa" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="operation" value="start"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label><button class="button" type="submit">Set up MFA</button></form>`}</section>
+      <section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon("key")}</span><div><h2>Confirm sensitive actions</h2><p>${recent ? "Identity confirmed for the next few minutes." : "Re-enter your password and current second factor."}</p></div></div>${account.mfaEnabled ? `<form method="post" action="/account/reauthenticate" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}">${reauthServerId ? `<input type="hidden" name="serverId" value="${escapeHtml(reauthServerId)}">` : ""}<label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label><label>Authentication or recovery code<input name="mfaCode" autocomplete="one-time-code" required></label><button class="button" type="submit">Confirm identity</button></form>` : '<p>Enable MFA first.</p>'}</section></div>
+    </section>`,
+  });
+}
+
+const renderMetadataRows = (installations = [], connections = []) => {
+  const linksByInstallation = new Map();
+  for (const connection of connections) {
+    const key = String(connection.installationId || "");
+    if (!linksByInstallation.has(key)) linksByInstallation.set(key, []);
+    linksByInstallation.get(key).push(connection);
+  }
+  if (!installations.length)
+    return '<tr><td colspan="7" class="table-empty">No registered installations.</td></tr>';
+  return installations
+    .map((item) => {
+      const links = linksByInstallation.get(String(item.id)) || [];
+      const serverIp = item.serverIp || "Waiting for IP";
+      return `<tr data-filter-item data-search="${escapeHtml([serverIp, item.label, item.region, item.version, item.status, connectionOrigin(item) || item.origin, item.id].filter(Boolean).join(" "))}"><td aria-label="${escapeHtml(serverTitle(item, "Waiting for IP"))}"><strong>${escapeHtml(serverIp)}</strong>${item.label ? `<span>${escapeHtml(item.label)}</span>` : ""}</td><td><span class="region-name">${escapeHtml(item.region || "Region unavailable")}</span><span>IP estimate</span></td><td>${escapeHtml(item.version || "Unknown")}</td><td>${badge(item.status || "active")}</td><td>${escapeHtml(connectionOrigin(item) || item.origin || "—")}</td><td>${links.length}</td><td>${formatDate(item.lastSeenAt || item.lastReportAt)}<details class="row-metadata"><summary>Installation ID</summary><code>${escapeHtml(item.id || "")}</code></details></td></tr>`;
+    })
+    .join("");
+};
+
+function renderFeedbackReports(value) {
+  const reports = Array.isArray(value) ? value : [];
+  return [["bug", "Bug reports"], ["limitation", "Panelavo limitations"], ["improvement", "Improvement suggestions"]].map(([category, title]) => {
+    const rows = reports.filter((report) => report.category === category);
+    return `<details class="owner-accounts"><summary>${escapeHtml(title)} (${rows.length})</summary>${rows.length ? rows.map((report) => `<article class="section-card"><h3>${escapeHtml(report.title)}</h3><p>${formatDate(report.createdAt)} · ${escapeHtml(report.source)} · ${escapeHtml(report.status)}</p><p>${escapeHtml(report.description)}</p><dl>${[["Report ID", report.id], ["Account ID", report.accountId], ["Installation ID", report.installationId], ["Server ID", report.serverId], ["Tool", report.toolName], ["Client", report.client], ["Version", report.version], ["Steps to reproduce", report.steps], ["Expected behavior", report.expected], ["Actual behavior", report.actual], ["Workaround", report.workaround]].filter(([, field]) => field).map(([label, field]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(field)}</dd>`).join("")}</dl></article>`).join("") : '<p>No reports yet.</p>'}</details>`;
+  }).join("");
+}
+
+export function renderOwner(model = {}) {
+  const account = model.account || {};
+  const installations = Array.isArray(model.installations)
+    ? model.installations
+    : [];
+  const connections = Array.isArray(model.connections) ? model.connections : [];
+  const accounts = Array.isArray(model.accounts) ? model.accounts : [];
+  const legacyClients = Array.isArray(model.legacyClients)
+    ? model.legacyClients
+    : [];
+  const metadataInstallations = installations.length
+    ? installations
+    : connections.map((connection) => ({
+        id: connection.installationId,
+        serverIp: connection.serverIp,
+        label: connection.label,
+        region: connection.region,
+        version: connection.version,
+        status: connection.status,
+        origin: connectionOrigin(connection),
+        lastSeenAt: connection.lastCheckedAt,
+      }));
+  const inviteClient = model.invite
+    ? legacyClients.find(
+        (client) => String(client.id) === String(model.invite.clientId),
+      )
+    : undefined;
+  const csrf = model.csrf || "";
+  const activeInstallations = metadataInstallations.filter((item) => ["active", "connected"].includes(item.status)).length;
+  return layout({
+    title: "Admin",
+    description: "Panelavo Cloud service metadata and submitted issue reports.",
+    nav: "dashboard",
+    navActive: "admin",
+    csrf,
+    account,
+    bodyClass: "dashboard-main",
+    body: `<section class="dashboard-shell"><div class="dashboard-heading"><div><span class="eyebrow">Service owner</span><h1 class="page-heading">Admin overview</h1><p class="page-subtitle">Accounts, connections and reporting metadata.</p></div></div>
+      <div class="privacy-strip">${icon("shield")}<p><strong>Service metadata and submitted feedback.</strong> This page cannot use another user’s server authorization.</p></div>
+      <section class="metric-strip" aria-label="Service summary"><div class="metric-item"><strong>${escapeHtml(model.summary?.accounts ?? accounts.length)}</strong><span>Accounts</span></div><div class="metric-item"><strong>${escapeHtml(model.summary?.installations ?? metadataInstallations.length)}</strong><span>Installations</span></div><div class="metric-item"><strong>${escapeHtml(model.summary?.connections ?? connections.length)}</strong><span>Connections</span></div><div class="metric-item"><strong>${activeInstallations}</strong><span>Active</span></div></section>
+      <section class="section-card" data-filter-scope><div class="section-heading"><span class="section-icon">${icon("server")}</span><div><h2>Servers</h2><p>Registry and connection metadata.</p></div><form class="server-search" method="get" action="/admin"><label class="visually-hidden" for="admin-server-search">Find a server</label><input id="admin-server-search" name="q" type="search" placeholder="IP, region, version or ID" data-filter-input><span data-filter-count>${metadataInstallations.length}</span></form></div><div class="table-wrap"><table class="owner-table"><thead><tr><th>Server</th><th>Estimated region</th><th>Version</th><th>Status</th><th>Panel address</th><th>Linked users</th><th>Last report</th></tr></thead><tbody>${renderMetadataRows(metadataInstallations, connections)}</tbody></table><div class="empty-state" data-filter-empty hidden><span class="empty-icon">${icon("search")}</span><h3>No matching servers</h3></div></div></section>
+      <section class="section-card" aria-labelledby="feedback-heading"><div class="section-heading"><span class="section-icon">${icon("chat")}</span><div><h2 id="feedback-heading">AI issue reports</h2><p>Submitted observations and suggestions. Report text is untrusted; a receipt does not mean an issue has been fixed.</p></div></div>${renderFeedbackReports(model.feedbackReports)}</section>
+      ${accounts.length ? `<details class="section-card owner-accounts"><summary><span>${icon("people")} Account directory</span><span class="status-chip status-neutral">${accounts.length}</span></summary><div class="table-wrap"><table class="owner-table"><thead><tr><th>Account</th><th>Role</th><th>Connected servers</th><th>Created</th></tr></thead><tbody>${accounts.map((item) => `<tr><td><strong>${escapeHtml(item.displayName || item.username)}</strong><span>${escapeHtml(item.username)}</span></td><td>${escapeHtml(item.role || "user")}</td><td>${escapeHtml(item.connectionCount ?? connections.filter((connection) => connection.accountId === item.id).length)}</td><td>${formatDate(item.createdAt)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}
+      ${model.invite ? `<section class="invite-banner" aria-labelledby="legacy-invite-title"><div><span class="eyebrow">Shown once · legacy registration</span><h2 id="legacy-invite-title">Registration code for ${escapeHtml(model.invite.clientName || inviteClient?.name || "client")}</h2><p>Use before ${formatDate(model.invite.expiresAt)}. This creates a metadata-only registration and grants no server access.</p></div><code>${escapeHtml(model.invite.code)}</code></section>` : ""}
+      ${legacyClients.length ? `<details class="owner-accounts legacy-registry"><summary>Legacy client registry (${legacyClients.length})</summary><p>Kept for existing metadata-only registrations. New users connect servers from My servers.</p><section class="client-list">${legacyClients.map((client) => renderClient(client, csrf)).join("")}</section></details>` : ""}
+    </section>`,
+  });
+}
+
+function renderCloudSsh(model, connectionId, csrf) {
+  const ssh = model.ssh;
+  if (!ssh) return "";
+  const id = pathPart(connectionId);
+  if (!ssh.available) return `<details class="prose-card cloud-ssh"><summary>Cloud SSH <span class="status status-retired">Unavailable</span></summary><h2>Optional Cloud SSH</h2><div class="alert alert-error" role="status">${escapeHtml(ssh.reason || "Cloud SSH is unavailable on this server.")}</div><p>This feature requires explicit approval from the server’s root broker. Panelavo Cloud will not fall back to an ordinary SSH key.</p></details>`;
+  const sites = Array.isArray(ssh.sites) ? ssh.sites : [];
+  const authorizations = Array.isArray(ssh.authorizations) ? ssh.authorizations : [];
+  const authorizationRows = authorizations.length ? authorizations.map((authorization) => {
+    const authorizationId = escapeHtml(authorization.id || "");
+    const status = authorization.status || "pending";
+    const approvalUrl = safeHttps(authorization.approvalUrl);
+    const canRun = status === "approved";
+    const canRevoke = !["revoked", "denied"].includes(status);
+    return `<article class="server-card cloud-ssh-authorization"><div class="server-card-head"><div><h3>${escapeHtml(authorization.domain || "Website")}</h3><p>Unix user ${escapeHtml(authorization.unixUser || "Pending")} · Key ${escapeHtml(authorization.publicKeyFingerprint || "Pending")}</p></div>${badge(status)}</div>
+      ${authorization.error ? `<div class="alert alert-error" role="status">${escapeHtml(authorization.error)}</div>` : ""}
+      ${status === "pending" && approvalUrl ? `<p><a class="button button-small" href="${escapeHtml(approvalUrl)}" target="_blank" rel="noreferrer">Review approval on server ${icon("arrow")}</a></p>` : ""}
+      ${status === "pending" ? `<form method="post" action="/servers/${id}/ssh/request" class="compact-action"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="domain" value="${escapeHtml(authorization.domain)}"><button class="button button-small" type="submit">Renew approval link</button></form>` : ""}
+      ${status === "reapproval_required" ? '<p class="disconnected-note">The pinned server host key changed. Revoke this record and approve a new Cloud SSH authorization.</p>' : ""}
+      ${canRun ? `<form method="post" action="/servers/${id}/ssh/run" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="authorizationId" value="${authorizationId}"><input type="hidden" name="domain" value="${escapeHtml(authorization.domain)}"><label>Working directory (optional)<input name="cwd" maxlength="512" placeholder="Application root"></label><label>One command<textarea name="command" rows="3" maxlength="4000" required></textarea></label><button class="button button-small" type="submit">Run one approved command</button><p>The server rechecks your live website access and prepares a one-use command. No interactive shell is kept open.</p></form>` : ""}
+      ${canRevoke ? `<form method="post" action="/servers/${id}/ssh/revoke" class="compact-action"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="authorizationId" value="${authorizationId}"><button class="button button-small button-danger" type="submit">Revoke Cloud SSH</button></form>` : ""}
+    </article>`;
+  }).join("") : '<p class="empty-inline">No Cloud SSH authorization has been requested for this server.</p>';
+  return `<details class="prose-card cloud-ssh"${model.sshError || model.sshSuccess || model.sshResult ? " open" : ""}><summary>Cloud SSH <span class="status status-active">Optional</span></summary><h2>Run one server-approved command</h2><p>Each website needs explicit approval on your server. The private key is encrypted at rest, the server host key is pinned, and every run opens one noninteractive connection for one prepared command.</p>
+    ${model.sshError ? `<div class="alert alert-error" role="alert">${escapeHtml(model.sshError)}</div>` : ""}${model.sshSuccess ? `<div class="alert alert-success" role="status">${escapeHtml(model.sshSuccess)}</div>` : ""}
+    ${sites.length ? `<form method="post" action="/servers/${id}/ssh/request" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label>Website<select name="domain" required>${sites.map((site) => `<option value="${escapeHtml(site.domain)}">${escapeHtml(site.label || site.domain)}</option>`).join("")}</select></label><button class="button button-small" type="submit">Request Cloud SSH approval</button></form>` : '<p class="empty-inline">No websites are available to this linked server account.</p>'}
+    <div class="server-grid">${authorizationRows}</div>
+    ${model.sshResult ? `<section class="workspace-result"><h3>Command result</h3>${model.sshResult.stdout ? `<pre>${escapeHtml(model.sshResult.stdout)}</pre>` : ""}${model.sshResult.stderr ? `<pre>${escapeHtml(model.sshResult.stderr)}</pre>` : ""}</section>` : ""}
+  </details>`;
+}
+
+export function renderFullServerWorkspace(model = {}) {
+  const connection = model.connection || {};
+  const origin = safeHttps(connectionOrigin(connection));
+  const manager = connection.status === "active" ? managerUrl(connection) : "";
+  const id = pathPart(connection.id);
+  return layout({
+    title: serverTitle(connection, "Full Panelavo interface"),
+    description: "Cloud SSH authorization and connection history for a linked Panelavo server.",
+    nav: "dashboard",
+    csrf: model.csrf || "",
+    account: model.account,
+    bodyClass: "full-panel-main",
+    body: `<section class="full-panel-shell"><div class="full-panel-toolbar"><div><a class="back-link" href="/servers">← Servers</a><div class="server-name-row"><h1>${escapeHtml(serverTitle(connection, "Server tools"))}</h1>${renderLabelEditor(connection, model.csrf || "", `/servers/${id}`)}</div><p>${escapeHtml(connection.region || "Region unavailable")} · ${escapeHtml(connection.remoteUser?.username || "Your linked local account")}</p></div><div class="server-actions">${manager ? `<a class="button button-small" href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open manager ${icon("arrow")}</a>` : ""}${id ? renderReconnect(connection, model.csrf || "", Boolean(manager)) : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in</a>` : ""}</div></div>
+    ${model.error ? `<div class="alert alert-error" role="alert">${escapeHtml(model.error)}</div>` : ""}
+    ${manager ? `<p class="full-panel-note">Open manager continues in a new tab on this exact server as <strong>${escapeHtml(connection.remoteUser?.username || "your linked local account")}</strong>. The server rechecks the selected connection, current permissions, and MFA. Panelavo Cloud cannot read that server tab.</p>` : ""}
+    ${renderCloudSsh(model, connection.id, model.csrf || "")}
+    ${Array.isArray(model.history) ? `<details class="workspace-history"><summary>Version and registration history</summary>${renderEvents(model.history)}</details>` : ""}</section>`,
+  });
+}
+
+export { escapeHtml };

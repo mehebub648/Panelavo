@@ -93,10 +93,14 @@ export function DeploymentManager({
   const [historyUnavailable, setHistoryUnavailable] = useState(true);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [submissionUnknown, setSubmissionUnknown] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<string>();
-  const active = jobs.find((job) => ["queued", "running"].includes(job.status));
+  const active = jobs.find((job) =>
+    ["queued", "running", "cancelling", "unknown"].includes(job.status),
+  );
+  const outcomeUnknown = active?.status === "unknown";
   const latest = jobs.find((job) => job.id === selected) ?? jobs[0];
   const lastSuccess = jobs.find((job) => job.status === "succeeded");
   const successfulCommit = (lastSuccess?.result as DeploymentResult | undefined)
@@ -129,10 +133,10 @@ export function DeploymentManager({
     void refresh();
   }, [refresh]);
   useEffect(() => {
-    if (!active) return;
+    if (!active && !submissionUnknown) return;
     const timer = setInterval(() => void refresh(), 2000);
     return () => clearInterval(timer);
-  }, [active, refresh]);
+  }, [active, refresh, submissionUnknown]);
   useEffect(() => {
     if (latest?.finishedAt) onFinished?.();
   }, [latest?.finishedAt, onFinished]);
@@ -141,28 +145,50 @@ export function DeploymentManager({
     setSubmitting(true);
     setError("");
     try {
-      const response = await fetch(`${base}/deployments`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "idempotency-key": (pendingKey.current ??= crypto.randomUUID()),
-        },
-        body: JSON.stringify({
-          source,
-          ...(source === "latest" && branch ? { branch } : {}),
-        }),
-      });
-      const result = await response.json();
+      let response: Response;
+      try {
+        response = await fetch(`${base}/deployments`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": (pendingKey.current ??= crypto.randomUUID()),
+          },
+          body: JSON.stringify({
+            source,
+            ...(source === "latest" && branch ? { branch } : {}),
+          }),
+        });
+      } catch {
+        setSubmissionUnknown(true);
+        return;
+      }
+      let result: {
+        success?: boolean;
+        data?: McpJob;
+        error?: { message?: string };
+      };
+      try {
+        result = await response.json();
+      } catch {
+        setSubmissionUnknown(true);
+        return;
+      }
       if (!result.success) {
         if (response.status >= 400 && response.status < 500)
           pendingKey.current = undefined;
         throw new Error(result.error?.message || "Deployment could not start.");
       }
+      if (!result.data) {
+        setSubmissionUnknown(true);
+        return;
+      }
       pendingKey.current = undefined;
-      setSelected(result.data.id);
+      setSubmissionUnknown(false);
+      const job = result.data;
+      setSelected(job.id);
       setJobs((items) => [
-        result.data,
-        ...items.filter((item) => item.id !== result.data.id),
+        job,
+        ...items.filter((item) => item.id !== job.id),
       ]);
     } catch (reason) {
       setError(
@@ -197,20 +223,25 @@ export function DeploymentManager({
               loading ||
               historyUnavailable ||
               submitting ||
+              submissionUnknown ||
               Boolean(active) ||
               Boolean(blockedReason)
             }
           >
-            {active || submitting ? (
+            {active || submitting || submissionUnknown ? (
               <LoaderCircle className="h-4 w-4 animate-spin" />
             ) : (
               <Rocket className="h-4 w-4" />
             )}
-            {active
-              ? "Deployment running"
-              : source === "latest"
-                ? "Deploy latest changes"
-                : "Deploy current files"}
+            {submissionUnknown
+              ? "Deployment status unknown"
+              : outcomeUnknown
+                ? "Deployment outcome unknown"
+                : active
+                  ? "Deployment running"
+                  : source === "latest"
+                    ? "Deploy latest changes"
+                    : "Deploy current files"}
           </Button>
         )}
       </div>
@@ -218,6 +249,35 @@ export function DeploymentManager({
         <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
           {blockedReason}
         </p>
+      )}
+      {submissionUnknown && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+        >
+          <p className="font-semibold">Deployment submission is unresolved</p>
+          <p className="mt-1">
+            The connection ended before Panelavo confirmed the deployment job.
+            The same submission may already be running, so a new deployment is
+            blocked while this page keeps checking server history. Inspect the
+            website or SSH before reloading or attempting manual recovery.
+          </p>
+        </div>
+      )}
+      {outcomeUnknown && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+        >
+          <p className="font-semibold">
+            Deployment outcome could not be confirmed
+          </p>
+          <p className="mt-1">
+            Panelavo will keep checking, and new deployments remain blocked.
+            Inspect the website and server state before manual recovery or any
+            retry.
+          </p>
+        </div>
       )}
       {error && (
         <div

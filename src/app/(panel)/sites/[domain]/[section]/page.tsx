@@ -308,6 +308,7 @@ export default async function SiteSectionPage({
         section={section}
         initialData={(data ?? {}) as Record<string, unknown>}
         databaseManagerUrl={databaseManagerUrl}
+        canWrite={canWrite}
       />
     </div>
   );

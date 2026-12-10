@@ -1,6 +1,8 @@
 # Production readiness and recovery
 
-Current candidate: Panelavo **0.1.184**, broker protocol **31**. Run one panel process on one host. CloudPanel remains the account and website authority. Existing site IDs and assigned ports are unchanged.
+Current local candidate: Panelavo **0.1.202**, broker protocol **35**. Run one panel process on one host. CloudPanel remains the account and website authority. Existing site IDs and assigned ports are unchanged.
+
+This candidate adds transactional scheduling, durable result reconciliation, explicit restore/boot recovery, bounded off-site transfers and stronger credential boundaries. Local checks and isolated fixtures do not establish production deployment or destructive host recovery. The live matrix below describes earlier acceptance.
 
 ## Supported and tested boundary
 

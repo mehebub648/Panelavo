@@ -16,16 +16,18 @@ import { Label } from "@/components/ui/label";
 
 type ApiResponse = {
   success: boolean;
-  data?: { status: string };
+  data?: { status: string; redirectTo?: string };
   error?: { message: string };
 };
 
 export function LoginForm({
   initialTwoFactor = false,
   returnTo,
+  cloudContextId,
 }: {
   initialTwoFactor?: boolean;
   returnTo?: string;
+  cloudContextId?: string;
 }) {
   const router = useRouter();
   const [step, setStep] = useState<"login" | "two-factor">(
@@ -60,11 +62,15 @@ export function LoginForm({
         setStep("two-factor");
         return;
       }
+      if (result.data?.redirectTo) {
+        window.location.assign(result.data.redirectTo);
+        return;
+      }
       router.replace(
         returnTo === "/oauth/authorize" ||
           returnTo?.startsWith("/oauth/authorize?")
           ? returnTo
-          : "/sites",
+          : returnTo === "/profile" ? "/profile" : "/sites",
       );
       router.refresh();
     } catch (reason) {
@@ -79,6 +85,21 @@ export function LoginForm({
   }
 
   return (
+    <div>
+      {step === "login" && (
+        <>
+          <a
+            href={`/api/auth/panelavo/start${cloudContextId ? `?context=${encodeURIComponent(cloudContextId)}` : ""}`}
+            target="_top"
+            className="flex h-11 w-full items-center justify-center rounded-lg bg-[#0d3e60] text-sm font-semibold text-white hover:bg-[#092f49]"
+          >
+            Login with Panelavo
+          </a>
+          <div className="my-5 flex items-center gap-3 text-xs font-medium uppercase tracking-wider text-slate-400">
+            <span className="h-px flex-1 bg-slate-200" /> or use local login <span className="h-px flex-1 bg-slate-200" />
+          </div>
+        </>
+      )}
     <form
       onSubmit={submit}
       className="space-y-5"
@@ -187,5 +208,6 @@ export function LoginForm({
         </button>
       )}
     </form>
+    </div>
   );
 }

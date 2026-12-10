@@ -60,8 +60,10 @@ describe("MCP artifact uploads", () => {
       total: content.length,
       body: chunks(content.subarray(0, 8)),
     });
-    expect(upload.authentication).toContain("same Panelavo credential");
+    expect(upload.authentication).toContain("panelavo_upload_artifact_chunk");
     expect(upload.protocol).toContain("Content-Range");
+    expect(upload.maximumChunkBytes).toBe(32 * 1024 * 1024);
+    expect(upload.maximumConnectorChunkBytes).toBe(2 * 1024 * 1024);
     expect(first).toMatchObject({ status: "uploading", receivedBytes: 8 });
 
     const complete = await writeArtifactChunk(actor(), upload.id, {

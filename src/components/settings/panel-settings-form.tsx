@@ -15,6 +15,8 @@ import { ConnectedServers } from "@/components/settings/connected-servers";
 import { PanelAddress } from "@/components/settings/panel-address";
 import { PanelStateBackup } from "@/components/settings/panel-state-backup";
 import { SchedulerHealth } from "@/components/settings/scheduler-health";
+import { InstallationRegistration } from "@/components/settings/installation-registration";
+import type { PublicRegistrationState } from "@/server/registration/store";
 
 type Category = { id: string; label: string; start: number; end: number };
 
@@ -29,6 +31,8 @@ export function PanelSettingsForm({
   notifications,
   monitoring,
   security,
+  registration,
+  accountConnectUrl,
 }: {
   baseDomain: string;
   addressMode: "sslip" | "custom";
@@ -40,6 +44,8 @@ export function PanelSettingsForm({
   notifications: PublicNotificationSettings;
   monitoring: MonitoringSettings;
   security: SecuritySettings;
+  registration: PublicRegistrationState;
+  accountConnectUrl: string;
 }) {
   const panelAddress = `panel.${serverIp}.${baseDomain}`;
 
@@ -56,6 +62,17 @@ export function PanelSettingsForm({
       </div>
 
       <UpdateManager initialState={update} />
+      <details className="rounded-2xl border bg-white p-5" id="panelavo-cloud-registration">
+        <summary className="cursor-pointer font-bold">
+          Panelavo Cloud account
+        </summary>
+        <div className="mt-4">
+          <InstallationRegistration
+            initialState={registration}
+            accountConnectUrl={accountConnectUrl}
+          />
+        </div>
+      </details>
       <details className="rounded-2xl border bg-white p-5" id="security">
         <summary className="cursor-pointer font-bold">Security</summary>
         <div className="mt-4">

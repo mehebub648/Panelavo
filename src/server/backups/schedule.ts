@@ -55,6 +55,7 @@ const store = jsonStore<Store>(
         parsed?.sites && typeof parsed.sites === "object" ? parsed.sites : {},
     };
   },
+  true,
 );
 
 export const defaultBackupSchedule: BackupScheduleInput = {
@@ -90,23 +91,23 @@ export async function saveBackupSchedule(
   domain: string,
   input: BackupScheduleInput,
 ): Promise<BackupSchedule> {
-  const value = await store.load();
-  const key = domain.toLowerCase();
-  const previous = value.sites[key];
-  value.sites[key] = { ...previous, ...input };
-  if (input.enabled && !previous?.enabled)
-    value.sites[key].lastScheduledFor =
-      scheduledSlot(value.sites[key], new Date()) ?? undefined;
-  await store.save(value);
-  return value.sites[key];
+  return store.mutate(async (value) => {
+    const key = domain.toLowerCase();
+    const previous = value.sites[key];
+    value.sites[key] = { ...previous, ...input };
+    if (input.enabled && !previous?.enabled)
+      value.sites[key].lastScheduledFor =
+        scheduledSlot(value.sites[key], new Date()) ?? undefined;
+    return value.sites[key];
+  });
 }
 
 export async function removeBackupSchedule(domain: string) {
-  const value = await store.load();
-  const key = domain.toLowerCase();
-  if (!(key in value.sites)) return;
-  delete value.sites[key];
-  await store.save(value);
+  return store.mutate(async (value) => {
+    const key = domain.toLowerCase();
+    if (!(key in value.sites)) return;
+    delete value.sites[key];
+  });
 }
 
 function slotDate(date: Date) {
@@ -152,56 +153,56 @@ function clearPending(schedule: BackupSchedule) {
 export async function claimDueBackupSchedules(
   now = new Date(),
 ): Promise<ClaimedBackupSchedule[]> {
-  const value = await store.load();
-  const nowMs = now.getTime();
-  if (
-    Object.values(value.sites).some(
-      (schedule) =>
-        schedule.enabled &&
-        schedule.pendingSlot !== undefined &&
-        schedule.leaseExpiresAt !== undefined &&
-        Date.parse(schedule.leaseExpiresAt) > nowMs,
+  return store.mutate(async (value) => {
+    const nowMs = now.getTime();
+    if (
+      Object.values(value.sites).some(
+        (schedule) =>
+          schedule.enabled &&
+          schedule.pendingSlot !== undefined &&
+          schedule.leaseExpiresAt !== undefined &&
+          Date.parse(schedule.leaseExpiresAt) > nowMs,
+      )
     )
-  )
-    return [];
-  for (const [domain, schedule] of Object.entries(value.sites)) {
-    const dueSlot = scheduledSlot(schedule, now);
-    if (!dueSlot) continue;
+      return [];
+    for (const [domain, schedule] of Object.entries(value.sites)) {
+      const dueSlot = scheduledSlot(schedule, now);
+      if (!dueSlot) continue;
 
-    // If several windows passed while the panel was stopped, protect the newest one.
-    if (schedule.pendingSlot !== dueSlot) {
-      if (schedule.lastScheduledFor === dueSlot) continue;
-      schedule.pendingSlot = dueSlot;
-      schedule.attempts = 0;
+      // If several windows passed while the panel was stopped, protect the newest one.
+      if (schedule.pendingSlot !== dueSlot) {
+        if (schedule.lastScheduledFor === dueSlot) continue;
+        schedule.pendingSlot = dueSlot;
+        schedule.attempts = 0;
+        delete schedule.nextAttemptAt;
+        delete schedule.leaseExpiresAt;
+        delete schedule.leaseToken;
+        delete schedule.pendingBackupId;
+      }
+
+      if (schedule.nextAttemptAt && Date.parse(schedule.nextAttemptAt) > nowMs)
+        continue;
+
+      const attempts = (schedule.attempts ?? 0) + 1;
+      const leaseToken = randomUUID();
+      schedule.attempts = attempts;
+      schedule.leaseToken = leaseToken;
+      schedule.leaseExpiresAt = new Date(nowMs + LEASE_MS).toISOString();
+      schedule.lastRunAt = now.toISOString();
+      schedule.lastOutcome = attempts === 1 ? "running" : "retrying";
+      schedule.lastMessage = `Scheduled backup attempt ${attempts} of ${MAX_ATTEMPTS} is running.`;
       delete schedule.nextAttemptAt;
-      delete schedule.leaseExpiresAt;
-      delete schedule.leaseToken;
-      delete schedule.pendingBackupId;
+      return [
+        {
+          domain,
+          slot: dueSlot,
+          leaseToken,
+          schedule: { ...schedule },
+        },
+      ];
     }
-
-    if (schedule.nextAttemptAt && Date.parse(schedule.nextAttemptAt) > nowMs)
-      continue;
-
-    const attempts = (schedule.attempts ?? 0) + 1;
-    const leaseToken = randomUUID();
-    schedule.attempts = attempts;
-    schedule.leaseToken = leaseToken;
-    schedule.leaseExpiresAt = new Date(nowMs + LEASE_MS).toISOString();
-    schedule.lastRunAt = now.toISOString();
-    schedule.lastOutcome = attempts === 1 ? "running" : "retrying";
-    schedule.lastMessage = `Scheduled backup attempt ${attempts} of ${MAX_ATTEMPTS} is running.`;
-    delete schedule.nextAttemptAt;
-    await store.save(value);
-    return [
-      {
-        domain,
-        slot: dueSlot,
-        leaseToken,
-        schedule: { ...schedule },
-      },
-    ];
-  }
-  return [];
+    return [];
+  });
 }
 
 function matchesClaim(
@@ -218,16 +219,16 @@ export async function completeBackupSchedule(
   leaseToken: string,
   backupId?: string,
 ) {
-  const value = await store.load();
-  const current = value.sites[domain.toLowerCase()];
-  if (!current || !matchesClaim(current, slot, leaseToken)) return false;
-  current.lastScheduledFor = slot;
-  current.lastOutcome = "success";
-  delete current.lastMessage;
-  if (backupId) current.lastBackupId = backupId;
-  clearPending(current);
-  await store.save(value);
-  return true;
+  return store.mutate(async (value) => {
+    const current = value.sites[domain.toLowerCase()];
+    if (!current || !matchesClaim(current, slot, leaseToken)) return false;
+    current.lastScheduledFor = slot;
+    current.lastOutcome = "success";
+    delete current.lastMessage;
+    if (backupId) current.lastBackupId = backupId;
+    clearPending(current);
+    return true;
+  });
 }
 
 export async function recordBackupScheduleSnapshot(
@@ -236,14 +237,14 @@ export async function recordBackupScheduleSnapshot(
   leaseToken: string,
   backupId: string,
 ) {
-  if (!/^[A-Za-z0-9-]{1,64}$/.test(backupId)) return false;
-  const value = await store.load();
-  const current = value.sites[domain.toLowerCase()];
-  if (!current || !matchesClaim(current, slot, leaseToken)) return false;
-  current.pendingBackupId = backupId;
-  current.lastBackupId = backupId;
-  await store.save(value);
-  return true;
+  return store.mutate(async (value) => {
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(backupId)) return false;
+    const current = value.sites[domain.toLowerCase()];
+    if (!current || !matchesClaim(current, slot, leaseToken)) return false;
+    current.pendingBackupId = backupId;
+    current.lastBackupId = backupId;
+    return true;
+  });
 }
 
 export async function retryBackupSchedule(
@@ -253,37 +254,38 @@ export async function retryBackupSchedule(
   message: string,
   now = new Date(),
 ) {
-  const value = await store.load();
-  const current = value.sites[domain.toLowerCase()];
-  if (!current || !matchesClaim(current, slot, leaseToken))
-    return { accepted: false, terminal: false };
+  return store.mutate(async (value) => {
+    const current = value.sites[domain.toLowerCase()];
+    if (!current || !matchesClaim(current, slot, leaseToken))
+      return { accepted: false, terminal: false };
 
-  const attempts = current.attempts ?? 1;
-  if (attempts >= MAX_ATTEMPTS) {
-    current.lastScheduledFor = slot;
-    current.lastOutcome = "failed";
+    const attempts = current.attempts ?? 1;
+    if (attempts >= MAX_ATTEMPTS) {
+      current.lastScheduledFor = slot;
+      current.lastOutcome = "failed";
+      current.lastMessage =
+        `Scheduled backup failed after ${attempts} attempts: ${message}`.slice(
+          0,
+          300,
+        );
+      clearPending(current);
+      return { accepted: true, terminal: true };
+    }
+
+    const nextAttemptAt = new Date(
+      now.getTime() + RETRY_DELAY_MS,
+    ).toISOString();
+    current.lastOutcome = "retrying";
     current.lastMessage =
-      `Scheduled backup failed after ${attempts} attempts: ${message}`.slice(
+      `Attempt ${attempts} of ${MAX_ATTEMPTS} failed: ${message} Retrying at ${nextAttemptAt}.`.slice(
         0,
         300,
       );
-    clearPending(current);
-    await store.save(value);
-    return { accepted: true, terminal: true };
-  }
-
-  const nextAttemptAt = new Date(now.getTime() + RETRY_DELAY_MS).toISOString();
-  current.lastOutcome = "retrying";
-  current.lastMessage =
-    `Attempt ${attempts} of ${MAX_ATTEMPTS} failed: ${message} Retrying at ${nextAttemptAt}.`.slice(
-      0,
-      300,
-    );
-  current.nextAttemptAt = nextAttemptAt;
-  delete current.leaseExpiresAt;
-  delete current.leaseToken;
-  await store.save(value);
-  return { accepted: true, terminal: false };
+    current.nextAttemptAt = nextAttemptAt;
+    delete current.leaseExpiresAt;
+    delete current.leaseToken;
+    return { accepted: true, terminal: false };
+  });
 }
 
 /** Retained for callers that only need to update the displayed outcome. */
@@ -291,9 +293,9 @@ export async function recordBackupScheduleOutcome(
   domain: string,
   outcome: Pick<BackupSchedule, "lastOutcome" | "lastMessage" | "lastBackupId">,
 ) {
-  const value = await store.load();
-  const current = value.sites[domain.toLowerCase()];
-  if (!current) return;
-  Object.assign(current, outcome);
-  await store.save(value);
+  return store.mutate(async (value) => {
+    const current = value.sites[domain.toLowerCase()];
+    if (!current) return;
+    Object.assign(current, outcome);
+  });
 }

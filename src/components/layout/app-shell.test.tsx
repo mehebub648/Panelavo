@@ -2,13 +2,7 @@
 
 import React from "react";
 import "@testing-library/jest-dom/vitest";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudPanelUser, PanelRole } from "@/types/cloudpanel";
 import { AppShell } from "./app-shell";
@@ -100,13 +94,12 @@ describe("Fleet navigation visibility", () => {
     expect(
       screen.getByRole("link", { name: "Cloudflare DNS" }),
     ).toHaveAttribute("href", "/domains");
-    expect(screen.getByRole("link", { name: "Switch server" })).toHaveAttribute(
-      "href",
-      "/switch-server?from=%2Fsites",
-    );
+    expect(
+      screen.getByRole("button", { name: "Switch server" }),
+    ).toHaveAttribute("aria-haspopup", "menu");
   });
   it.each(["manager", "admin", "user"] as const)(
-    "does not disclose Fleet to %s",
+    "offers account switching without disclosing Fleet to %s",
     (role) => {
       render(
         <AppShell user={user(role)}>
@@ -116,7 +109,9 @@ describe("Fleet navigation visibility", () => {
       expect(
         screen.queryByRole("link", { name: "Fleet" }),
       ).not.toBeInTheDocument();
-      expect(screen.queryByLabelText("Switch server")).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Switch server" }),
+      ).toHaveAttribute("aria-haspopup", "menu");
       expect(fetch).not.toHaveBeenCalled();
     },
   );
@@ -131,12 +126,8 @@ describe("Fleet navigation visibility", () => {
       screen.queryByRole("link", { name: "Fleet" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: "Manage connections on this panel" }),
-    ).toHaveAttribute("href", "/settings#connected-servers");
-    expect(screen.getByRole("link", { name: "Switch server" })).toHaveAttribute(
-      "href",
-      "/switch-server?from=%2Fsites",
-    );
+      screen.getByRole("button", { name: "Switch server" }),
+    ).toHaveAttribute("aria-haspopup", "menu");
     expect(
       screen.queryByRole("combobox", { name: "Switch server" }),
     ).not.toBeInTheDocument();
@@ -150,12 +141,10 @@ describe("Fleet navigation visibility", () => {
         <p>Content</p>
       </AppShell>,
     );
-    await screen.findAllByText("Second server");
     fireEvent.click(screen.getByText("Server tools"));
-    expect(screen.getByLabelText("Switch server")).toHaveAttribute(
-      "href",
-      "/switch-server?from=%2Fservers%2Fnode-a%3Ftab%3Dresources",
-    );
+    expect(
+      screen.getByRole("button", { name: "Switch server" }),
+    ).toHaveAttribute("aria-haspopup", "menu");
     expect(screen.getByRole("link", { name: "Websites" })).toHaveAttribute(
       "href",
       "/servers/node-a?tab=websites",
@@ -210,14 +199,14 @@ describe("Fleet navigation visibility", () => {
     ).toBeVisible();
   });
 
-  it("keeps local management available if discovery fails", async () => {
+  it("keeps local management independent of account server discovery", () => {
     vi.mocked(fetch).mockRejectedValue(new Error("offline"));
     render(
       <AppShell user={user("super-admin")}>
         <p>Local content</p>
       </AppShell>,
     );
-    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    expect(fetch).not.toHaveBeenCalled();
     expect(screen.getByRole("link", { name: "Websites" })).toHaveAttribute(
       "href",
       "/sites",

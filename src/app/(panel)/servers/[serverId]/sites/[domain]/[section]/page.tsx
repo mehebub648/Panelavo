@@ -307,6 +307,7 @@ export default async function FleetSiteSectionPage({
         initialData={(data ?? {}) as Record<string, unknown>}
         apiBase={apiBase}
         allowLocalSecrets
+        canWrite
       />
     </Section>
   );

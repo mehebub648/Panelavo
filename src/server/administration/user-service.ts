@@ -1,0 +1,43 @@
+import type { PanelActor } from "@/server/auth/site-access";
+import { revokeAllUserSessions } from "@/server/auth/session";
+import { cloudRoleFor, setPanelAdmin } from "@/server/auth/panel-roles";
+import { getCloudPanelClient } from "@/server/cloudpanel";
+import { AppError } from "@/server/cloudpanel/errors";
+import { revokeFleetAuthorizationForUser } from "@/server/fleet/service";
+import { revokeAllMcpConnections } from "@/server/mcp/oauth";
+import type { CloudPanelUser, PanelRole } from "@/types/cloudpanel";
+
+const PANEL_ROLES: PanelRole[] = ["super-admin", "manager", "admin", "user"];
+
+export async function listPanelUsers(actor: PanelActor) {
+  if (actor.user.panelRole !== "super-admin")
+    throw new AppError("FORBIDDEN", "Users are available to Super Admins only.", 403);
+  return getCloudPanelClient().listUsers(actor.cloudPanel);
+}
+
+export async function managePanelUser(actor: PanelActor, submitted: Record<string, unknown>) {
+  if (actor.user.panelRole !== "super-admin")
+    throw new AppError("FORBIDDEN", "Users are available to Super Admins only.", 403);
+  const input = { ...submitted };
+  const action = String(input.action ?? "");
+  const username = String(input.username ?? "").trim().toLowerCase();
+  let panelRole: PanelRole | undefined;
+  if (action === "add" || action === "update") {
+    panelRole = PANEL_ROLES.find((role) => role === String(input.role ?? ""));
+    if (!panelRole) throw new AppError("INVALID_REQUEST", "Unknown role.", 400);
+    input.role = cloudRoleFor(panelRole);
+  }
+  const client = getCloudPanelClient();
+  const target: CloudPanelUser | undefined = ["update", "reset-password", "delete"].includes(action)
+    ? (await client.listUsers(actor.cloudPanel)).find((candidate) => candidate.username.toLowerCase() === username)
+    : undefined;
+  await client.manageUser(actor.cloudPanel, input);
+  const revokeCredentials = ["reset-password", "delete"].includes(action) || (action === "update" && input.status === false);
+  if (target && revokeCredentials) {
+    await revokeAllUserSessions(target.username);
+    await revokeAllMcpConnections(target.id, target.username);
+  }
+  if (target) await revokeFleetAuthorizationForUser(target);
+  if (panelRole) await setPanelAdmin(username, panelRole === "admin");
+  if (action === "delete") await setPanelAdmin(username, false);
+}

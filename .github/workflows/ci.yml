@@ -48,6 +48,18 @@ jobs:
       - name: Run unit tests
         run: pnpm test
 
+      - name: Install locked Cloud dependencies
+        working-directory: apps/registry
+        run: pnpm install --frozen-lockfile
+
+      - name: Audit Cloud production dependencies
+        working-directory: apps/registry
+        run: pnpm audit --prod --audit-level moderate
+
+      - name: Run Cloud tests with the Node test runner
+        working-directory: apps/registry
+        run: pnpm test
+
       - name: Verify encrypted panel-state recovery in isolation
         run: node --test scripts/test-panel-state.mjs
 
@@ -64,14 +76,16 @@ jobs:
         run: |
           php -l scripts/cloudpanel-bridge.php
           php scripts/test-deployment.php
+          php scripts/test-site-roots.php
           php scripts/cloudpanel-bridge.php --self-test-ports
           php scripts/cloudpanel-bridge.php --self-test-env
           php scripts/cloudpanel-bridge.php --self-test-datastore
           php scripts/cloudpanel-bridge.php --self-test-endpoints
           php scripts/cloudpanel-bridge.php --self-test-backups
+          php scripts/cloudpanel-bridge.php --self-test-operations
 
       - name: Validate shell syntax
-        run: bash -n setup.sh scripts/self-update.sh scripts/verify-self-update.sh scripts/test-self-update-recovery.sh scripts/verify-broker-contract.sh
+        run: bash -n setup.sh scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-self-update.sh scripts/test-self-update-recovery.sh scripts/verify-broker-contract.sh
 
       - name: Verify panel update recovery
         run: bash scripts/verify-self-update.sh
@@ -80,4 +94,4 @@ jobs:
         run: bash scripts/verify-broker-contract.sh
 
       - name: Run ShellCheck
-        run: shellcheck --severity=warning setup.sh scripts/self-update.sh scripts/verify-broker-contract.sh
+        run: shellcheck --severity=warning setup.sh scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-broker-contract.sh

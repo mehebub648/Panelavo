@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   },
   manage: vi.fn(),
   work: undefined as JobWork | undefined,
+  jobInput: undefined as Record<string, unknown> | undefined,
   getSection: vi.fn(),
   listJobs: vi.fn(),
 }));
@@ -45,9 +46,10 @@ vi.mock("@/server/system/storage-hygiene", () => ({
 vi.mock("@/server/jobs/background-jobs", () => ({
   startBackgroundJob: async (
     _actor: unknown,
-    _input: unknown,
+    input: Record<string, unknown>,
     work: JobWork,
   ) => {
+    mocks.jobInput = input;
     mocks.work = work;
     return { id: "job-1", status: "queued" };
   },
@@ -66,6 +68,7 @@ describe("deployment service", () => {
     directory = await mkdtemp(join(tmpdir(), "panelavo-deployment-service-"));
     process.env.PANEL_DATA_DIR = directory;
     vi.clearAllMocks();
+    mocks.jobInput = undefined;
     mocks.user = {
       id: "owner-1",
       username: "admin",
@@ -156,12 +159,37 @@ describe("deployment service", () => {
     mocks.user.id = "replacement-user";
     await expect(
       mocks.work!({
+        operationId: "job-1",
         signal: new AbortController().signal,
         progress: async () => undefined,
         log: async () => undefined,
       }),
     ).rejects.toMatchObject({ status: 403 });
     expect(mocks.manage).not.toHaveBeenCalled();
+  });
+  it("binds a new deployment to the durable broker operation id", async () => {
+    await startDeployment(
+      actor,
+      "site.test",
+      { source: "current" },
+      "request-123",
+    );
+    expect(mocks.jobInput).toMatchObject({ durableOperation: true });
+    await mocks.work!({
+      operationId: "11111111-1111-4111-8111-111111111111",
+      signal: new AbortController().signal,
+      progress: async () => undefined,
+      log: async () => undefined,
+    });
+    expect(mocks.manage).toHaveBeenLastCalledWith(
+      actor.cloudPanel,
+      "site.test",
+      "actions",
+      expect.objectContaining({ action: "deployment" }),
+      expect.objectContaining({
+        operationId: "11111111-1111-4111-8111-111111111111",
+      }),
+    );
   });
   it("returns status without step output to read-only users", async () => {
     mocks.listJobs.mockResolvedValue([

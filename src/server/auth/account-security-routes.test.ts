@@ -24,6 +24,7 @@ const dependencies = vi.hoisted(() => ({
   revokeFleetAuthorizationForUser: vi.fn(),
   listInvitations: vi.fn(),
   revokeInvitation: vi.fn(),
+  panelActorFromSession: vi.fn(),
   audit: vi.fn(),
 }));
 
@@ -61,7 +62,7 @@ vi.mock("@/server/auth/user-invitation", () => ({
   createUserInvitation: vi.fn(),
 }));
 vi.mock("@/server/auth/site-access", () => ({
-  panelActorFromSession: vi.fn(),
+  panelActorFromSession: dependencies.panelActorFromSession,
 }));
 vi.mock("@/server/mcp/public-url", () => ({ getMcpPublicUrls: vi.fn() }));
 vi.mock("@/server/security/request", () => ({
@@ -123,6 +124,12 @@ function request(body: Record<string, unknown>) {
 beforeEach(() => {
   vi.resetAllMocks();
   dependencies.requireUser.mockResolvedValue(session);
+  dependencies.panelActorFromSession.mockReturnValue({
+    user,
+    cloudPanel: session.record.cloudPanel,
+    authentication: "browser",
+    credentialId: session.id,
+  });
   dependencies.getSession.mockResolvedValue({
     ...session,
     record: { ...session.record, twoFactorPending: true },

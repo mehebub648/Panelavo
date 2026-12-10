@@ -88,6 +88,28 @@ export type ComposeCapability = {
   warnings?: string[];
   engineMode?: "rootless";
   rootless?: RootlessDockerCapability;
+  socketAccess?: RootlessSocketAccess;
+  projectIdentity?: {
+    status: "existing" | "new" | "ambiguous" | "unavailable";
+    name?: string | null;
+    source: "container-labels" | "named-resources" | "generated" | null;
+    detail: string;
+    candidates: string[];
+    evidenceDigest?: string | null;
+  };
+};
+
+export type RootlessSocketAccess = {
+  requested: boolean;
+  authorized: boolean;
+  canAuthorize: boolean;
+  hasAuthorization: boolean;
+  socket: string;
+  user: string;
+  uid: number;
+  services: string[];
+  requestDigest?: string;
+  detail: string;
 };
 
 export type RootlessDockerCapability = {
@@ -245,12 +267,14 @@ export type ArchitectureDetection = {
 
 export type OperationFixId =
   | "align-application-port"
+  | "authorize-rootless-socket"
   | "initialize-rootless-docker"
   | "initialize-rootless-runtime"
   | "install-docker"
   | "install-compose-plugin"
   | "start-docker"
-  | "install-composer";
+  | "install-composer"
+  | "revoke-rootless-socket";
 
 // A server-owned remediation for a failed preflight check: one click runs an
 // allow-listed site or host repair. Installs use the latest release from the
@@ -263,6 +287,7 @@ export type OperationFix = {
   scope: OperationScope;
   status: OperationStatus;
   blockedBy: string[];
+  socketRequest?: string;
   confirmation?: {
     title: string;
     message: string;

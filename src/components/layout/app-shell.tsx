@@ -10,7 +10,6 @@ import {
   Bot,
   Cloud,
   Globe2,
-  Server,
   Info,
   LogOut,
   Menu,
@@ -23,6 +22,7 @@ import {
 } from "lucide-react";
 import type { CloudPanelUser } from "@/types/cloudpanel";
 import { Brand } from "@/components/brand";
+import { ServerSwitchDropdown } from "./server-switch-dropdown";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -51,7 +51,7 @@ export function AppShell({
     [],
   );
   useEffect(() => {
-    if (!superAdmin) return;
+    if (!remote) return;
     const controller = new AbortController();
     void fetch("/api/connections", {
       signal: controller.signal,
@@ -61,26 +61,9 @@ export function AppShell({
       .then((result) => {
         if (result.success) setServers(result.data.outgoing);
       })
-      .catch(() => {
-        /* Fleet discovery must not block local management. */
-      });
-    const refresh = () => {
-      void fetch("/api/connections", {
-        signal: controller.signal,
-        cache: "no-store",
-      })
-        .then((response) => response.json())
-        .then((result) => {
-          if (result.success) setServers(result.data.outgoing);
-        })
-        .catch(() => undefined);
-    };
-    window.addEventListener("panelavo-connections-changed", refresh);
-    return () => {
-      controller.abort();
-      window.removeEventListener("panelavo-connections-changed", refresh);
-    };
-  }, [superAdmin, pathname]);
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [remote, pathname]);
   const [open, setOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   useEffect(() => {
@@ -302,34 +285,11 @@ export function AppShell({
           </div>
         </details>
       </nav>
-      {superAdmin && (
-        <div className="border-t border-slate-100 p-4">
-          <Link
-            aria-label="Switch server"
-            href={`/switch-server?from=${encodeURIComponent(pathname + (searchParams.get("tab") ? `?tab=${searchParams.get("tab")}` : ""))}`}
-            onClick={() => setOpen(false)}
-            className="flex items-center gap-3 rounded-xl bg-panel-50 p-3 text-panel-700 transition hover:bg-panel-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500"
-          >
-            <Server className="h-5 w-5 shrink-0 text-panel-600" />
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold">Switch server</p>
-              <p className="mt-0.5 truncate text-xs text-slate-500">
-                {remote
-                  ? servers.find((server) => server.id === serverId)?.label ||
-                    "Connected server"
-                  : "This server"}
-              </p>
-            </div>
-          </Link>
-          <Link
-            href="/settings#connected-servers"
-            onClick={() => setOpen(false)}
-            className="mt-2 block px-3 text-xs font-medium text-panel-700"
-          >
-            Manage connections on this panel
-          </Link>
-        </div>
-      )}
+      <div className="border-t border-slate-100 p-4">
+        <ServerSwitchDropdown
+          initialOpen={searchParams.get("switchServer") === "1"}
+        />
+      </div>
     </>
   );
   return (

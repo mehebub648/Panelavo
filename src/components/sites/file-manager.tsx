@@ -66,7 +66,7 @@ function resolveDestination(current: string, input: string) {
   return parts.join("/");
 }
 
-export function FileManager({ domain, initialData }: { domain: string; initialData: FileManagerData }) {
+export function FileManager({ domain, initialData, canWrite, apiBase = "" }: { domain: string; initialData: FileManagerData; canWrite: boolean; apiBase?: string }) {
   const [data, setData] = useState(initialData);
   const [busy, setBusy] = useState<string | false>(false);
   const [search, setSearch] = useState("");
@@ -135,7 +135,7 @@ export function FileManager({ domain, initialData }: { domain: string; initialDa
   async function request(input: Record<string, unknown>, success?: string, loadingMessage?: string) {
     setBusy(loadingMessage || "Working…");
     try {
-      const response = await fetch(`/api/sites/${encodeURIComponent(domain)}/sections/file-manager`, {
+      const response = await fetch(`${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/file-manager`, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
       });
       if (response.status === 413) throw new Error("The upload is too large. Files must be 64 MiB or smaller.");
@@ -232,19 +232,20 @@ export function FileManager({ domain, initialData }: { domain: string; initialDa
     <div className="border-b border-slate-200/70 p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2"><FolderOpen className="h-5 w-5 text-panel-600" /><div><h2 className="font-bold">Website files</h2><p className="max-w-md truncate text-xs text-slate-500">{data.path}</p></div></div>
-        <div className="flex flex-wrap gap-2">
+        {canWrite && <div className="flex flex-wrap gap-2">
           <input ref={uploadRef} type="file" multiple className="hidden" onChange={(e) => { void uploadFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
           <Button variant="outline" onClick={() => uploadRef.current?.click()}><Upload className="h-4 w-4" /> Upload</Button>
           <Button variant="outline" onClick={() => setModal({ kind: "file" })}><FilePlus2 className="h-4 w-4" /> New file</Button>
           <Button onClick={() => setModal({ kind: "folder" })}><FolderPlus className="h-4 w-4" /> New folder</Button>
-        </div>
+        </div>}
       </div>
+      {!canWrite && <p className="mt-3 text-sm text-slate-600" role="status">Read-only access shows this folder snapshot. Browsing, downloads, and file changes require website-write access.</p>}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <nav className="flex min-w-0 items-center text-sm text-slate-600">
+        {canWrite && <nav className="flex min-w-0 items-center text-sm text-slate-600">
           <button onClick={() => browse("")} className="rounded p-1 hover:bg-slate-100" aria-label="User home"><Home className="h-4 w-4" /></button>
           {crumbs.map((crumb, i) => <span key={`${crumb}-${i}`} className="flex min-w-0 items-center"><ChevronRight className="h-4 w-4 text-slate-300" /><button className="max-w-40 truncate rounded px-1.5 py-1 hover:bg-slate-100" onClick={() => browse(crumbs.slice(0, i + 1).join("/"))}>{crumb}</button></span>)}
-        </nav>
-        <div className="flex w-full items-center gap-2 sm:w-auto"><div className="relative flex-1 sm:flex-none"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search this folder" className="w-full pl-9 sm:w-56" /></div><Button variant="ghost" size="icon" onClick={() => browse(current)} aria-label="Refresh"><RefreshCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} /></Button></div>
+        </nav>}
+        <div className="flex w-full items-center gap-2 sm:w-auto"><div className="relative flex-1 sm:flex-none"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search this folder" className="w-full pl-9 sm:w-56" /></div>{canWrite && <Button variant="ghost" size="icon" onClick={() => browse(current)} aria-label="Refresh"><RefreshCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} /></Button>}</div>
       </div>
     </div>
     {uploadIssues.length > 0 && (
@@ -267,12 +268,12 @@ export function FileManager({ domain, initialData }: { domain: string; initialDa
     <div className="relative min-h-[420px] overflow-x-auto">
       {busy && createPortal(<BusyOverlay message={busy} />, document.body)}
       <table className="w-full select-none text-left text-sm"><thead className="border-b bg-slate-50/70 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3 font-semibold">Name</th><th className="hidden px-4 py-3 font-semibold sm:table-cell">Size</th><th className="hidden px-4 py-3 font-semibold lg:table-cell">Permissions</th><th className="hidden px-4 py-3 font-semibold md:table-cell">Modified</th><th className="px-4 py-3 text-right font-semibold">Actions</th></tr></thead>
-        <tbody className="divide-y divide-slate-100">{current && <tr className="cursor-default hover:bg-panel-50/40" onDoubleClick={() => browse(crumbs.slice(0, -1).join("/"))}><td className="px-5 py-3" colSpan={5}><div className="flex items-center gap-3 font-medium"><Folder className="h-5 w-5 fill-slate-100 text-slate-400" />..</div></td></tr>}
-          {items.map((item) => <tr key={item.name} onClick={() => setSelected(item.name)} onDoubleClick={() => void open(item)} onContextMenu={(event) => showMenu(event, item)} className={`cursor-default ${selected === item.name ? "bg-panel-50 ring-1 ring-inset ring-panel-200" : "hover:bg-panel-50/40"}`}><td className="px-5 py-3"><div className="flex max-w-md items-center gap-3 font-medium text-ink"><span className="rounded-lg bg-slate-100 p-2">{item.type === "directory" ? <Folder className="h-5 w-5 fill-amber-100 text-amber-500" /> : <FileCode2 className="h-5 w-5 text-panel-600" />}</span><span className="truncate">{item.name}</span></div></td><td className="hidden px-4 py-3 text-slate-500 sm:table-cell">{item.type === "directory" ? "—" : formatSize(item.size)}</td><td className="hidden px-4 py-3 font-mono text-xs text-slate-500 lg:table-cell">{item.permissions ?? "—"}</td><td className="hidden px-4 py-3 text-slate-500 md:table-cell">{formatModified(item.modified)}</td><td className="px-4 py-3"><div className="flex justify-end gap-1"><Button variant="ghost" size="sm" onClick={(event) => { event.stopPropagation(); void open(item); }}>Open</Button><Button variant="ghost" size="sm" aria-label={`Actions for ${item.name}`} onClick={(event) => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); setSelected(item.name); setMenu({ x: rect.right - 208, y: rect.bottom + 4, item }); }}>Actions</Button></div></td></tr>)}
+        <tbody className="divide-y divide-slate-100">{current && canWrite && <tr className="cursor-default hover:bg-panel-50/40" onDoubleClick={() => browse(crumbs.slice(0, -1).join("/"))}><td className="px-5 py-3" colSpan={5}><div className="flex items-center gap-3 font-medium"><Folder className="h-5 w-5 fill-slate-100 text-slate-400" />..</div></td></tr>}
+          {items.map((item) => <tr key={item.name} onClick={() => setSelected(item.name)} onDoubleClick={() => canWrite && void open(item)} onContextMenu={(event) => canWrite && showMenu(event, item)} className={`cursor-default ${selected === item.name ? "bg-panel-50 ring-1 ring-inset ring-panel-200" : "hover:bg-panel-50/40"}`}><td className="px-5 py-3"><div className="flex max-w-md items-center gap-3 font-medium text-ink"><span className="rounded-lg bg-slate-100 p-2">{item.type === "directory" ? <Folder className="h-5 w-5 fill-amber-100 text-amber-500" /> : <FileCode2 className="h-5 w-5 text-panel-600" />}</span><span className="truncate">{item.name}</span></div></td><td className="hidden px-4 py-3 text-slate-500 sm:table-cell">{item.type === "directory" ? "—" : formatSize(item.size)}</td><td className="hidden px-4 py-3 font-mono text-xs text-slate-500 lg:table-cell">{item.permissions ?? "—"}</td><td className="hidden px-4 py-3 text-slate-500 md:table-cell">{formatModified(item.modified)}</td><td className="px-4 py-3">{canWrite ? <div className="flex justify-end gap-1"><Button variant="ghost" size="sm" onClick={(event) => { event.stopPropagation(); void open(item); }}>Open</Button><Button variant="ghost" size="sm" aria-label={`Actions for ${item.name}`} onClick={(event) => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); setSelected(item.name); setMenu({ x: rect.right - 208, y: rect.bottom + 4, item }); }}>Actions</Button></div> : <div className="text-right text-slate-400">—</div>}</td></tr>)}
         </tbody></table>
       {!items.length && <div className="flex flex-col items-center py-20 text-slate-400"><File className="mb-3 h-10 w-10" /><p className="font-medium">{search ? "No matching files" : "This folder is empty"}</p></div>}
     </div>
-    {menu && createPortal(<div ref={placeMenu} style={{ left: menu.x, top: menu.y, visibility: "hidden" }} className="fixed z-[85] w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-sm shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    {menu && canWrite && createPortal(<div ref={placeMenu} style={{ left: menu.x, top: menu.y, visibility: "hidden" }} className="fixed z-[85] w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-sm shadow-2xl" onClick={(e) => e.stopPropagation()}>
       <MenuButton icon={<FolderOpen />} label="Open" onClick={() => void open(menu.item)} />
       {menu.item.type === "file" && <><MenuButton icon={<Pencil />} label="Edit" onClick={() => void open(menu.item)} /><MenuButton icon={<Download />} label="Download" onClick={() => void download(menu.item)} /></>}
       <div className="my-1 border-t" /><MenuButton icon={<Pencil />} label="Rename" onClick={() => { setModal({ kind: "rename", name: menu.item.name }); setMenu(null); }} />

@@ -5,6 +5,9 @@ import {
   type ListToolsResult,
   type McpServer,
 } from "@modelcontextprotocol/server";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PanelActor } from "@/server/auth/site-access";
 import type { PanelRole } from "@/types/cloudpanel";
@@ -22,6 +25,9 @@ const mocks = vi.hoisted(() => ({
   getSiteDeployHooksForActor: vi.fn(),
   getSiteBackupAutomationForActor: vi.fn(),
   getCloudPanelClient: vi.fn(),
+  getInstallationIdentity: vi.fn(),
+  confirmationRequire: vi.fn(),
+  reportPanelavoIssue: vi.fn(),
 }));
 
 vi.mock("@/server/security/log", () => ({
@@ -64,10 +70,25 @@ vi.mock("@/server/sites/site-section-service", () => ({
 vi.mock("@/server/cloudpanel", () => ({
   getCloudPanelClient: mocks.getCloudPanelClient,
 }));
+vi.mock("@/server/registration/identity", () => ({
+  getInstallationIdentity: mocks.getInstallationIdentity,
+}));
+vi.mock("@/server/feedback/report", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/server/feedback/report")>(),
+  reportPanelavoIssue: mocks.reportPanelavoIssue,
+}));
+vi.mock("@/server/mcp/confirmation", () => ({
+  createMcpConfirmationManager: vi.fn(() => ({
+    require: mocks.confirmationRequire,
+    verifyRequestState: vi.fn(),
+  })),
+}));
 
 import { createPanelavoMcpServer } from "./server";
 
-const READ_TOOLS = [
+const BASE_TOOLS = [
+  "panelavo_report_issue",
+  "panelavo_get_installation_identity",
   "panelavo_get_site",
   "panelavo_get_site_dns",
   "panelavo_get_site_domains",
@@ -91,6 +112,7 @@ const WRITE_TOOLS = [
   "panelavo_read_site_log",
   "panelavo_restart_site",
   "panelavo_begin_artifact_upload",
+  "panelavo_upload_artifact_chunk",
   "panelavo_cancel_site_job",
   "panelavo_configure_backup_schedule",
   "panelavo_configure_deploy_hooks",
@@ -131,6 +153,19 @@ const WRITE_TOOLS = [
 const SERVER_TOOLS = [
   "panelavo_get_server_information",
   "panelavo_get_server_resources",
+];
+
+const ADMIN_TOOLS = [
+  "panelavo_get_panel_settings",
+  "panelavo_get_update_status",
+  "panelavo_get_vpn",
+  "panelavo_install_update",
+  "panelavo_list_users",
+  "panelavo_manage_user",
+  "panelavo_manage_vpn",
+  "panelavo_read_audit_log",
+  "panelavo_test_notifications",
+  "panelavo_update_panel_settings",
 ];
 
 type JsonRpcResponse =
@@ -234,10 +269,21 @@ describe("MCP role-aware tool surface", () => {
     mocks.listSites.mockResolvedValue([{ domain: "site.example.test" }]);
     mocks.manageSiteSectionForActor.mockResolvedValue({ success: true });
     mocks.getServerPublicIp.mockResolvedValue("203.0.113.10");
+    mocks.getInstallationIdentity.mockResolvedValue({
+      serverId: "0199c796-9c00-7000-8000-000000000001",
+      publicIp: "203.0.113.10",
+      version: "0.1.185",
+      panelOrigin: "https://panel.example.test",
+      accessPolicyProtocol: 1,
+    });
     mocks.getCloudPanelClient.mockReturnValue({
       listSites: mocks.listSites,
       getServerInfo: vi.fn(),
       getServerResources: vi.fn(),
+    });
+    mocks.confirmationRequire.mockResolvedValue({
+      content: [{ type: "text", text: "Confirmation required." }],
+      isError: true,
     });
   });
 
@@ -252,15 +298,15 @@ describe("MCP role-aware tool surface", () => {
   }
 
   it.each([
-    ["user", READ_TOOLS],
-    ["admin", [...READ_TOOLS, ...CREATE_TOOLS, ...WRITE_TOOLS]],
+    ["user", BASE_TOOLS],
+    ["admin", [...BASE_TOOLS, ...CREATE_TOOLS, ...WRITE_TOOLS]],
     [
       "manager",
-      [...READ_TOOLS, ...CREATE_TOOLS, ...WRITE_TOOLS, ...SERVER_TOOLS],
+      [...BASE_TOOLS, ...CREATE_TOOLS, ...WRITE_TOOLS, ...SERVER_TOOLS],
     ],
     [
       "super-admin",
-      [...READ_TOOLS, ...CREATE_TOOLS, ...WRITE_TOOLS, ...SERVER_TOOLS],
+      [...BASE_TOOLS, ...CREATE_TOOLS, ...WRITE_TOOLS, ...SERVER_TOOLS],
     ],
   ] satisfies Array<[PanelRole, string[]]>)(
     "lists only the live %s role's effective tools",
@@ -268,6 +314,93 @@ describe("MCP role-aware tool surface", () => {
       expect(toolNames(await toolsFor(role))).toEqual(expected.sort());
     },
   );
+
+  it("lets a read-only role submit non-destructive feedback without recording report content in audit", async () => {
+    const currentActor = actor("user");
+    const client = await connect(createPanelavoMcpServer(currentActor));
+    connected.push(client);
+    const receipt = { reportId: "report-1", status: "received" };
+    mocks.reportPanelavoIssue.mockResolvedValue(receipt);
+    const input = { category: "limitation", title: "Missing tool", description: "The requested supported action is unavailable." };
+    const advertised = tool(await client.listTools(), "panelavo_report_issue");
+    expect(advertised.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+
+    expect((await client.callTool("panelavo_report_issue", input)).structuredContent).toEqual(receipt);
+    expect(mocks.reportPanelavoIssue).toHaveBeenCalledWith(currentActor, input);
+    expect(mocks.confirmationRequire).not.toHaveBeenCalled();
+    expect(mocks.audit).toHaveBeenCalledWith("mcp.tool.called", "success", expect.objectContaining({
+      target: { type: "feedback" },
+      details: { tool: "panelavo_report_issue", credentialId: "grant-user", category: "limitation" },
+    }));
+    expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain(input.description);
+    expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain(input.title);
+  });
+
+  it("advertises cloud launch only for a verified Panelavo Cloud grant", async () => {
+    const ordinary = await connect(createPanelavoMcpServer(actor("user")));
+    const cloud = await connect(
+      createPanelavoMcpServer(actor("user"), { cloudInterface: true }),
+    );
+    connected.push(ordinary, cloud);
+
+    expect(toolNames(await ordinary.listTools())).not.toContain(
+      "panelavo_prepare_cloud_interface",
+    );
+    expect(toolNames(await cloud.listTools())).toContain(
+      "panelavo_prepare_cloud_interface",
+    );
+    for (const name of [
+      "panelavo_request_cloud_ssh_authorization",
+      "panelavo_get_cloud_ssh_authorization",
+      "panelavo_revoke_cloud_ssh_authorization",
+      "panelavo_prepare_cloud_ssh_command",
+    ]) {
+      expect(toolNames(await ordinary.listTools())).not.toContain(name);
+      expect(toolNames(await cloud.listTools())).toContain(name);
+    }
+  });
+
+  it("advertises administration only with the approved scope and a live Super Admin role", async () => {
+    const ordinary = await connect(createPanelavoMcpServer(actor("super-admin"), { scopes: ["panelavo:access"] }));
+    const scopedAdmin = await connect(createPanelavoMcpServer(actor("super-admin"), { scopes: ["panelavo:access", "panelavo:server-admin"] }));
+    const scopedManager = await connect(createPanelavoMcpServer(actor("manager"), { scopes: ["panelavo:access", "panelavo:server-admin"] }));
+    connected.push(ordinary, scopedAdmin, scopedManager);
+    expect(toolNames(await ordinary.listTools())).not.toEqual(expect.arrayContaining(ADMIN_TOOLS));
+    expect(toolNames(await scopedManager.listTools())).not.toEqual(expect.arrayContaining(ADMIN_TOOLS));
+    expect(toolNames(await scopedAdmin.listTools())).toEqual(expect.arrayContaining(ADMIN_TOOLS));
+  });
+
+  it("shows every non-secret administration argument in the bound confirmation prompt", async () => {
+    const client = await connect(createPanelavoMcpServer(actor("super-admin"), { scopes: ["panelavo:access", "panelavo:server-admin"] }));
+    connected.push(client);
+    const userInput = {
+      action: "update",
+      username: "requested-user",
+      role: "manager",
+      status: true,
+      sites: ["one.example.test", "two.example.test"],
+    };
+    await client.callTool("panelavo_manage_user", userInput);
+    const settingsInput = {
+      security: {
+        sessionLifetimeMinutes: 240,
+        passwordMinLength: 18,
+        requireUppercase: true,
+        requireLowercase: true,
+        requireNumber: true,
+        requireSymbol: true,
+      },
+    };
+    await client.callTool("panelavo_update_panel_settings", settingsInput);
+
+    const prompts = mocks.confirmationRequire.mock.calls.map(([request]) => String(request.message));
+    expect(prompts[0]).toContain(JSON.stringify(userInput, null, 2));
+    expect(prompts[0]).toContain("requested-user");
+    expect(prompts[0]).toContain("manager");
+    expect(prompts[0]).toContain("two.example.test");
+    expect(prompts[1]).toContain(JSON.stringify(settingsInput, null, 2));
+    expect(prompts.join("\n")).not.toMatch(/password(?:Value|Secret)|recovery|privateKey|webhookUrl|smtpPassword/i);
+  });
 
   it("runs direct file and terminal calls without client elicitation", async () => {
     const client = await connect(createPanelavoMcpServer(actor("admin")));
@@ -310,6 +443,31 @@ describe("MCP role-aware tool surface", () => {
       { action: "exec", command: "pwd", cwd: undefined },
     );
   });
+
+  it("requires native confirmation before backup recovery reaches the live site writer", async () => {
+    const panelActor = actor("admin");
+    const client = await connect(createPanelavoMcpServer(panelActor));
+    connected.push(client);
+
+    const response = await client.callTool("panelavo_manage_site_section", {
+      domain: "site.example.test",
+      section: "backups",
+      operation: { action: "recover", id: "recovery-123" },
+    });
+
+    expect(response.isError).toBe(true);
+    expect(mocks.confirmationRequire).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tool: "panelavo_manage_site_section",
+        arguments: {
+          domain: "site.example.test",
+          section: "backups",
+          operation: { action: "recover", id: "recovery-123" },
+        },
+      }),
+    );
+    expect(mocks.manageSiteSectionForActor).not.toHaveBeenCalled();
+  });
   it.each(["user", "admin", "manager", "super-admin"] as PanelRole[])(
     "reports the server IP and live %s permissions without changing access",
     async (role) => {
@@ -328,6 +486,39 @@ describe("MCP role-aware tool surface", () => {
           hostWebsiteRepairs: role === "super-admin",
         },
       });
+    },
+  );
+
+  it.each(["user", "admin", "manager", "super-admin"] as PanelRole[])(
+    "returns the stable installation and live %s permissions without secrets",
+    async (role) => {
+      const client = await connect(createPanelavoMcpServer(actor(role)));
+      connected.push(client);
+      const response = await client.callTool(
+        "panelavo_get_installation_identity",
+        {},
+      );
+      expect(response.isError).not.toBe(true);
+      expect(response.structuredContent).toEqual({
+        serverId: "0199c796-9c00-7000-8000-000000000001",
+        publicIp: "203.0.113.10",
+        version: "0.1.185",
+        panelOrigin: "https://panel.example.test",
+        accessPolicyProtocol: 1,
+        account: {
+          id: `user-${role}`,
+          displayName: role,
+          panelRole: role,
+        },
+        permissions: {
+          readWebsites: true,
+          manageWebsites: role !== "user",
+          createWebsites: role !== "user",
+          inspectServer: role === "manager" || role === "super-admin",
+        },
+      });
+      expect(response.structuredContent).not.toHaveProperty("token");
+      expect(response.structuredContent).not.toHaveProperty("code");
     },
   );
 
@@ -364,6 +555,20 @@ describe("MCP role-aware tool surface", () => {
       domain: "site.example.test",
     });
     expect(result.isError).toBe(true);
+    expect(mocks.manageSiteSectionForActor).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["panelavo_run_site_operation", { domain: "site.example.test", command: "node-install" }],
+    ["panelavo_start_site_job", { domain: "site.example.test", timeoutSeconds: 600, job: { kind: "operation", command: "node-install" } }],
+  ])("accepts the advertised node-install arguments for %s before requesting confirmation", async (name, args) => {
+    const client = await connect(createPanelavoMcpServer(actor("admin")));
+    connected.push(client);
+    await client.callTool(name, args);
+    expect(mocks.confirmationRequire).toHaveBeenCalledWith(expect.objectContaining({
+      tool: name,
+      arguments: expect.objectContaining(args),
+    }));
     expect(mocks.manageSiteSectionForActor).not.toHaveBeenCalled();
   });
 
@@ -455,6 +660,60 @@ describe("MCP role-aware tool surface", () => {
       destructiveHint: true,
       idempotentHint: false,
     });
+  });
+
+  it("publishes a bounded connector-managed artifact chunk action", async () => {
+    const adminTools = await toolsFor("admin");
+    const chunk = tool(adminTools, "panelavo_upload_artifact_chunk");
+    expect(chunk.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+    });
+    expect(chunk.inputSchema.required).toEqual(
+      expect.arrayContaining(["domain", "artifactId", "start", "total", "content"]),
+    );
+    expect(
+      (chunk.inputSchema.properties?.content as { maxLength?: number }).maxLength,
+    ).toBe(2_796_204);
+    expect(chunk.description).toMatch(/without exposing the MCP bearer token/i);
+
+    const content = Buffer.alloc(2 * 1024 * 1024).toString("base64");
+    const call = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "panelavo_upload_artifact_chunk",
+        arguments: {
+          domain: `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(58)}`,
+          artifactId: "00000000-0000-4000-8000-000000000000",
+          start: 0,
+          total: 2 * 1024 * 1024,
+          content,
+        },
+      },
+    };
+    expect(Buffer.byteLength(JSON.stringify(call))).toBeLessThan(4 * 1024 * 1024);
+
+    const directory = await mkdtemp(join(tmpdir(), "panelavo-max-artifact-chunk-"));
+    process.env.PANEL_DATA_DIR = directory;
+    const client = await connect(createPanelavoMcpServer(actor("admin")));
+    connected.push(client);
+    try {
+      const result = await client.callTool(
+        "panelavo_upload_artifact_chunk",
+        call.params.arguments,
+      );
+      expect(result.isError).toBe(true);
+      expect(result.content[0]).toMatchObject({
+        type: "text",
+        text: expect.stringMatching(/artifact upload not found/i),
+      });
+    } finally {
+      delete process.env.PANEL_DATA_DIR;
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });
 

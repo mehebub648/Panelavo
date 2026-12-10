@@ -496,7 +496,11 @@ export function ActionsManager({
     confirmationTriggerRef.current = trigger;
     const run = () =>
       void postOperation(
-        { action: "fix", fix: fix.id },
+        {
+          action: "fix",
+          fix: fix.id,
+          ...(fix.socketRequest ? { socketRequest: fix.socketRequest } : {}),
+        },
         `fix:${fix.id}`,
         `${fix.label} completed`,
       );

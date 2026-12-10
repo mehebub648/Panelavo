@@ -14,6 +14,7 @@ import {
 } from "@/server/auth/site-access";
 import { AppError } from "@/server/cloudpanel/errors";
 import { getDeployHooks } from "@/server/deploy/hooks";
+import { audit, auditContext } from "@/server/security/log";
 import { getSiteMeta } from "@/server/sites/site-meta";
 import { assertDiskGrowthAllowed } from "@/server/system/storage-hygiene";
 import type { SiteSectionExecutionOptions } from "@/types/cloudpanel";
@@ -133,7 +134,7 @@ function assertSection(section: string) {
 
 const STORAGE_GROWING_ACTIONS: Record<string, Set<string>> = {
   actions: new Set(["deploy", "fix"]),
-  backups: new Set(["create", "restore"]),
+  backups: new Set(["create", "restore", "recover"]),
   databases: new Set(["create", "import"]),
   "file-manager": new Set([
     "compress",
@@ -229,6 +230,21 @@ export async function manageSiteSectionForActor(
     submitted && typeof submitted === "object" && "action" in submitted
       ? String((submitted as { action?: unknown }).action ?? "")
       : "";
+  const submittedFix =
+    submitted && typeof submitted === "object" && "fix" in submitted
+      ? String((submitted as { fix?: unknown }).fix ?? "")
+      : "";
+  const socketAuthorizationFix =
+    section === "actions" &&
+    submittedAction === "fix" &&
+    (submittedFix === "authorize-rootless-socket" ||
+      submittedFix === "revoke-rootless-socket");
+  if (socketAuthorizationFix && actor.authentication !== "session")
+    throw new AppError(
+      "FORBIDDEN",
+      "Rootless Docker socket authorization can only be changed from the Panelavo browser interface.",
+      403,
+    );
   const databaseExposure =
     section === "databases" && submittedAction.startsWith("exposure-");
   if (databaseExposure && actor.authentication !== "session")
@@ -272,13 +288,39 @@ export async function manageSiteSectionForActor(
     String(input.action),
   );
   try {
-    return await client.manageSiteSection(
+    const result = await client.manageSiteSection(
       actor.cloudPanel,
       domain,
       section,
       operation,
       execution,
     );
+    const run =
+      result && typeof result === "object" && "run" in result
+        ? (result as { run?: { exitCode?: unknown } }).run
+        : undefined;
+    if (socketAuthorizationFix && run?.exitCode === 0) {
+      const socketRequest =
+        "socketRequest" in input && typeof input.socketRequest === "string"
+          ? input.socketRequest
+          : undefined;
+      await audit(
+        submittedFix === "authorize-rootless-socket"
+          ? "sites.docker_socket.authorized"
+          : "sites.docker_socket.revoked",
+        "success",
+        auditContext({
+          actor: actor.user,
+          target: { type: "site", id: domain },
+          details: {
+            authentication: actor.authentication,
+            action: submittedFix,
+            ...(socketRequest ? { socketRequest } : {}),
+          },
+        }),
+      );
+    }
+    return result;
   } finally {
     release();
   }

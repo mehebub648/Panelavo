@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { McpServer } from "@modelcontextprotocol/server";
+import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import { deployHookCommands } from "@/lib/deploy-hooks";
 import { SITE_SECTIONS } from "@/lib/site-sections";
@@ -13,6 +13,16 @@ import {
 } from "@/server/auth/site-access";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
+import { administrationToolDefinitions } from "@/server/mcp/administration-tools";
+import { registerAccountSshTools } from "@/server/mcp/account-ssh-tools";
+import { MCP_SERVER_ADMIN_SCOPE } from "@/server/mcp/scopes";
+import { prepareContext } from "@/server/cloud-interface/context";
+import {
+  requestCloudSshAuthorization,
+  getCloudSshAuthorization,
+  revokeCloudSshAuthorization,
+  prepareCloudSshCommand,
+} from "@/server/cloud-ssh";
 import { requiresMcpConfirmation } from "@/server/mcp/confirmation-policy";
 import {
   createMcpConfirmationManager,
@@ -23,6 +33,7 @@ import {
   completedArtifactPath,
   deleteArtifactUpload,
   getArtifactUpload,
+  writeArtifactChunk,
 } from "@/server/mcp/artifacts";
 import {
   cancelMcpJob,
@@ -34,6 +45,8 @@ import { siteSectionToolSchema } from "@/server/mcp/site-section-tool-schema";
 import { audit, auditContext } from "@/server/security/log";
 import { rateLimit } from "@/server/security/request";
 import { getServerPublicIp } from "@/server/network/server-ip";
+import { getInstallationIdentity } from "@/server/registration/identity";
+import { issueReportSchema, reportPanelavoIssue } from "@/server/feedback/report";
 import {
   createLinkedServiceForActor,
   deleteProjectEndpointForActor,
@@ -252,6 +265,9 @@ const artifactIdSchema = z
   .string()
   .uuid()
   .describe("The artifact upload ID returned by Panelavo.");
+const MAX_CONNECTOR_ARTIFACT_CHUNK_BYTES = 2 * 1024 * 1024;
+const MAX_CONNECTOR_ARTIFACT_CHUNK_BASE64 =
+  Math.ceil(MAX_CONNECTOR_ARTIFACT_CHUNK_BYTES / 3) * 4;
 
 const jobIdSchema = z
   .string()
@@ -378,6 +394,42 @@ const beginArtifactUploadToolSchema = z.object({
   mediaType: z.string().max(200).optional(),
 });
 
+const artifactChunkToolSchema = z.object({
+  domain: domainSchema,
+  artifactId: artifactIdSchema,
+  start: z.number().int().min(0).max(2 * 1024 * 1024 * 1024 - 1),
+  total: z.number().int().min(1).max(2 * 1024 * 1024 * 1024),
+  content: z
+    .string()
+    .min(4)
+    .max(MAX_CONNECTOR_ARTIFACT_CHUNK_BASE64)
+    .describe("One binary chunk encoded as canonical base64 (maximum 2 MiB decoded)."),
+});
+
+function decodeArtifactChunk(content: string) {
+  if (
+    content.length % 4 !== 0 ||
+    /[^A-Za-z0-9+/=]/.test(content)
+  )
+    throw new AppError(
+      "INVALID_REQUEST",
+      "Artifact chunk content must be canonical base64.",
+      400,
+    );
+  const bytes = Buffer.from(content, "base64");
+  if (
+    bytes.length < 1 ||
+    bytes.length > MAX_CONNECTOR_ARTIFACT_CHUNK_BYTES ||
+    bytes.toString("base64") !== content
+  )
+    throw new AppError(
+      "INVALID_REQUEST",
+      "Artifact chunks must contain between 1 byte and 2 MiB of canonical base64 data.",
+      400,
+    );
+  return bytes;
+}
+
 function result(value: unknown) {
   const structured =
     value && typeof value === "object" && !Array.isArray(value)
@@ -485,17 +537,203 @@ function assertReadyOperation(
     );
 }
 
-export function createPanelavoMcpServer(actor: PanelActor) {
+export function createPanelavoMcpServer(
+  actor: PanelActor,
+  options: { cloudInterface?: boolean; scopes?: readonly string[] } = {},
+) {
   const confirmationManager = createMcpConfirmationManager(actor);
   const server = new McpServer(
     { name: "Panelavo", version: "1.0.0" },
     {
       instructions:
-        "Manage only the websites visible to this signed-in Panelavo user. Inspect before changing and prefer a backup before deployment. Authorized site-user terminal commands, deployments and ordinary file edits run without an extra Panelavo prompt. Destructive actions retain explicit confirmation. Account security, user administration, and Panelavo settings remain UI-only.",
+        "Manage only resources allowed by this signed-in Panelavo user's live permissions and approved OAuth scopes. Inspect before changing and prefer a backup before deployment. Run Allowed actions carefully without asking again. Never run Blocked actions. When Panelavo marks an action Ask, ask the user in chat and invoke it only after the user approves; if the user's intent is unclear, ask before changing anything. Password, MFA, recovery and invitation secrets stay browser-only. When useful, use panelavo_report_issue to submit an observed Panelavo bug, limitation or improvement suggestion, unless the user opts out. Send only concise sanitized findings, never credentials, customer data, raw logs, files or conversation transcripts. Expected permission or setup boundaries are not bugs; never bypass them. Avoid duplicate reports and retry loops, continue the original task, and claim a report was filed only after receiving its reportId.",
       requestState: { verify: confirmationManager.verifyRequestState },
     },
   );
   const canWrite = canWriteSites(actor.user);
+  const hasAdminScope = options.scopes?.includes(MCP_SERVER_ADMIN_SCOPE) === true;
+
+  server.registerTool(
+    "panelavo_report_issue",
+    {
+      title: "Report a Panelavo issue or suggestion",
+      description:
+        "Send a concise sanitized bug report, Panelavo limitation or improvement suggestion to the Panelavo Cloud owner. Available to every signed-in role; this submits feedback and never changes websites. Requires this installation's existing Cloud registration. Do not include credentials, customer data, raw logs, files or conversations. Submit at your discretion unless the user opts out; avoid duplicates and continue the original task. A returned reportId confirms receipt.",
+      inputSchema: issueReportSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async (input) => runTool(
+      actor,
+      "panelavo_report_issue",
+      { type: "feedback" },
+      { category: input.category },
+      () => reportPanelavoIssue(actor, input),
+    ),
+  );
+
+  registerAccountSshTools(server, actor, {
+    hasAdminScope,
+    confirmationManager,
+  });
+
+  if (actor.user.panelRole === "super-admin" && hasAdminScope) {
+    const registerAdminTool = server.registerTool.bind(server) as unknown as (
+      name: string,
+      config: Record<string, unknown>,
+      callback: (input: unknown, context: ServerContext) => Promise<unknown>,
+    ) => unknown;
+    for (const tool of administrationToolDefinitions) {
+      registerAdminTool(tool.name, {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.schema as never,
+        annotations: {
+          readOnlyHint: tool.readOnly,
+          destructiveHint: "destructive" in tool && tool.destructive === true,
+          idempotentHint: tool.readOnly,
+          openWorldHint: !tool.readOnly,
+        },
+      }, async (input: unknown, context) => {
+        if (!tool.readOnly) {
+          const confirmation = await confirmationManager.require({
+            context,
+            tool: tool.name,
+            arguments: input,
+            message: `Allow the AI assistant to run ${tool.title} on this server? Review the exact arguments before approving:\n${JSON.stringify(input, null, 2)}`,
+            ...(tool.name === "panelavo_manage_user" && (input as { action?: string }).action === "delete"
+              ? { confirmationPhrase: (input as { username: string }).username }
+              : {}),
+          });
+          if (confirmation) return confirmation;
+        }
+        const execute = tool.run as (currentActor: PanelActor, value: unknown) => Promise<unknown>;
+        return runTool(actor, tool.name, { type: "server-administration" }, {}, () => execute(actor, input));
+      });
+    }
+  }
+
+  if (options.cloudInterface) {
+    const idInput = z.object({ id: z.string().uuid() });
+    const cloudSshTools = [
+      {
+        name: "panelavo_request_cloud_ssh_authorization",
+        title: "Request optional Cloud SSH access",
+        description: "Prepare a website-scoped Cloud SSH request. A signed-in user must separately approve the exact public key and website on this server before any key is installed.",
+        schema: z.object({
+          domain: domainSchema,
+          publicKey: z.string().min(40).max(512),
+          connectionId: z.string().uuid(),
+          cloudAccountId: z.string().uuid(),
+          cloudUsername: z.string().min(1).max(160),
+        }),
+        run: (input: unknown) => requestCloudSshAuthorization(actor, input),
+        readOnly: false,
+      },
+      {
+        name: "panelavo_get_cloud_ssh_authorization",
+        title: "Inspect my Cloud SSH authorization",
+        description: "Return only this connection's Cloud SSH authorization status, fixed transport user and pinned server host public key. No private key or credential is returned.",
+        schema: idInput,
+        run: (input: unknown) => getCloudSshAuthorization(actor, input),
+        readOnly: true,
+      },
+      {
+        name: "panelavo_revoke_cloud_ssh_authorization",
+        title: "Revoke my Cloud SSH authorization",
+        description: "Disable this connection's optional Cloud SSH authorization and remove its constrained public key.",
+        schema: idInput,
+        run: (input: unknown) => revokeCloudSshAuthorization(actor, input),
+        readOnly: false,
+      },
+      {
+        name: "panelavo_prepare_cloud_ssh_command",
+        title: "Prepare one authorized Cloud SSH command",
+        description: "Recheck this local user's live website-write access and create a short-lived one-use SSH command nonce. The SSH gate checks the authorization and permissions again before running it as the website user.",
+        schema: z.object({ id: z.string().uuid(), command: z.string().min(1).max(4000), cwd: z.string().max(512).optional() }),
+        run: (input: unknown) => prepareCloudSshCommand(actor, input),
+        readOnly: false,
+      },
+    ];
+    for (const tool of cloudSshTools) {
+      server.registerTool(tool.name, {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.schema,
+        annotations: { readOnlyHint: tool.readOnly, destructiveHint: false, idempotentHint: tool.readOnly, openWorldHint: false },
+      }, async (input: unknown) => runTool<unknown>(actor, tool.name, { type: "account", id: actor.user.id }, {}, () => tool.run(input)));
+    }
+  }
+
+  server.registerTool(
+    "panelavo_get_installation_identity",
+    {
+      title: "Identify this Panelavo installation",
+      description:
+        "Return this server's stable Panelavo installation identity, verified public address, current version, conversational access-policy protocol, and the authenticated account's live basic permissions. This never returns registration codes, reporting tokens, passwords, or website data.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () =>
+      runTool(
+        actor,
+        "panelavo_get_installation_identity",
+        { type: "installation" },
+        {},
+        async () => ({
+          ...(await getInstallationIdentity()),
+          account: {
+            id: actor.user.id,
+            displayName: actor.user.displayName ?? actor.user.username,
+            panelRole: actor.user.panelRole,
+          },
+          permissions: {
+            readWebsites: true,
+            manageWebsites: canWrite,
+            createWebsites: actor.user.canCreateSites,
+            inspectServer:
+              actor.user.panelRole === "manager" ||
+              actor.user.panelRole === "super-admin",
+          },
+        }),
+      ),
+  );
+
+  if (options.cloudInterface)
+    server.registerTool(
+      "panelavo_prepare_cloud_interface",
+      {
+        title: "Open this server in Panelavo Cloud",
+        description:
+          "Create a short-lived, one-use launch link for this server's full Panelavo interface inside panelavo.cloud. Login with Panelavo requires a separately approved local account link; local login and MFA remain available. No password, session, or server credential is returned.",
+        inputSchema: z.object({
+          cloudBinding: z
+            .string()
+            .regex(/^[a-fA-F0-9]{64}$/)
+            .describe(
+              "The 64-character server binding supplied by panelavo.cloud.",
+            ),
+          connectionId: z.string().uuid().optional(),
+        }),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      async ({ cloudBinding, connectionId }) =>
+        runTool(
+          actor,
+          "panelavo_prepare_cloud_interface",
+          { type: "account", id: actor.user.id },
+          {},
+          () => prepareContext(actor, cloudBinding, connectionId),
+        ),
+    );
 
   server.registerTool(
     "panelavo_whoami",
@@ -983,7 +1221,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       {
         title: "Begin a resumable artifact upload",
         description:
-          "Create a 24-hour binary upload session for a writable website. Upload raw chunks to the returned HTTPS URL with Content-Range; Panelavo resumes from the reported offset and accepts the artifact only after its complete SHA-256 checksum matches. This avoids base64 and supports files up to 2 GiB.",
+          "Create a 24-hour upload session for a writable website, up to 2 GiB. Connector callers continue with panelavo_upload_artifact_chunk; clients that control their own MCP credential may use raw Content-Range PUT requests. Panelavo resumes from the reported offset and accepts the artifact only after its complete SHA-256 checksum matches.",
         inputSchema: beginArtifactUploadToolSchema,
         annotations: {
           readOnlyHint: false,
@@ -1045,6 +1283,49 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                 ? `https://${self}${upload.uploadPath}`
                 : upload.uploadPath,
             };
+          },
+        ),
+    );
+
+    server.registerTool(
+      "panelavo_upload_artifact_chunk",
+      {
+        title: "Upload an artifact chunk",
+        description:
+          "Upload one connector-managed base64 chunk to an artifact session without exposing the MCP bearer token. Begin the upload first, send at most 2 MiB decoded per call at the exact reported offset, and continue until Panelavo verifies the complete SHA-256 checksum.",
+        inputSchema: artifactChunkToolSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      async ({ domain, artifactId, start, total, content }) =>
+        runTool(
+          actor,
+          "panelavo_upload_artifact_chunk",
+          { type: "site", id: domain },
+          { artifactId, start, total },
+          async () => {
+            const bytes = decodeArtifactChunk(content);
+            const upload = await getArtifactUpload(actor, artifactId);
+            if (upload.domain !== domain.toLowerCase())
+              throw new AppError(
+                "INVALID_REQUEST",
+                "This artifact upload belongs to a different website.",
+                400,
+              );
+            await writableSiteForActor(actor, upload.domain);
+            return writeArtifactChunk(actor, artifactId, {
+              start,
+              end: start + bytes.length - 1,
+              total,
+              contentLength: bytes.length,
+              body: (async function* () {
+                yield bytes;
+              })(),
+            });
           },
         ),
     );
@@ -1120,7 +1401,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
             return startMcpJob(
               actor,
               { domain, kind: label, timeoutSeconds },
-              async ({ signal, log }) => {
+              async ({ operationId, signal, log }) => {
                 if (job.kind === "deploy") {
                   await log("Checking the live Operations preflight.");
                   assertReadyOperation(
@@ -1134,7 +1415,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                     domain,
                     "actions",
                     { action: "deploy", plan: job.plan },
-                    { signal },
+                    { operationId, signal },
                   );
                 }
                 if (job.kind === "backup") {
@@ -1144,7 +1425,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                     domain,
                     "backups",
                     { action: "create", ...job },
-                    { signal },
+                    { operationId, signal },
                   );
                 }
                 const selected = job.fix ?? job.command!;
@@ -1167,7 +1448,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                         script: job.script,
                         name: job.name,
                       },
-                  { signal },
+                  { operationId, signal },
                 );
               },
             );
@@ -1384,7 +1665,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                 kind: `atomic ${plan} artifact release`,
                 timeoutSeconds,
               },
-              async ({ signal, log }) => {
+              async ({ operationId, signal, log }) => {
                 await log(
                   "Validating and staging the checksum-bound artifact.",
                 );
@@ -1402,7 +1683,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                     requiredPaths,
                     healthPath,
                   },
-                  { signal },
+                  { operationId, signal },
                 );
                 await log(
                   "The release passed its deployment and HTTPS health gates.",
@@ -1482,7 +1763,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
             startMcpJob(
               actor,
               { domain, kind: `rollback to ${releaseId}`, timeoutSeconds },
-              async ({ signal, log }) => {
+              async ({ operationId, signal, log }) => {
                 await log(
                   "Validating the rollback target and deployment plan.",
                 );
@@ -1490,7 +1771,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                   actor.cloudPanel,
                   domain,
                   { action: "rollback", releaseId, plan, healthPath },
-                  { signal },
+                  { operationId, signal },
                 );
                 await log("The rollback target passed its HTTPS health gate.");
                 return value;
@@ -1571,7 +1852,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
             return startMcpJob(
               actor,
               { domain, kind: action, timeoutSeconds },
-              async ({ signal, log }) => {
+              async ({ operationId, signal, log }) => {
                 await log(
                   `Running the allow-listed ${action} broker recovery.`,
                 );
@@ -1579,7 +1860,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                   actor.cloudPanel,
                   domain,
                   { action },
-                  { signal },
+                  { operationId, signal },
                 );
                 await log("The controlled recovery finished.");
                 return value;
@@ -1684,7 +1965,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                 timeoutSeconds,
                 cancellable: false,
               },
-              async ({ log }) => {
+              async ({ operationId, log }) => {
                 await log(
                   "Quiescing the rootless Compose project and creating the selected table snapshot.",
                 );
@@ -1699,6 +1980,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                     exclude,
                     readyPath,
                   },
+                  { operationId },
                 );
                 await log(
                   "The selected tables were checksummed and the website restarted.",
@@ -1785,7 +2067,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                 timeoutSeconds,
                 cancellable: false,
               },
-              async ({ log }) => {
+              async ({ operationId, log }) => {
                 await log(
                   "Validating the snapshot and staging the selected LanceDB tables.",
                 );
@@ -1802,6 +2084,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                     readyPath,
                     checks,
                   },
+                  { operationId },
                 );
                 await log(
                   "The table swap passed readiness and data validation.",
@@ -2715,7 +2998,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       {
         title: "Delete a website",
         description:
-          "Permanently delete a website after checking project endpoints. Panelavo asks the signed-in user for a separate, exact-domain confirmation before deletion.",
+          "Permanently delete a website after checking project endpoints. Follow Panelavo's live action policy and ask in chat first when it marks the deletion Ask.",
         inputSchema: z.object({
           domain: domainSchema,
         }),

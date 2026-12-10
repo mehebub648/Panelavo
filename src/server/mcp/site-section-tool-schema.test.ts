@@ -191,6 +191,7 @@ describe("MCP site-section tool schema", () => {
           note: "Before deployment",
         },
         { action: "restore", id: "backup-123", scope: "files" },
+        { action: "recover", id: "backup-123" },
         { action: "delete", id: "backup-123" },
       ],
       "cron-jobs": [

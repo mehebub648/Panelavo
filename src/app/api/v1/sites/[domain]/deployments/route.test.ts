@@ -89,7 +89,9 @@ it("submits the tested commit, deduplicates it, persists failure, and enforces r
   expect(response.status).toBe(202);
   const started = (await response.json()).data;
   const duplicate = await POST(request(), context);
-  expect((await duplicate.json()).data.id).toBe(started.id);
+  const duplicateBody = await duplicate.json();
+  expect(duplicate.status, JSON.stringify(duplicateBody)).toBe(202);
+  expect(duplicateBody.data.id).toBe(started.id);
   let completed;
   for (let attempt = 0; attempt < 100; attempt++) {
     const result = await status(

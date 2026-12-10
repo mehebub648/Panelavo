@@ -133,6 +133,10 @@ export async function createManagedSite(
   options: { serverIp?: string } = {},
 ) {
   assertCreateAccess(actor);
+  const { getSystemStatus } = await import("@/server/network/system-status");
+  const status = await getSystemStatus({ refresh: true });
+  if (!status.ready)
+    throw new AppError("INVALID_REQUEST", "Generated website addresses are not ready. Check address setup before creating a website. Existing websites have not been changed.", 409);
   const baseDomain = await getBaseDomain();
   if (!baseDomain)
     throw new AppError(

@@ -3,6 +3,11 @@ import { join } from "node:path";
 import type { PanelActor } from "@/server/auth/site-access";
 import { AppError } from "@/server/cloudpanel/errors";
 import {
+  getDurableOperationStatus,
+  type BridgeResult,
+  type DurableOperationStatus,
+} from "@/server/cloudpanel/live-client";
+import {
   redactDeploymentOutput,
   type DeploymentProgress,
 } from "@/lib/deployment";
@@ -22,7 +27,8 @@ export type McpJobStatus =
   | "failed"
   | "cancelled"
   | "timed-out"
-  | "interrupted";
+  | "interrupted"
+  | "unknown";
 
 type McpJobLog = {
   at: string;
@@ -39,6 +45,7 @@ type McpJobRecord = {
   siteId?: string;
   idempotencyKey?: string;
   requestDigest?: string;
+  durableOperation?: boolean;
   progress?: DeploymentProgress[];
   actorName?: string;
   cancellable?: boolean;
@@ -61,6 +68,7 @@ export type McpJob = Omit<McpJobRecord, "ownerUserId" | "credentialId"> & {
 };
 
 export type JobWork = (helpers: {
+  operationId: string;
   signal: AbortSignal;
   progress: (event: DeploymentProgress) => Promise<void>;
   log: (message: string) => Promise<void>;
@@ -110,11 +118,16 @@ function publicJob(job: McpJobRecord): McpJob {
   delete value.credentialId;
   delete value.idempotencyKey;
   delete value.requestDigest;
+  delete value.durableOperation;
   return value as McpJob;
 }
 
 function isActive(status: McpJobStatus) {
   return ["queued", "running", "cancelling"].includes(status);
+}
+
+function blocksNewWork(status: McpJobStatus) {
+  return isActive(status) || status === "unknown" || status === "interrupted";
 }
 
 function matchingJob(state: McpJobStore, actor: PanelActor, id: string) {
@@ -135,14 +148,14 @@ function trimState(state: McpJobStore) {
   const cutoff = Date.now() - JOB_TTL_MS;
   state.jobs = state.jobs.filter(
     (job) =>
-      isActive(job.status) || new Date(job.updatedAt).getTime() >= cutoff,
+      blocksNewWork(job.status) || new Date(job.updatedAt).getTime() >= cutoff,
   );
   const counts = new Map<string, number>();
   state.jobs = [...state.jobs]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .filter((job) => {
       const count = counts.get(job.ownerUserId) ?? 0;
-      if (count >= MAX_OWNER_JOBS && !isActive(job.status)) return false;
+      if (count >= MAX_OWNER_JOBS && !blocksNewWork(job.status)) return false;
       counts.set(job.ownerUserId, count + 1);
       return true;
     })
@@ -158,11 +171,16 @@ async function initialize() {
     const now = new Date().toISOString();
     let changed = false;
     for (const job of state.jobs) {
-      if (!isActive(job.status)) continue;
-      job.status = "interrupted";
+      if (
+        job.status !== "interrupted" &&
+        (!isActive(job.status) || job.durableOperation)
+      )
+        continue;
+      job.status = "unknown";
       job.updatedAt = now;
-      job.finishedAt = now;
-      job.error = "The Panelavo process restarted before this job finished.";
+      delete job.finishedAt;
+      job.error =
+        "The Panelavo process restarted before this legacy job finished, so its outcome is unknown.";
       job.logs = [
         ...(Array.isArray(job.logs) ? job.logs : []),
         { at: now, message: job.error },
@@ -173,6 +191,96 @@ async function initialize() {
     if (changed) await store.save(state);
     initializedFor = directory;
   });
+}
+
+function reconciliationError(status: DurableOperationStatus["status"]) {
+  return status === "missing"
+    ? "The privileged server has no durable record for this operation, so its outcome is unknown."
+    : "The privileged server could not prove whether this operation finished, so its outcome is unknown.";
+}
+
+async function applyReconciliation(
+  id: string,
+  status: DurableOperationStatus | undefined,
+) {
+  if (status?.status === "completed") {
+    const result = status.result as BridgeResult;
+    const value = result.data;
+    const failure = result.ok
+      ? executionFailure(value)
+      : redactDeploymentOutput(
+          result.message || "The privileged server operation failed.",
+        );
+    await finishJob(id, {
+      status: failure ? "failed" : "succeeded",
+      result: value,
+      error: failure,
+      onlyIfUnresolved: true,
+      log: failure
+        ? `Recovered the completed server operation after restart: ${failure}`
+        : "Recovered the completed server operation after restart.",
+    });
+    return;
+  }
+  await mutate(async () => {
+    const state = await store.load();
+    const job = state.jobs.find((candidate) => candidate.id === id);
+    if (!job || !job.durableOperation || runtimes.has(id)) return;
+    const now = new Date().toISOString();
+    if (status?.status === "running") {
+      job.status = "running";
+      job.updatedAt = now;
+      delete job.finishedAt;
+      delete job.error;
+    } else {
+      job.status = "unknown";
+      job.updatedAt = now;
+      delete job.finishedAt;
+      job.error = reconciliationError(status?.status ?? "unknown");
+    }
+    await store.save(state);
+  });
+}
+
+async function reconcileDurableJobs(filter?: {
+  domain?: string;
+  id?: string;
+  siteId?: string;
+}) {
+  const candidates = await mutate(async () => {
+    const state = await store.load();
+    return state.jobs
+      .filter(
+        (job) =>
+          job.durableOperation === true &&
+          blocksNewWork(job.status) &&
+          !runtimes.has(job.id) &&
+          (!filter?.domain || job.domain === filter.domain) &&
+          (!filter?.id || job.id === filter.id) &&
+          (!filter?.siteId || job.siteId === filter.siteId),
+      )
+      .map((job) => ({
+        id: job.id,
+        actorName: job.actorName,
+        domain: job.domain,
+        siteId: job.siteId,
+      }));
+  });
+  for (const job of candidates) {
+    let status: DurableOperationStatus | undefined;
+    try {
+      if (job.actorName)
+        status = await getDurableOperationStatus({
+          username: job.actorName,
+          domain: job.domain,
+          operationId: job.id,
+          expectedSiteId: job.siteId,
+        });
+    } catch {
+      // A failed status read cannot safely make the operation retryable.
+    }
+    await applyReconciliation(job.id, status);
+  }
 }
 
 async function appendLog(id: string, message: string) {
@@ -294,12 +402,14 @@ async function finishJob(
     result?: unknown;
     error?: string;
     log: string;
+    onlyIfUnresolved?: boolean;
   },
 ) {
   await mutate(async () => {
     const state = await store.load();
     const job = state.jobs.find((candidate) => candidate.id === id);
     if (!job) return;
+    if (update.onlyIfUnresolved && !blocksNewWork(job.status)) return;
     const now = new Date().toISOString();
     job.status = update.status;
     job.updatedAt = now;
@@ -351,6 +461,7 @@ async function executeJob(
         409,
       );
     const value = await work({
+      operationId: record.id,
       signal: controller.signal,
       log: (message) => appendLog(record.id, message),
       progress: (event) => appendProgress(record.id, event),
@@ -408,10 +519,13 @@ export async function startBackgroundJob(
     siteId?: string;
     idempotencyKey?: string;
     request?: unknown;
+    durableOperation?: boolean;
   },
   work: JobWork,
 ) {
   await initialize();
+  const domain = input.domain.toLowerCase();
+  await reconcileDurableJobs({ domain });
   const credentialId =
     input.access === "site"
       ? (actor.credentialId ?? "")
@@ -424,7 +538,6 @@ export async function startBackgroundJob(
   const record = await mutate(async () => {
     const state = await store.load();
     trimState(state);
-    const domain = input.domain.toLowerCase();
     if (input.idempotencyKey) {
       const previous = state.jobs.find(
         (job) =>
@@ -445,7 +558,7 @@ export async function startBackgroundJob(
       }
     }
     const collision = state.jobs.find(
-      (job) => job.domain === domain && isActive(job.status),
+      (job) => job.domain === domain && blocksNewWork(job.status),
     );
     if (collision)
       throw new AppError(
@@ -462,6 +575,7 @@ export async function startBackgroundJob(
       siteId: input.siteId,
       idempotencyKey: input.idempotencyKey,
       requestDigest,
+      durableOperation: input.durableOperation,
       actorName: actor.user.username,
       domain,
       kind: input.kind.slice(0, 100),
@@ -485,6 +599,7 @@ export async function startBackgroundJob(
 
 export async function getMcpJob(actor: PanelActor, id: string) {
   await initialize();
+  await reconcileDurableJobs({ id });
   return mutate(async () => {
     const state = await store.load();
     trimState(state);
@@ -496,6 +611,7 @@ export async function getMcpJob(actor: PanelActor, id: string) {
 
 export async function listMcpJobs(actor: PanelActor, domain?: string) {
   await initialize();
+  await reconcileDurableJobs({ domain: domain?.toLowerCase() });
   const credentialId = actorCredential(actor);
   return mutate(async () => {
     const state = await store.load();
@@ -519,10 +635,17 @@ export async function listMcpJobs(actor: PanelActor, domain?: string) {
 
 export async function cancelMcpJob(actor: PanelActor, id: string) {
   await initialize();
+  await reconcileDurableJobs({ id });
   const job = await mutate(async () => {
     const state = await store.load();
     const current = matchingJob(state, actor, id);
     if (!isActive(current.status)) return publicJob(current);
+    if (current.durableOperation && !runtimes.has(id))
+      throw new AppError(
+        "INVALID_REQUEST",
+        "This server operation cannot be cancelled safely after Panelavo restarted.",
+        409,
+      );
     if (current.cancellable === false)
       throw new AppError(
         "INVALID_REQUEST",
@@ -547,6 +670,7 @@ export async function cancelMcpJob(actor: PanelActor, id: string) {
 // Callers must check current site-write access before using site-shared results.
 export async function listSiteJobs(siteId: string, domain: string) {
   await initialize();
+  await reconcileDurableJobs({ siteId, domain: domain.toLowerCase() });
   return mutate(async () => {
     const state = await store.load();
     trimState(state);

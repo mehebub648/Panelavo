@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   startBackgroundJob,
   listSiteJobs,
@@ -9,6 +9,13 @@ import {
   boundedResult,
 } from "./background-jobs";
 import type { PanelActor } from "@/server/auth/site-access";
+
+const mocks = vi.hoisted(() => ({
+  operationStatus: vi.fn(),
+}));
+vi.mock("@/server/cloudpanel/live-client", () => ({
+  getDurableOperationStatus: mocks.operationStatus,
+}));
 
 const actor: PanelActor = {
   user: { id: "owner", username: "owner", canCreateSites: true },
@@ -39,6 +46,7 @@ describe("shared deployment jobs", () => {
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), "panelavo-deployment-jobs-"));
     process.env.PANEL_DATA_DIR = directory;
+    mocks.operationStatus.mockReset();
   });
   afterEach(async () => {
     delete process.env.PANEL_DATA_DIR;
@@ -111,7 +119,9 @@ describe("shared deployment jobs", () => {
     const pending = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const job = await startBackgroundJob(actor, input, async () => {
+    let receivedOperationId = "";
+    const job = await startBackgroundJob(actor, input, async ({ operationId }) => {
+      receivedOperationId = operationId;
       calls++;
       await pending;
       return {};
@@ -137,6 +147,7 @@ describe("shared deployment jobs", () => {
     release();
     await finished();
     expect(calls).toBe(1);
+    expect(receivedOperationId).toBe(job.id);
     await expect(listSiteJobs("different-site", "site.test")).resolves.toEqual(
       [],
     );
@@ -144,7 +155,9 @@ describe("shared deployment jobs", () => {
       getMcpJob({ ...actor, authentication: "mcp" }, job.id),
     ).rejects.toMatchObject({ status: 404 });
   });
-  it("marks persisted active work interrupted without replay", async () => {
+  it.each(["running", "interrupted"])(
+    "keeps a legacy %s outcome unknown without replay",
+    async (status) => {
     await writeFile(
       join(directory, "mcp-jobs.json"),
       JSON.stringify({
@@ -154,7 +167,7 @@ describe("shared deployment jobs", () => {
             id: "old",
             ownerUserId: actor.user.id,
             credentialId: "connection",
-            status: "running",
+            status,
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
             logs: [],
@@ -163,7 +176,105 @@ describe("shared deployment jobs", () => {
       }),
     );
     const [job] = await listSiteJobs("site-1", "site.test");
-    expect(job.status).toBe("interrupted");
-    expect(job.error).toContain("restarted");
+    expect(job.status).toBe("unknown");
+    expect(job.finishedAt).toBeUndefined();
+    expect(job.error).toContain("outcome is unknown");
+    },
+  );
+  it.each([
+    {
+      name: "successful",
+      result: { ok: true, data: { deployment: { exitCode: 0 } } },
+      expected: "succeeded",
+    },
+    {
+      name: "failed",
+      result: {
+        ok: true,
+        data: { deployment: { exitCode: 7, steps: [{ exitCode: 7 }] } },
+      },
+      expected: "failed",
+    },
+    {
+      name: "rejected",
+      result: { ok: false, message: "Release health check failed." },
+      expected: "failed",
+    },
+  ])("reconciles a $name completed broker result without replay", async ({ result, expected }) => {
+    const createdAt = new Date().toISOString();
+    await writeFile(
+      join(directory, "mcp-jobs.json"),
+      JSON.stringify({
+        jobs: [
+          {
+            ...input,
+            id: "11111111-1111-4111-8111-111111111111",
+            ownerUserId: actor.user.id,
+            credentialId: "connection",
+            actorName: actor.user.username,
+            durableOperation: true,
+            status: "running",
+            createdAt,
+            updatedAt: createdAt,
+            logs: [],
+          },
+        ],
+      }),
+    );
+    mocks.operationStatus.mockResolvedValue({
+      operationId: "11111111-1111-4111-8111-111111111111",
+      siteId: "site-1",
+      status: "completed",
+      result,
+    });
+    const [job] = await listSiteJobs("site-1", "site.test");
+    expect(job.status).toBe(expected);
+    expect(job.finishedAt).toBeTruthy();
+    expect(mocks.operationStatus).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ["running", { status: "running" }, "running"],
+    ["missing", { status: "missing" }, "unknown"],
+    ["unknown", { status: "unknown" }, "unknown"],
+    ["query failure", new Error("offline"), "unknown"],
+  ])("keeps a %s broker outcome unresolved and blocks another job", async (_name, response, expected) => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const createdAt = new Date().toISOString();
+    await writeFile(
+      join(directory, "mcp-jobs.json"),
+      JSON.stringify({
+        jobs: [
+          {
+            ...input,
+            id,
+            ownerUserId: actor.user.id,
+            credentialId: "connection",
+            actorName: actor.user.username,
+            durableOperation: true,
+            status: "running",
+            createdAt,
+            updatedAt: createdAt,
+            logs: [],
+          },
+        ],
+      }),
+    );
+    if (response instanceof Error)
+      mocks.operationStatus.mockRejectedValue(response);
+    else
+      mocks.operationStatus.mockResolvedValue({
+        operationId: id,
+        siteId: "site-1",
+        ...response,
+      });
+    const [job] = await listSiteJobs("site-1", "site.test");
+    expect(job.status).toBe(expected);
+    await expect(
+      startBackgroundJob(
+        actor,
+        { ...input, idempotencyKey: "new-request" },
+        async () => ({}),
+      ),
+    ).rejects.toMatchObject({ code: "OPERATION_BUSY" });
   });
 });

@@ -543,6 +543,7 @@ const backupOperationSchema = z.discriminatedUnion("action", [
       scope: z.enum(["all", "files", "databases"]).optional(),
     })
     .strict(),
+  z.object({ action: z.literal("recover"), id: backupIdSchema }).strict(),
 ]);
 
 function cronCommands(value: string) {

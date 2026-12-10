@@ -216,8 +216,9 @@ export async function startDeployment(
       timeoutSeconds: 1800,
       idempotencyKey,
       request,
+      durableOperation: true,
     },
-    async ({ signal, progress }) => {
+    async ({ operationId, signal, progress }) => {
       const access = await deploymentAccess(actor, domain);
       const user = await decorateUser(
         await access.client.getCurrentUser(actor.cloudPanel),
@@ -278,7 +279,7 @@ export async function startDeployment(
           healthPath: settings.healthPath,
           deployOperations: settings.hooks,
         },
-        { signal, onProgress: progress },
+        { operationId, signal, onProgress: progress },
       );
     },
   );

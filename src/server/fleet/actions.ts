@@ -27,19 +27,16 @@ import {
   listCredentials,
   mutateRecord,
 } from "@/server/cloudflare/store";
-import { revokeFleetAuthorizations } from "@/server/fleet/store";
-import { cloudRoleFor, setPanelAdmin } from "@/server/auth/panel-roles";
+import { managePanelUser } from "@/server/administration/user-service";
 import {
   createMcpPersonalToken,
   listMcpConnections,
-  revokeAllMcpConnections,
   revokeMcpConnection,
 } from "@/server/mcp/oauth";
 import type { McpPublicUrls } from "@/server/mcp/public-url";
 import { getPanelPublicDomain } from "@/server/sites/panel-self";
 import { createSiteSchema, updateSiteSchema } from "@/schemas/sites";
 import type { PanelActor } from "@/server/auth/site-access";
-import type { PanelRole } from "@/types/cloudpanel";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
 import type { FleetActionName, FleetServerSummary } from "@/server/fleet/types";
@@ -630,25 +627,7 @@ export async function executeFleetAction(
     const userAction = String(input.action ?? "");
     if (userAction === "invite")
       return createUserInvitation(actor, input, localMcpUrls().origin);
-    const username = String(input.username ?? "").toLowerCase();
-    const roles: PanelRole[] = ["super-admin", "manager", "admin", "user"];
-    let panelRole: PanelRole | undefined;
-    if (userAction === "add" || userAction === "update") {
-      panelRole = roles.find((role) => role === String(input.role ?? ""));
-      if (!panelRole)
-        throw new AppError("INVALID_REQUEST", "Unknown role.", 400);
-      input.role = cloudRoleFor(panelRole);
-    }
-    const target = ["reset-password", "delete", "update"].includes(userAction)
-      ? (await client.listUsers(actor.cloudPanel)).find(
-          (user) => user.username.toLowerCase() === username,
-        )
-      : undefined;
-    await client.manageUser(actor.cloudPanel, input);
-    if (panelRole) await setPanelAdmin(username, panelRole === "admin");
-    if (userAction === "delete") await setPanelAdmin(username, false);
-    if (target) await revokeAllMcpConnections(target.id, target.username);
-    if (target) await revokeFleetAuthorizations(target);
+    await managePanelUser(actor, input);
     return {};
   }
   if (action === "vpn.get") return client.getVpnState(actor.cloudPanel);

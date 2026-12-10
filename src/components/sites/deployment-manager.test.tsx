@@ -239,6 +239,62 @@ describe("deployment browser workflow", () => {
       screen.getByRole("button", { name: "Deploy latest changes" }),
     ).toBeDisabled();
   });
+  it("keeps an unresolved broker outcome visible and blocks another deployment", async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      json: async () => ({
+        success: true,
+        data: {
+          jobs: [
+            {
+              id: "job-unknown",
+              kind: "Deploy latest changes",
+              status: "unknown",
+              createdAt: "2026-10-23T00:00:00Z",
+            },
+          ],
+        },
+      }),
+    } as Response);
+    render(<DeploymentManager domain="site.test" canWrite />);
+
+    expect(
+      await screen.findByText("Deployment outcome could not be confirmed"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Deployment outcome unknown" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Inspect the website and server state",
+    );
+  });
+  it("does not allow a blind retry when the deployment response is interrupted", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({
+        json: async () => ({ success: true, data: { jobs: [] } }),
+      } as Response)
+      .mockResolvedValueOnce({
+        json: async () => Promise.reject(new SyntaxError("Interrupted")),
+      } as unknown as Response);
+    render(<DeploymentManager domain="site.test" canWrite />);
+    const deploy = screen.getByRole("button", {
+      name: "Deploy latest changes",
+    });
+    await waitFor(() => expect(deploy).toBeEnabled());
+    fireEvent.click(deploy);
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Deploy",
+      }),
+    );
+
+    expect(
+      await screen.findByText("Deployment submission is unresolved"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Deployment status unknown" }),
+    ).toBeDisabled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
   it("keeps the recovery backup id visible when deployment fails later", async () => {
     vi.mocked(fetch).mockResolvedValue({
       json: async () => ({

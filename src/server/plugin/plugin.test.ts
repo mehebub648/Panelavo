@@ -16,6 +16,7 @@ import {
 import { z } from "zod4";
 import { createLegacyMcpHandler } from "@/server/mcp/legacy-handler";
 import { operationCommands, operationFixCommands } from "@/schemas/operations";
+import { siteSectionToolSchema } from "@/server/mcp/site-section-tool-schema";
 
 const network = vi.hoisted(() => ({ json: vi.fn(), fetch: vi.fn() }));
 vi.mock("./network", () => ({
@@ -195,6 +196,40 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
           content: [{ type: "text", text: "site.example.test" }],
           structuredContent: { sites: [{ domain: "site.example.test" }] },
         }),
+      );
+      server.registerTool(
+        "panelavo_manage_site_section",
+        {
+          title: "Manage a website area",
+          inputSchema: siteSectionToolSchema,
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: true,
+            idempotentHint: false,
+            openWorldHint: true,
+          },
+        },
+        async ({ domain, section, operation }, context) => {
+          if (section === "backups" && operation.action === "recover") {
+            const answer = await context.mcpReq.elicitInput({
+              message: `Recover the retained pre-restore state for ${domain}?`,
+              requestedSchema: {
+                type: "object",
+                properties: { confirm: { type: "boolean" } },
+                required: ["confirm"],
+              },
+            });
+            if (answer.action !== "accept" || answer.content?.confirm !== true)
+              return {
+                content: [{ type: "text", text: "Cancelled" }],
+                isError: true,
+              };
+          }
+          writes(
+            `${section}:${operation.action}:${domain}:${"id" in operation ? operation.id : ""}`,
+          );
+          return { content: [{ type: "text", text: "Changed" }] };
+        },
       );
       if (access.deleteSite)
         server.registerTool(
@@ -439,6 +474,19 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
           job: { kind: "operation", command: "npm-ci" },
         },
       });
+      expect(
+        dispatch("panelavo_backups_recover", {
+          domain: "site.example.test",
+          operation: { action: "restore", id: "recovery-123" },
+        }),
+      ).toEqual({
+        name: "panelavo_manage_site_section",
+        arguments: {
+          domain: "site.example.test",
+          section: "backups",
+          operation: { action: "recover", id: "recovery-123" },
+        },
+      });
     } finally {
       await client.close();
       await canonical.close();
@@ -608,10 +656,25 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     await pluginTransaction((s) => {
       requireGroup(s, group.id).servers.push(source);
     });
+    const declined = await publicGateway(group.id, false);
+    const declinedRecovery = await declined.client.callTool({
+      name: "panelavo_backups_recover",
+      arguments: {
+        serverId: source.id,
+        domain: "site.example.test",
+        operation: { id: "recovery-123" },
+      },
+    });
+    expect(declinedRecovery.isError).toBe(true);
+    expect(declined.prompt).toHaveBeenCalledOnce();
+    expect(writes).not.toHaveBeenCalledWith(
+      "backups:recover:site.example.test:recovery-123",
+    );
     const { client, prompt } = await publicGateway(group.id, true);
     const tools = (await client.listTools()).tools;
     const names = tools.map((tool) => tool.name);
-    expect(tools).toHaveLength(168);
+    expect(tools).toHaveLength(172);
+    expect(names).toContain("panelavo_report_issue");
     expect(
       tools
         .filter(
@@ -633,6 +696,7 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     expect(names).toContain("panelavo_recover_repair_site_acl");
     expect(names).toContain("panelavo_git_resolve_conflict");
     expect(names).toContain("panelavo_save_deploy_hook_plan");
+    expect(names).toContain("panelavo_backups_recover");
     expect(
       tools.find((tool) => tool.name === "panelavo_update_project_endpoint")
         ?.annotations?.openWorldHint,
@@ -715,12 +779,24 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
         command: "compose-down",
       }),
     );
+    const backupRecovery = await client.callTool({
+      name: "panelavo_backups_recover",
+      arguments: {
+        serverId: source.id,
+        domain: "site.example.test",
+        operation: { id: "recovery-123" },
+      },
+    });
+    expect(backupRecovery.isError).not.toBe(true);
+    expect(writes).toHaveBeenCalledWith(
+      "backups:recover:site.example.test:recovery-123",
+    );
     const changed = await client.callTool({
       name: "panelavo_delete_site",
       arguments: { serverId: source.id, domain: "site.example.test" },
     });
     expect(changed.isError).not.toBe(true);
-    expect(prompt).toHaveBeenCalledOnce();
+    expect(prompt).toHaveBeenCalledTimes(2);
     expect(writes).toHaveBeenCalledWith("delete:site.example.test");
   });
   it("keeps the full public catalog but refuses actions missing from live permissions", async () => {

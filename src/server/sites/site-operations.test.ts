@@ -235,6 +235,13 @@ describe("normalizeOperationsData", () => {
           configValid: true,
           safe: true,
           services: ["web", "worker"],
+          projectIdentity: {
+            status: "existing",
+            name: "legacy-existing-project",
+            source: "container-labels",
+            candidates: ["legacy-existing-project"],
+            detail: "Using the verified existing project legacy-existing-project.",
+          },
           expectedPort: 24001,
           entryService: "web",
           containerPort: 3000,
@@ -249,6 +256,10 @@ describe("normalizeOperationsData", () => {
     );
 
     expect(data.preflight.status).toBe("ready");
+    expect(data.compose?.projectIdentity?.name).toBe("legacy-existing-project");
+    expect(
+      data.preflight.checks.find((item) => item.id === "compose-project"),
+    ).toMatchObject({ status: "ready", blocker: false });
     expect(data.plan).toMatchObject({
       id: "compose",
       status: "ready",
@@ -813,6 +824,176 @@ describe("normalizeOperationsData", () => {
       status: "ready",
     });
     expect(daemon?.fix?.blockedBy).toEqual([]);
+  });
+
+  it.each(["ambiguous", "unavailable"] as const)(
+    "blocks deployment when Compose project identity is %s",
+    (status) => {
+      const detail = "The existing project could not be selected safely.";
+      const data = normalizeOperationsData({
+        ...base,
+        type: "docker",
+        hasCompose: true,
+        compose: {
+          file: "compose.yaml",
+          cliAvailable: true,
+          pluginAvailable: true,
+          daemonAvailable: true,
+          rootless: rootlessReady,
+          configValid: true,
+          safe: true,
+          services: ["web"],
+          expectedPort: 24001,
+          entryService: "web",
+          containerPort: 3000,
+          publishedPort: 24001,
+          portMatches: true,
+          projectIdentity: {
+            status,
+            name: null,
+            source: "container-labels",
+            candidates: ["legacy-one", "legacy-two"],
+            detail,
+          },
+        },
+      });
+      expect(
+        data.preflight.checks.find((item) => item.id === "compose-project"),
+      ).toMatchObject({ status: "blocked", blocker: true, detail });
+      expect(data.preflight.status).toBe("blocked");
+      expect(data.plan).toMatchObject({ id: "compose", status: "blocked" });
+    },
+  );
+
+  it("blocks an unapproved site-owned socket request and binds its authorization fix", () => {
+    const requestDigest = "b".repeat(64);
+    const data = normalizeOperationsData(
+      {
+        ...base,
+        type: "docker",
+        hasCompose: true,
+        compose: {
+          file: "compose.yaml",
+          cliAvailable: true,
+          pluginAvailable: true,
+          daemonAvailable: true,
+          configValid: true,
+          safe: false,
+          rootless: rootlessReady,
+          socketAccess: {
+            requested: true,
+            authorized: false,
+            canAuthorize: true,
+            hasAuthorization: true,
+            socket: "/run/user/1009/docker.sock",
+            user: "site-25000",
+            uid: 1009,
+            services: ["manager"],
+            requestDigest,
+            detail: "The Compose file requests this site's rootless Docker socket.",
+          },
+        },
+      },
+      { typeOverride: "docker" },
+    );
+
+    const socket = data.preflight.checks.find(
+      (item) => item.id === "rootless-socket-access",
+    );
+    expect(socket).toMatchObject({ status: "blocked", blocker: true });
+    expect(socket?.fix).toMatchObject({
+      id: "authorize-rootless-socket",
+      status: "ready",
+      socketRequest: requestDigest,
+    });
+    expect(socket?.fix?.confirmation?.message).toContain("manager");
+    expect(socket?.fix?.confirmation?.message).toContain(
+      "/run/user/1009/docker.sock",
+    );
+    expect(socket?.fix?.confirmation?.message).toContain("UID 1009");
+    expect(socket?.fix?.confirmation?.message).toContain(
+      "entire private Docker daemon",
+    );
+    expect(
+      data.preflight.checks.find(
+        (item) => item.id === "rootless-socket-saved-authorization",
+      )?.fix,
+    ).toMatchObject({ id: "revoke-rootless-socket", status: "ready" });
+  });
+
+  it("keeps authorized socket access visible as a warning with explicit revocation", () => {
+    const data = normalizeOperationsData(
+      {
+        ...base,
+        type: "docker",
+        hasCompose: true,
+        compose: {
+          file: "compose.yaml",
+          cliAvailable: true,
+          pluginAvailable: true,
+          daemonAvailable: true,
+          configValid: true,
+          safe: true,
+          rootless: rootlessReady,
+          socketAccess: {
+            requested: true,
+            authorized: true,
+            canAuthorize: false,
+            hasAuthorization: true,
+            socket: "/run/user/1009/docker.sock",
+            user: "site-25000",
+            uid: 1009,
+            services: ["manager"],
+            detail: "The exact site-owned socket request is authorized.",
+          },
+        },
+      },
+      { typeOverride: "docker" },
+    );
+
+    const socket = data.preflight.checks.find(
+      (item) => item.id === "rootless-socket-access",
+    );
+    expect(socket).toMatchObject({
+      status: "warning",
+      blocker: false,
+      fix: { id: "revoke-rootless-socket", status: "ready" },
+    });
+    expect(socket?.fix?.confirmation?.message).toContain(
+      "does not stop or remove existing containers",
+    );
+    expect(socket?.fix?.confirmation?.message).toContain(
+      "will not restart the project automatically",
+    );
+  });
+
+  it("keeps revocation available when the saved socket no longer passes ownership checks", () => {
+    const data = normalizeOperationsData({
+      ...base,
+      type: "docker",
+      hasCompose: true,
+      compose: {
+        cliAvailable: true,
+        pluginAvailable: true,
+        daemonAvailable: false,
+        configValid: true,
+        safe: false,
+        socketAccess: {
+          requested: true,
+          authorized: false,
+          canAuthorize: false,
+          hasAuthorization: true,
+          socket: "/run/user/1009/docker.sock",
+          user: "site-25000",
+          uid: 1009,
+          services: ["manager"],
+          detail: "Socket ownership changed.",
+        },
+      },
+    });
+    expect(data.preflight.checks.find((item) => item.id === "rootless-socket-access")?.fix).toBeUndefined();
+    expect(data.preflight.checks.find((item) => item.id === "rootless-socket-saved-authorization")?.fix)
+      .toMatchObject({ id: "revoke-rootless-socket", status: "ready" });
   });
 
   it("attaches a Composer installer fix on PHP sites missing Composer", () => {

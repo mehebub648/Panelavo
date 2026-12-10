@@ -38,6 +38,9 @@ export function SiteSettings({
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const [dirty, setDirty] = useState(false);
+  const [pendingHref, setPendingHref] = useState<string>();
+  const allowLeave = useRef(false);
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
     message: string;
@@ -105,6 +108,42 @@ export function SiteSettings({
     return () => document.removeEventListener("keydown", shortcut);
   }, []);
 
+  useEffect(() => {
+    if (!dirty) return;
+    function warnBeforeLeaving(event: BeforeUnloadEvent) {
+      if (allowLeave.current) return;
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    function warnBeforeFollowingLink(event: MouseEvent) {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      const target = event.target;
+      const link =
+        target instanceof Element
+          ? target.closest<HTMLAnchorElement>("a[href]")
+          : null;
+      if (!link || link.target === "_blank" || link.hasAttribute("download"))
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPendingHref(link.href);
+    }
+    window.addEventListener("beforeunload", warnBeforeLeaving);
+    document.addEventListener("click", warnBeforeFollowingLink, true);
+    return () => {
+      window.removeEventListener("beforeunload", warnBeforeLeaving);
+      document.removeEventListener("click", warnBeforeFollowingLink, true);
+    };
+  }, [dirty]);
+
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || confirmAction) return;
@@ -140,6 +179,7 @@ export function SiteSettings({
         body.reverseProxyUrl = String(data.get("reverseProxyUrl") ?? "").trim();
     if (!Object.keys(body).length) {
       setSaved(true);
+      setDirty(false);
       return;
     }
     if (body.appPort !== undefined || body.reverseProxyUrl !== undefined) {
@@ -172,6 +212,7 @@ export function SiteSettings({
         throw new Error(result.error?.message || "Update failed.");
       setSite(result.data.site);
       setSaved(true);
+      setDirty(false);
       toast.success("Website settings saved");
       router.refresh();
     } catch (reason) {
@@ -288,6 +329,10 @@ export function SiteSettings({
       <form
         ref={formRef}
         onSubmit={save}
+        onChange={() => {
+          setDirty(true);
+          setSaved(false);
+        }}
         className="animate-fade-in overflow-hidden rounded-2xl border border-white/40 bg-white/60 shadow-card backdrop-blur-md transition-all hover:shadow-card-hover"
       >
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200/50 bg-slate-50/40 px-5 py-4 sm:px-6">
@@ -558,6 +603,19 @@ export function SiteSettings({
           onConfirm={confirmAction.onConfirm}
           onCancel={() => setConfirmAction(null)}
           busy={busy}
+        />
+      )}
+      {pendingHref && (
+        <ConfirmDialog
+          title="Discard unsaved website settings?"
+          message="Leaving this page will discard your unsaved website settings."
+          confirmText="Discard and leave"
+          variant="default"
+          onCancel={() => setPendingHref(undefined)}
+          onConfirm={() => {
+            allowLeave.current = true;
+            window.location.assign(pendingHref);
+          }}
         />
       )}
     </div>

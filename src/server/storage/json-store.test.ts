@@ -46,4 +46,32 @@ describe("jsonStore", () => {
       (await readdir(directory)).filter((name) => name.endsWith(".tmp")),
     ).toEqual([]);
   });
+
+  it("serializes the entire read-change-write transaction", async () => {
+    const store = jsonStore("counts.json", () => ({ count: 0 }));
+    await Promise.all(
+      Array.from({ length: 24 }, () =>
+        store.mutate(async (value) => {
+          await Promise.resolve();
+          value.count++;
+        }),
+      ),
+    );
+    expect(await store.load()).toEqual({ count: 24 });
+  });
+
+  it("preserves state when a transaction fails and permits later mutations", async () => {
+    const store = jsonStore("counts.json", () => ({ count: 0 }));
+    await store.save({ count: 7 });
+    await expect(
+      store.mutate((value) => {
+        value.count = 0;
+        throw new Error("refuse");
+      }),
+    ).rejects.toThrow("refuse");
+    await store.mutate((value) => {
+      value.count++;
+    });
+    expect(await store.load()).toEqual({ count: 8 });
+  });
 });

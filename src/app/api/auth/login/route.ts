@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { loginSchema } from "@/schemas/auth";
 import {
+  assertCloudInterfaceAuthenticationAllowed,
   createSession,
   destroySession,
   TWO_FACTOR_CHALLENGE_SECONDS,
@@ -23,6 +24,7 @@ export async function POST(request: NextRequest) {
     assertSecureAuthenticationRequest(request);
     rateLimit(`login:${clientKey(request)}`, 10, 15 * 60_000);
     const input = loginSchema.parse(await request.json());
+    await assertCloudInterfaceAuthenticationAllowed();
     await destroySession();
     const result = await getCloudPanelClient().login(input);
     if (result.status === "two-factor-required") {

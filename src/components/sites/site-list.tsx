@@ -69,6 +69,9 @@ function TypeBadge({ type }: { type?: SiteType }) {
     </span>
   );
 }
+function primaryDomain(site: ListedSite) {
+  return site.meta?.aliases?.[0] || site.domain;
+}
 export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/sites" }: { user: CloudPanelUser; apiBase?: string; routeBase?: string; listHref?: string }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -385,7 +388,7 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                           <SiteIcon type={site.type} className="h-9 w-9" />
                           <div>
                             <p className="flex items-center gap-2 font-semibold text-slate-800">
-                              {site.meta?.aliases?.[0] || site.domain}
+                              {primaryDomain(site)}
                               {site.meta?.parent && (
                                 <span className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-500">
                                   {site.meta?.serviceName || "service"}
@@ -416,10 +419,10 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={() => copy(site.domain)}
-                            aria-label={`Copy ${site.domain}`}
+                            onClick={() => copy(primaryDomain(site))}
+                            aria-label={`Copy ${primaryDomain(site)}`}
                           >
-                            {copied === site.domain ? (
+                            {copied === primaryDomain(site) ? (
                               <Check className="h-4 w-4 text-emerald-600" />
                             ) : (
                               <Clipboard className="h-4 w-4" />
@@ -463,17 +466,17 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                       {/* Tapping the domain copies it — no separate copy button. */}
                       <button
                         type="button"
-                        onClick={() => copy(site.meta?.aliases?.[0] || site.domain)}
+                        onClick={() => copy(primaryDomain(site))}
                         className="flex w-full items-center gap-1.5 text-left"
-                        aria-label={`Copy ${site.meta?.aliases?.[0] || site.domain}`}
+                        aria-label={`Copy ${primaryDomain(site)}`}
                       >
-                        <span className="truncate font-semibold text-slate-800">{site.meta?.aliases?.[0] || site.domain}</span>
+                        <span className="truncate font-semibold text-slate-800">{primaryDomain(site)}</span>
                         {site.meta?.parent && (
                           <span className="shrink-0 rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-500">
                             {site.meta?.serviceName || "service"}
                           </span>
                         )}
-                        {copied === (site.meta?.aliases?.[0] || site.domain) ? (
+                        {copied === primaryDomain(site) ? (
                           <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                         ) : (
                           <Clipboard className="h-3.5 w-3.5 shrink-0 text-slate-300" />

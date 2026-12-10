@@ -42,6 +42,7 @@ export interface CloudPanelSession {
 export type SiteSectionExecutionOptions = {
   signal?: AbortSignal;
   onProgress?: (event: import("@/lib/deployment").DeploymentProgress) => Promise<void>;
+  operationId?: string;
 };
 
 export type SiteReleaseOperation =
@@ -400,6 +401,34 @@ export interface ServerInformation extends ServerInfo {
   ipv6Addresses: string[];
 }
 
+export type AccountSshTarget = {
+  username: string;
+  uid: number;
+  gid: number;
+  home: string;
+  shell: string;
+  hostKey: string;
+  hostKeyFingerprint: string;
+};
+
+export type AccountSshOperation =
+  | { action: "inspect"; targetUnixUser: string }
+  | {
+      action: "authorize";
+      authorizationId: string;
+      targetUnixUser: string;
+      expectedUid: number;
+      expectedActorId: string;
+      publicKey: string;
+    }
+  | {
+      action: "revoke";
+      authorizationId: string;
+      targetUnixUser: string;
+      expectedUid: number;
+      expectedActorId: string;
+    };
+
 export interface ServerMaintenanceState {
   checkedAt: string;
   availableUpdates: number;
@@ -504,6 +533,10 @@ export interface CloudPanelClient {
     session: CloudPanelSession,
     input: VpnManageInput,
   ): Promise<VpnManageResult>;
+  manageAccountSsh(
+    session: CloudPanelSession,
+    input: AccountSshOperation,
+  ): Promise<AccountSshTarget & { authorizationId?: string }>;
   updateProfile(
     session: CloudPanelSession,
     input: UpdateProfileInput,

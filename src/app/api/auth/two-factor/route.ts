@@ -10,6 +10,7 @@ import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
 import { fail, ok } from "@/server/http";
 import { audit } from "@/server/security/log";
+import { markCloudInterfaceSsoReady } from "@/server/cloud-interface/context";
 import {
   assertWriteRequest,
   assertSecureAuthenticationRequest,
@@ -43,9 +44,28 @@ export async function POST(request: NextRequest) {
         401,
       );
     await destroySession();
+    const panelavo = pending.record.panelavoSsoPending;
+    if (panelavo?.contextId) {
+      if (!(await markCloudInterfaceSsoReady(panelavo.contextId, panelavo.linkId)))
+        throw new AppError(
+          "SESSION_EXPIRED",
+          "The Panelavo Cloud launch has expired.",
+          401,
+        );
+      audit("authentication.two_factor", "success", {
+        requestId,
+        user: result.user.username,
+      });
+      return ok({
+        status: "authenticated",
+        user: result.user,
+        redirectTo: `https://panelavo.cloud/servers/${encodeURIComponent(panelavo.connectionId ?? "")}`,
+      });
+    }
     await createSession({
       cloudPanel: result.session,
       user: result.user,
+      ...(panelavo ? { panelavoSsoLinkId: panelavo.linkId } : {}),
     });
     audit("authentication.two_factor", "success", {
       requestId,

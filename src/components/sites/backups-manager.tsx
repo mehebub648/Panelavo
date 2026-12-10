@@ -32,6 +32,13 @@ export type BackupSnapshot = {
   note?: string;
   integrity?: "sha256" | "unverified";
   consistency?: "live-best-effort" | "unknown";
+  restoreState?:
+    | "restoring"
+    | "recovering"
+    | "recovery-failed"
+    | "recovered"
+    | "completed"
+    | null;
 };
 
 export type BackupsData = {
@@ -47,12 +54,7 @@ export type BackupsData = {
     weekday?: number;
     retention: number;
     lastRunAt?: string;
-    lastOutcome?:
-      | "running"
-      | "retrying"
-      | "success"
-      | "failed"
-      | "skipped";
+    lastOutcome?: "running" | "retrying" | "success" | "failed" | "skipped";
     lastMessage?: string;
   };
   offsite?: OffsiteBackupData;
@@ -61,6 +63,16 @@ export type BackupsData = {
     recoveryBackupId: string;
     skippedDeletedDatabases: string[];
     consistency: "live-best-effort";
+  };
+  unresolvedRestore?: {
+    recoveryBackupId: string;
+    sourceBackupId: string;
+    state: "restoring" | "recovering" | "recovery-failed";
+    startedAt: string;
+    completedStages: string[];
+    attemptedStages?: string[];
+    failure?: string;
+    recoveryErrors?: string[];
   };
 };
 
@@ -101,6 +113,10 @@ export function BackupsManager({
   const [data, setData] = useState(initialData);
   const [busy, setBusy] = useState<string | false>(false);
   const [showCreate, setShowCreate] = useState(false);
+  const [unknownOutcome, setUnknownOutcome] = useState<{
+    summary: string;
+    details?: string;
+  } | null>(null);
   const [schedule, setSchedule] = useState(
     initialData.schedule ?? {
       enabled: false,
@@ -119,9 +135,11 @@ export function BackupsManager({
 
   const items = data.items ?? [];
   const databases = data.databases ?? [];
+  const unresolvedRestore = data.unresolvedRestore;
+  const mutationsBlocked = Boolean(busy || unknownOutcome || unresolvedRestore);
 
   async function saveSchedule() {
-    if (busy) return;
+    if (mutationsBlocked) return;
     setBusy("schedule");
     try {
       const response = await fetch(
@@ -167,19 +185,54 @@ export function BackupsManager({
     body: Record<string, unknown>,
     key: string,
     success: string,
-  ) {
-    if (busy) return;
+  ): Promise<"success" | "failed" | "unknown"> {
+    if (busy) return "failed";
     setBusy(key);
+    const action = String(body.action ?? "backup operation");
+    const submitted =
+      action === "create"
+        ? `creating a backup (${body.files ? "website files" : "no files"}, ${Array.isArray(body.databases) ? body.databases.length : 0} database${Array.isArray(body.databases) && body.databases.length === 1 ? "" : "s"})`
+        : action === "restore"
+          ? `restoring backup ${String(body.id ?? "")}`
+          : action === "delete"
+            ? `deleting backup ${String(body.id ?? "")}`
+            : action === "recover"
+              ? `recovering the pre-restore state from ${String(body.id ?? "")}`
+              : "running a backup operation";
+    const submittedDetails =
+      action === "create"
+        ? [
+            `Files: ${body.files ? "included" : "not included"}`,
+            `Databases: ${Array.isArray(body.databases) && body.databases.length ? body.databases.join(", ") : "none"}`,
+            ...(body.note ? [`Note: ${String(body.note)}`] : []),
+          ].join(" · ")
+        : undefined;
     try {
-      const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/backups`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        },
-      );
-      const result = await response.json();
+      let response: Response;
+      try {
+        response = await fetch(
+          `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/backups`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          },
+        );
+      } catch {
+        setUnknownOutcome({ summary: submitted, details: submittedDetails });
+        return "unknown";
+      }
+      let result: {
+        success?: boolean;
+        data?: BackupsData;
+        error?: { message?: string };
+      };
+      try {
+        result = await response.json();
+      } catch {
+        setUnknownOutcome({ summary: submitted, details: submittedDetails });
+        return "unknown";
+      }
       if (!result.success)
         throw new Error(
           result.error?.message || "The backup operation failed.",
@@ -196,10 +249,12 @@ export function BackupsManager({
           `Skipped deleted databases: ${restoreResult.skippedDeletedDatabases.join(", ")}`,
         );
       }
+      return "success";
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "The backup operation failed.",
       );
+      return "failed";
     } finally {
       setBusy(false);
     }
@@ -261,6 +316,81 @@ export function BackupsManager({
             ? "Automatic backups enabled."
             : "Automatic backups are off."}
       </p>
+      {unknownOutcome && (
+        <section
+          role="alert"
+          className="rounded-2xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950 shadow-card"
+        >
+          <h3 className="font-bold">Backup operation outcome unknown</h3>
+          <p className="mt-1">
+            The panel connection ended while {unknownOutcome.summary}. The
+            operation may still be running or may already have completed. Do not
+            repeat it.
+          </p>
+          {unknownOutcome.details && (
+            <p className="mt-2 rounded-lg bg-white/60 p-2 text-xs">
+              Submitted: {unknownOutcome.details}
+            </p>
+          )}
+          <p className="mt-1 text-xs text-amber-800">
+            Reload to read the latest server state and any retained restore
+            journal. A reload by itself does not prove that a restore completed.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-3"
+            onClick={() => window.location.reload()}
+          >
+            Reload backup state
+          </Button>
+        </section>
+      )}
+      {unresolvedRestore && (
+        <section
+          role="alert"
+          className="rounded-2xl border border-red-300 bg-red-50 p-5 text-sm text-red-950 shadow-card"
+        >
+          <h3 className="font-bold">Restore recovery required</h3>
+          <p className="mt-1">
+            Restore {unresolvedRestore.sourceBackupId} is{" "}
+            {unresolvedRestore.state.replaceAll("-", " ")}. Recovery snapshot{" "}
+            <code>{unresolvedRestore.recoveryBackupId}</code> is retained.
+          </p>
+          {unresolvedRestore.failure && (
+            <p className="mt-1 text-red-800">{unresolvedRestore.failure}</p>
+          )}
+          <p className="mt-1 text-xs text-red-800">
+            New backup changes stay blocked until the retained pre-restore state
+            is recovered and verified.
+          </p>
+          {canWrite && (
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              className="mt-3"
+              disabled={Boolean(busy)}
+              onClick={() =>
+                void request(
+                  {
+                    action: "recover",
+                    id: unresolvedRestore.recoveryBackupId,
+                  },
+                  `recover:${unresolvedRestore.recoveryBackupId}`,
+                  "Pre-restore state recovered",
+                )
+              }
+            >
+              {busy === `recover:${unresolvedRestore.recoveryBackupId}` && (
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+              )}
+              Recover pre-restore state
+            </Button>
+          )}
+        </section>
+      )}
       <section className={card}>
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200/50 bg-slate-50/40 px-5 py-4 sm:px-6">
           <div className="flex gap-3">
@@ -278,7 +408,7 @@ export function BackupsManager({
           </div>
           {canWrite && (
             <Button
-              disabled={Boolean(busy)}
+              disabled={mutationsBlocked}
               onClick={() => setShowCreate(true)}
             >
               {busy === "create" ? (
@@ -344,7 +474,7 @@ export function BackupsManager({
                       variant="outline"
                       size="sm"
                       disabled={
-                        Boolean(busy) || snapshot.integrity !== "sha256"
+                        mutationsBlocked || snapshot.integrity !== "sha256"
                       }
                       title={
                         snapshot.integrity === "sha256"
@@ -363,7 +493,7 @@ export function BackupsManager({
                     <button
                       type="button"
                       aria-label="Delete backup"
-                      disabled={Boolean(busy)}
+                      disabled={mutationsBlocked}
                       className="rounded-lg p-2 opacity-60 transition hover:bg-red-50 hover:opacity-100 disabled:opacity-30"
                       onClick={() => remove(snapshot)}
                     >
@@ -414,7 +544,7 @@ export function BackupsManager({
               <input
                 type="checkbox"
                 checked={schedule.enabled}
-                disabled={!canWrite || Boolean(busy)}
+                disabled={!canWrite || mutationsBlocked}
                 onChange={(event) =>
                   setSchedule((current) => ({
                     ...current,
@@ -429,7 +559,7 @@ export function BackupsManager({
               <select
                 className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-ink"
                 value={schedule.frequency}
-                disabled={!canWrite || Boolean(busy)}
+                disabled={!canWrite || mutationsBlocked}
                 onChange={(event) =>
                   setSchedule((current) => ({
                     ...current,
@@ -447,7 +577,7 @@ export function BackupsManager({
                 <select
                   className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-ink"
                   value={schedule.weekday ?? 1}
-                  disabled={!canWrite || Boolean(busy)}
+                  disabled={!canWrite || mutationsBlocked}
                   onChange={(event) =>
                     setSchedule((current) => ({
                       ...current,
@@ -478,7 +608,7 @@ export function BackupsManager({
                 min={0}
                 max={23}
                 value={schedule.hour}
-                disabled={!canWrite || Boolean(busy)}
+                disabled={!canWrite || mutationsBlocked}
                 onChange={(event) =>
                   setSchedule((current) => ({
                     ...current,
@@ -494,7 +624,7 @@ export function BackupsManager({
                 min={1}
                 max={100}
                 value={schedule.retention}
-                disabled={!canWrite || Boolean(busy)}
+                disabled={!canWrite || mutationsBlocked}
                 onChange={(event) =>
                   setSchedule((current) => ({
                     ...current,
@@ -506,7 +636,7 @@ export function BackupsManager({
             {canWrite ? (
               <div className="flex items-end">
                 <Button
-                  disabled={Boolean(busy)}
+                  disabled={mutationsBlocked}
                   onClick={() => void saveSchedule()}
                 >
                   {busy === "schedule" ? (
@@ -554,12 +684,12 @@ export function BackupsManager({
             busy={busy === "create"}
             onClose={() => setShowCreate(false)}
             onCreate={async (body) => {
-              await request(
+              const outcome = await request(
                 { action: "create", ...body },
                 "create",
                 "Backup created",
               );
-              setShowCreate(false);
+              if (outcome !== "failed") setShowCreate(false);
             }}
           />,
           document.body,

@@ -4,6 +4,7 @@ import { ShieldX } from "lucide-react";
 import { CreateSiteForm } from "@/components/sites/create-site-form";
 import { Button } from "@/components/ui/button";
 import { requireUserOrRedirect } from "@/server/auth/require-user";
+import { getSystemStatus } from "@/server/network/system-status";
 
 export const metadata: Metadata = { title: "Add website" };
 export default async function AddSitePage() {
@@ -23,6 +24,29 @@ export default async function AddSitePage() {
             <Link href="/sites">Back to websites</Link>
           </Button>
         </div>
+      </div>
+    );
+  const status = await getSystemStatus();
+  if (!status.ready)
+    return (
+      <div
+        role="status"
+        className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-amber-900"
+      >
+        <h2 className="text-xl font-semibold">
+          Check generated website addresses
+        </h2>
+        <p className="mt-2">{status.reason}</p>
+        <p className="mt-2">
+          Existing websites can still be managed. Resolve the address problem
+          before creating another website.
+        </p>
+        <Link
+          href="/setup?reconfigure=1"
+          className="mt-4 inline-block font-semibold underline"
+        >
+          Check address setup
+        </Link>
       </div>
     );
   return <CreateSiteForm />;

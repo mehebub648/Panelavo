@@ -33,7 +33,7 @@ import {
 import { getSiteTypeOverrides } from "@/server/sites/site-type-overlay";
 import { AppError } from "./errors";
 
-export const CLOUDPANEL_BROKER_PROTOCOL_VERSION = 31;
+export const CLOUDPANEL_BROKER_PROTOCOL_VERSION = 35;
 export const CLOUDPANEL_BROKER_PATH =
   "/usr/local/libexec/panelavo/panelavo-broker";
 
@@ -50,7 +50,7 @@ export function siteSectionTimeout(section: string) {
   return SITE_SECTION_TIMEOUTS[section];
 }
 
-type BridgeResult = {
+export type BridgeResult = {
   ok: boolean;
   code?: string | null;
   message?: string | null;
@@ -58,6 +58,13 @@ type BridgeResult = {
   site?: CloudPanelSite;
   sites?: CloudPanelSite[];
   data?: unknown;
+};
+
+export type DurableOperationStatus = {
+  operationId: string;
+  siteId: string;
+  status: "missing" | "running" | "completed" | "unknown";
+  result?: BridgeResult;
 };
 
 export function createdSiteFromBridge(
@@ -216,6 +223,40 @@ function invokeBroker(
       );
     });
   });
+}
+
+export async function getDurableOperationStatus(input: {
+  username: string;
+  domain: string;
+  operationId: string;
+  expectedSiteId?: string;
+}): Promise<DurableOperationStatus> {
+  const result = await invokeBroker({ action: "operation-status", ...input });
+  if (!result.ok)
+    throw new AppError(
+      "CLOUDPANEL_UNAVAILABLE",
+      "The privileged server service could not confirm the operation status.",
+      503,
+    );
+  const data = result.data as Partial<DurableOperationStatus> | undefined;
+  if (
+    !data ||
+    data.operationId !== input.operationId ||
+    typeof data.siteId !== "string" ||
+    !["missing", "running", "completed", "unknown"].includes(
+      String(data.status),
+    ) ||
+    (input.expectedSiteId !== undefined &&
+      data.siteId !== input.expectedSiteId) ||
+    (data.status === "completed" &&
+      (!data.result || typeof data.result.ok !== "boolean"))
+  )
+    throw new AppError(
+      "CLOUDPANEL_UNAVAILABLE",
+      "The privileged server service returned an invalid operation status.",
+      503,
+    );
+  return data as DurableOperationStatus;
 }
 
 export async function runScheduledBackup(input: {
@@ -384,7 +425,41 @@ export async function checkCloudPanelBroker() {
   }
 }
 
+function siteRootBridgeError(result: BridgeResult) {
+  if (result.code !== "SITE_PATH_INVALID") return;
+  const data = result.data as Record<string, unknown> | undefined;
+  const validPath = (value: unknown): value is string =>
+    typeof value === "string" &&
+    value.startsWith("/") &&
+    value.length <= 4096 &&
+    !/[\x00-\x1f\x7f]/.test(value);
+  if (
+    !data ||
+    (data.kind !== "application" && data.kind !== "serving") ||
+    !validPath(data.requested) ||
+    !validPath(data.boundary) ||
+    (data.resolved !== null && !validPath(data.resolved))
+  )
+    return new AppError(
+      "INVALID_REQUEST",
+      "The website root could not be validated inside its htdocs boundary.",
+      400,
+    );
+  const root = data.kind === "application" ? "Application root" : "Serving root";
+  const resolution =
+    data.resolved === null
+      ? "could not be resolved"
+      : `resolves to ${JSON.stringify(data.resolved)}`;
+  return new AppError(
+    "INVALID_REQUEST",
+    `${root} ${JSON.stringify(data.requested)} ${resolution}. Both roots must resolve inside the website boundary ${JSON.stringify(data.boundary)}. Choose a directory inside that htdocs folder.`,
+    400,
+  );
+}
+
 export function siteSectionBridgeError(result: BridgeResult) {
+  const rootError = siteRootBridgeError(result);
+  if (rootError) return rootError;
   if (result.code === "UPLOAD_TOO_LARGE")
     return new AppError(
       "INVALID_REQUEST",
@@ -603,6 +678,8 @@ export class LiveCloudPanelClient implements CloudPanelClient {
   }
 
   private privilegedError(result: BridgeResult, fallback: string) {
+    const rootError = siteRootBridgeError(result);
+    if (rootError) return rootError;
     if (result.code === "PHP_PORT_CONFLICT")
       return new AppError(
         "INVALID_REQUEST",
@@ -1062,12 +1139,15 @@ export class LiveCloudPanelClient implements CloudPanelClient {
       section,
       applicationRootDirectory,
     });
-    if (!result.ok)
+    if (!result.ok) {
+      const rootError = siteRootBridgeError(result);
+      if (rootError) throw rootError;
       throw new AppError(
         "SITE_NOT_FOUND",
         "Website section could not be loaded.",
         404,
       );
+    }
     return result.data;
   }
 
@@ -1215,6 +1295,7 @@ export class LiveCloudPanelClient implements CloudPanelClient {
           operation: input,
           panelAdmin,
           applicationRootDirectory,
+          operationId: execution?.operationId,
         },
         section === "git" &&
           Array.isArray(input.deployOperations) &&
@@ -1245,6 +1326,7 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         panelAdmin,
         applicationRootDirectory,
         operation,
+        operationId: execution?.operationId,
       },
       SITE_SECTION_TIMEOUTS.actions,
       execution,
@@ -1269,6 +1351,7 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         panelAdmin,
         applicationRootDirectory,
         operation,
+        operationId: execution?.operationId,
       },
       SITE_SECTION_TIMEOUTS.actions,
       execution,
@@ -1293,6 +1376,7 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         panelAdmin,
         applicationRootDirectory,
         operation,
+        operationId: execution?.operationId,
       },
       SITE_SECTION_TIMEOUTS.actions,
       execution,
@@ -1448,6 +1532,32 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     );
     if (!result.ok || !result.data) throw vpnBridgeError(result);
     return result.data as VpnManageResult;
+  }
+
+  async manageAccountSsh(
+    session: CloudPanelSession,
+    input: import("@/types/cloudpanel").AccountSshOperation,
+  ) {
+    const user = await this.getCurrentUser(session);
+    if (user.role !== "admin" || user.status === false)
+      throw new AppError(
+        "FORBIDDEN",
+        "Unix account SSH administration requires a live Super Admin account.",
+        403,
+      );
+    const result = await this.bridge({
+      action: "account-ssh",
+      username: this.sessionUser(session),
+      operation: input,
+    });
+    if (!result.ok || !result.data)
+      throw this.privilegedError(
+        result,
+        "The Unix account SSH authorization could not be updated.",
+      );
+    return result.data as import("@/types/cloudpanel").AccountSshTarget & {
+      authorizationId?: string;
+    };
   }
 
   async updateProfile(session: CloudPanelSession, input: UpdateProfileInput) {

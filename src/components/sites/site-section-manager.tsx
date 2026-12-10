@@ -77,6 +77,7 @@ export function SiteSectionManager({
   apiBase = "",
   allowLocalSecrets = true,
   displayOnly = false,
+  canWrite = true,
 }: {
   domain: string;
   section: string;
@@ -87,6 +88,7 @@ export function SiteSectionManager({
   apiBase?: string;
   allowLocalSecrets?: boolean;
   displayOnly?: boolean;
+  canWrite?: boolean;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -1026,7 +1028,12 @@ export function SiteSectionManager({
 
     if (section === "file-manager")
       return (
-        <FileManager domain={domain} initialData={data as FileManagerData} />
+        <FileManager
+          domain={domain}
+          initialData={data as FileManagerData}
+          canWrite={canWrite}
+          apiBase={apiBase}
+        />
       );
 
     if (section === "cron-jobs")

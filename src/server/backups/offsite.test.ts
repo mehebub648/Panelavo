@@ -1,7 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
+  destroy: vi.fn(),
+  staging: vi.fn(),
+  importBundle: vi.fn(),
+  space: vi.fn(),
   store: {
     sites: {
       "example.com": {
@@ -22,7 +30,7 @@ vi.mock("@aws-sdk/client-s3", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@aws-sdk/client-s3")>();
   return {
     ...actual,
-    S3Client: vi.fn(() => ({ send: mocks.send })),
+    S3Client: vi.fn(() => ({ send: mocks.send, destroy: mocks.destroy })),
   };
 });
 vi.mock("@/server/storage/encrypted-json-store", () => ({
@@ -32,7 +40,23 @@ vi.mock("@/server/storage/encrypted-json-store", () => ({
   })),
 }));
 
-import { listOffsiteBackups, offsiteDestinationSchema } from "./offsite";
+vi.mock("node:fs/promises", async (original) => ({
+  ...(await original<typeof import("node:fs/promises")>()),
+  statfs: mocks.space,
+}));
+vi.mock("@/server/cloudpanel/live-client", () => ({
+  prepareBackupStaging: mocks.staging,
+  importBackupBundle: mocks.importBundle,
+}));
+vi.mock("@/server/sites/site-root-overlay", () => ({
+  getSiteRootOverride: vi.fn(),
+}));
+
+import {
+  listOffsiteBackups,
+  offsiteDestinationSchema,
+  restoreOffsiteBackup,
+} from "./offsite";
 
 describe("off-site backup destination", () => {
   const valid = mocks.store.sites["example.com"];
@@ -83,5 +107,79 @@ describe("off-site backup destination", () => {
     expect(mocks.send).toHaveBeenCalledTimes(2);
     expect(mocks.send.mock.calls[0][0].input.ContinuationToken).toBeUndefined();
     expect(mocks.send.mock.calls[1][0].input.ContinuationToken).toBe("page-2");
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("bounded off-site restore staging", () => {
+  let directory: string;
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    directory = await mkdtemp(join(tmpdir(), "panelavo-offsite-"));
+    mocks.staging.mockResolvedValue({ directory });
+    mocks.space.mockResolvedValue({ bavail: 1024 * 1024, bsize: 4096 });
+    mocks.importBundle.mockResolvedValue(undefined);
+  });
+  afterEach(async () => {
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it("refuses an oversized object before requesting its body", async () => {
+    mocks.send.mockResolvedValueOnce({ ContentLength: 8 * 1024 ** 3 });
+    await expect(
+      restoreOffsiteBackup("example.com", "backup-1"),
+    ).rejects.toThrow("staging space");
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.importBundle).not.toHaveBeenCalled();
+  });
+
+  it("counts streamed bytes and removes a body larger than its metadata", async () => {
+    mocks.send
+      .mockResolvedValueOnce({ ContentLength: 3, ETag: "verified" })
+      .mockResolvedValueOnce({
+        ContentLength: 3,
+        Body: Readable.from([Buffer.from("too large")]),
+      });
+    await expect(
+      restoreOffsiteBackup("example.com", "backup-1"),
+    ).rejects.toThrow("verified size");
+    expect(mocks.importBundle).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it("refuses a download without a stable object version", async () => {
+    mocks.send.mockResolvedValueOnce({ ContentLength: 3 });
+    await expect(
+      restoreOffsiteBackup("example.com", "backup-1"),
+    ).rejects.toThrow("stable object version");
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.importBundle).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it("imports only the complete conditional download and removes staging", async () => {
+    mocks.send
+      .mockResolvedValueOnce({ ContentLength: 3, ETag: "verified" })
+      .mockResolvedValueOnce({
+        ContentLength: 3,
+        Body: Readable.from([Buffer.from("abc")]),
+      });
+    await restoreOffsiteBackup("example.com", "backup-1");
+    expect(mocks.send.mock.calls[1][0].input.IfMatch).toBe("verified");
+    expect(mocks.send.mock.calls[1][1].abortSignal).toBeInstanceOf(AbortSignal);
+    expect(mocks.importBundle).toHaveBeenCalledTimes(1);
+    expect(await readdir(directory)).toEqual([]);
+    expect(mocks.destroy).toHaveBeenCalled();
+  });
+
+  it("rejects a truncated download without importing", async () => {
+    mocks.send
+      .mockResolvedValueOnce({ ContentLength: 4, ETag: "verified" })
+      .mockResolvedValueOnce({ Body: Readable.from([Buffer.from("abc")]) });
+    await expect(
+      restoreOffsiteBackup("example.com", "backup-1"),
+    ).rejects.toThrow("incomplete");
+    expect(mocks.importBundle).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual([]);
   });
 });

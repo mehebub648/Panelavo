@@ -21,8 +21,11 @@ import { audit } from "@/server/security/log";
 import { jsonStore } from "@/server/storage/json-store";
 import type { CloudPanelSession, CloudPanelUser } from "@/types/cloudpanel";
 import { getMcpPublicUrls, type McpPublicUrls } from "./public-url";
+import { MCP_SCOPE, MCP_SCOPES, MCP_SERVER_ADMIN_SCOPE } from "./scopes";
 
-export const MCP_SCOPE = "panelavo:access";
+export { MCP_SCOPE, MCP_SCOPES, MCP_SERVER_ADMIN_SCOPE } from "./scopes";
+export const CLOUD_INTERFACE_REDIRECT_URI =
+  "https://panelavo.cloud/servers/callback";
 
 const AUTHORIZATION_CODE_LIFETIME_MS = 5 * 60 * 1000;
 const ACCESS_TOKEN_LIFETIME_MS = 15 * 60 * 1000;
@@ -44,6 +47,7 @@ type ClientRecord = {
   id: string;
   clientName: string;
   redirectUris: string[];
+  scopes: string[];
   createdAt: number;
   lastUsedAt?: number;
 };
@@ -70,6 +74,7 @@ type GrantRecord = {
   clientName: string;
   username: string;
   userId: string;
+  scopes: string[];
   createdAt: number;
   expiresAt: number;
   lastUsedAt?: number;
@@ -237,6 +242,7 @@ function normalizedRefreshCount(value: unknown, maximum: number) {
 
 function normalizedGrant(value: Record<string, unknown>) {
   const grant = { ...value } as GrantRecord;
+  grant.scopes = normalizeStoredScopes(value.scopes);
   grant.refreshBurstCount = normalizedRefreshCount(
     value.refreshBurstCount,
     MAX_REFRESHES_PER_BURST,
@@ -246,6 +252,23 @@ function normalizedGrant(value: Record<string, unknown>) {
     MAX_REFRESHES_PER_DAY,
   );
   return grant;
+}
+
+function normalizeStoredScopes(value: unknown) {
+  if (!Array.isArray(value)) return [MCP_SCOPE];
+  const values = new Set(value.filter((scope): scope is string => typeof scope === "string"));
+  return MCP_SCOPES.filter((scope) => values.has(scope));
+}
+
+function normalizeRequestedScopes(value: string) {
+  const values = value.trim().split(/\s+/).filter(Boolean);
+  if (!values.length || new Set(values).size !== values.length || values.some((scope) => !MCP_SCOPES.includes(scope as (typeof MCP_SCOPES)[number])) || !values.includes(MCP_SCOPE))
+    oauthError(OAuthErrorCode.InvalidScope, `Scopes must include ${MCP_SCOPE}; ${MCP_SERVER_ADMIN_SCOPE} is optional.`);
+  return MCP_SCOPES.filter((scope) => values.includes(scope));
+}
+
+function scopeText(scopes: readonly string[]) {
+  return scopes.join(" ");
 }
 
 function normalizedRefreshFamily(
@@ -378,7 +401,10 @@ function normalizeStore(value: unknown): McpOAuthStore {
       currentRefreshByFamily.set(token.familyId, token);
   }
   return {
-    clients: records("clients") as ClientRecord[],
+    clients: records("clients").map((value) => ({
+      ...(value as unknown as ClientRecord),
+      scopes: normalizeStoredScopes(value.scopes),
+    })),
     authorizationRequests: records(
       "authorizationRequests",
     ) as AuthorizationRequestRecord[],
@@ -497,6 +523,49 @@ async function readStore<T>(operation: (state: McpOAuthStore) => T) {
   const state = await oauthStore.load();
   sweep(state);
   return operation(state);
+}
+
+export async function isMcpCloudInterfaceGrantActive(
+  grantId: string,
+  userId: string,
+) {
+  const now = Date.now();
+  return readStore((state) => {
+    const grant = state.grants.find(
+      (candidate) =>
+        candidate.id === grantId &&
+        candidate.userId === String(userId) &&
+        !candidate.revokedAt &&
+        candidate.expiresAt > now,
+    );
+    if (!grant) return false;
+    const client = state.clients.find(
+      (candidate) => candidate.id === grant.clientId,
+    );
+    return Boolean(
+      client?.redirectUris.length === 1 &&
+        client.redirectUris[0] === CLOUD_INTERFACE_REDIRECT_URI,
+    );
+  });
+}
+
+export async function findActiveMcpCloudInterfaceGrantId(
+  clientId: string,
+  userId: string,
+) {
+  const now = Date.now();
+  return readStore((state) => {
+    const client = state.clients.find((candidate) => candidate.id === clientId);
+    if (
+      client?.redirectUris.length !== 1 ||
+      client.redirectUris[0] !== CLOUD_INTERFACE_REDIRECT_URI
+    ) return null;
+    return state.grants.find(
+      (grant) => grant.clientId === clientId &&
+        grant.userId === String(userId) &&
+        !grant.revokedAt && grant.expiresAt > now,
+    )?.id ?? null;
+  });
 }
 
 function hmac(namespace: string, value: string) {
@@ -823,11 +892,9 @@ export async function registerMcpOAuthClient(
       OAuthErrorCode.InvalidClientMetadata,
       "application_type must be native or web.",
     );
-  if (value.scope !== undefined && value.scope !== MCP_SCOPE)
-    oauthError(
-      OAuthErrorCode.InvalidScope,
-      `The supported scope is ${MCP_SCOPE}.`,
-    );
+  const registeredScopes = value.scope === undefined
+    ? [MCP_SCOPE]
+    : normalizeRequestedScopes(String(value.scope));
 
   const clientName = normalizedClientName(value.client_name);
   const now = Date.now();
@@ -858,6 +925,7 @@ export async function registerMcpOAuthClient(
       id: `pnl_client_${randomUUID()}`,
       clientName,
       redirectUris,
+      scopes: registeredScopes,
       createdAt: now,
     };
     state.clients.push(record);
@@ -874,7 +942,7 @@ export async function registerMcpOAuthClient(
     grant_types: [...grantTypes],
     response_types: ["code"],
     token_endpoint_auth_method: "none",
-    scope: MCP_SCOPE,
+    scope: scopeText(registeredScopes),
   };
 }
 
@@ -947,8 +1015,14 @@ export async function validateMcpAuthorizationRequest(
       OAuthErrorCode.UnsupportedResponseType,
       "Only the authorization code response type is supported.",
     );
-  if (scope !== MCP_SCOPE)
-    fail(OAuthErrorCode.InvalidScope, `The supported scope is ${MCP_SCOPE}.`);
+  let scopes: string[];
+  try { scopes = normalizeRequestedScopes(scope); }
+  catch (error) {
+    if (error instanceof McpOAuthError) fail(error.code, error.message);
+    throw error;
+  }
+  if (scopes.some((scope) => !client.scopes.includes(scope)))
+    fail(OAuthErrorCode.InvalidScope, "The OAuth client did not register the requested scopes.");
   if (resource !== urls.resource)
     fail(
       OAuthErrorCode.InvalidTarget,
@@ -965,7 +1039,7 @@ export async function validateMcpAuthorizationRequest(
     clientName: client.clientName,
     redirectUri,
     resource,
-    scope,
+    scope: scopeText(scopes),
     codeChallenge,
     state,
   };
@@ -1145,14 +1219,19 @@ export async function completeMcpAuthorization(
         clientId: request.clientId,
         clientName: request.clientName,
         ...identity,
+        scopes: normalizeRequestedScopes(request.scope),
         createdAt: now,
         expiresAt: now + GRANT_LIFETIME_MS,
       };
       state.grants.push(grant);
     } else {
+      const nextScopes = normalizeRequestedScopes(request.scope);
+      if (scopeText(normalizeStoredScopes(grant.scopes)) !== scopeText(nextScopes))
+        revokeGrantTokens(state, grant.id, now);
       grant.username = identity.username;
       grant.clientName = request.clientName;
       grant.expiresAt = now + GRANT_LIFETIME_MS;
+      grant.scopes = nextScopes;
     }
     const code = createOpaqueToken("code");
     state.authorizationCodes.push({
@@ -1268,13 +1347,14 @@ function issueTokenPair(
 
 function tokenResponse(
   tokens: ReturnType<typeof issueTokenPair>,
+  scopes: readonly string[],
 ): McpTokenResponse {
   return {
     access_token: tokens.accessToken,
     token_type: "Bearer",
     expires_in: tokens.expiresIn,
     refresh_token: tokens.refreshToken,
-    scope: MCP_SCOPE,
+    scope: scopeText(scopes),
   };
 }
 
@@ -1305,11 +1385,7 @@ async function exchangeAuthorizationCode(
       OAuthErrorCode.InvalidTarget,
       "The resource must match this Panelavo MCP server.",
     );
-  if (requestedScope !== undefined && requestedScope !== MCP_SCOPE)
-    oauthError(
-      OAuthErrorCode.InvalidScope,
-      `The supported scope is ${MCP_SCOPE}.`,
-    );
+  const requestedScopes = requestedScope === undefined ? undefined : normalizeRequestedScopes(requestedScope);
   const now = Date.now();
   return mutateStore((state) => {
     const client = state.clients.find((candidate) => candidate.id === clientId);
@@ -1350,8 +1426,12 @@ async function exchangeAuthorizationCode(
     // A fresh authorization for the same connection replaces older bearer
     // material, preventing one UI connection from hiding multiple live grants.
     revokeGrantTokens(state, grant.id, now);
+    const scopes = normalizeStoredScopes(grant.scopes);
+    if (requestedScopes && scopeText(requestedScopes) !== scopeText(scopes))
+      oauthError(OAuthErrorCode.InvalidScope, "The token request cannot change the approved scopes.");
     return tokenResponse(
-      issueTokenPair(state, grant, randomUUID(), resource, [MCP_SCOPE], now),
+      issueTokenPair(state, grant, randomUUID(), resource, scopes, now),
+      scopes,
     );
   });
 }
@@ -1417,11 +1497,7 @@ async function exchangeRefreshToken(
       "The resource must match this Panelavo MCP server.",
     );
   const requestedScope = optionalOne(params, "scope");
-  if (requestedScope !== undefined && requestedScope !== MCP_SCOPE)
-    oauthError(
-      OAuthErrorCode.InvalidScope,
-      `The supported scope is ${MCP_SCOPE}.`,
-    );
+  const requestedScopes = requestedScope === undefined ? undefined : normalizeRequestedScopes(requestedScope);
   const now = Date.now();
   const outcome = await mutateStore((state) => {
     const client = state.clients.find((candidate) => candidate.id === clientId);
@@ -1476,6 +1552,9 @@ async function exchangeRefreshToken(
       (candidate) => candidate.id !== refresh.id,
     );
     client.lastUsedAt = now;
+    const scopes = normalizeStoredScopes(grant.scopes);
+    if (requestedScopes && scopeText(requestedScopes) !== scopeText(scopes))
+      oauthError(OAuthErrorCode.InvalidScope, "A refresh cannot expand or change the approved scopes.");
     return {
       replay: false as const,
       response: tokenResponse(
@@ -1484,9 +1563,10 @@ async function exchangeRefreshToken(
           grant,
           refresh.familyId,
           resource,
-          [MCP_SCOPE],
+          scopes,
           now,
         ),
+        scopes,
       ),
     };
   });

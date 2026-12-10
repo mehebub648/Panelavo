@@ -66,6 +66,35 @@ function response(data: unknown = initialData, success = true) {
 }
 
 describe("File Manager safety", () => {
+  it("keeps read-only users in a non-interactive folder snapshot", () => {
+    render(
+      <FileManager
+        domain="example.test"
+        initialData={initialData}
+        canWrite={false}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Upload" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "New file" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Read-only access shows this folder snapshot/),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Open" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Refresh" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Actions for settings.txt" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("reports succeeded, failed and skipped uploads separately and keeps failed names retryable", async () => {
     class Reader {
       result: string | null = null;
@@ -87,7 +116,7 @@ describe("File Manager safety", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const { container } = render(
-      <FileManager domain="example.test" initialData={initialData} />,
+      <FileManager domain="example.test" initialData={initialData} canWrite />,
     );
     const good = new File(["ok"], "good.txt");
     const unreadable = new File(["bad"], "unreadable.txt");
@@ -117,7 +146,9 @@ describe("File Manager safety", () => {
       return response();
     });
     vi.stubGlobal("fetch", fetchMock);
-    render(<FileManager domain="example.test" initialData={initialData} />);
+    render(
+      <FileManager domain="example.test" initialData={initialData} canWrite />,
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     const editor = await screen.findByRole("textbox", {
@@ -178,7 +209,9 @@ describe("File Manager safety", () => {
       "fetch",
       vi.fn(async () => response({ content: "original" })),
     );
-    render(<FileManager domain="example.test" initialData={initialData} />);
+    render(
+      <FileManager domain="example.test" initialData={initialData} canWrite />,
+    );
     const open = screen.getByRole("button", { name: "Open" });
     const actions = screen.getByRole("button", {
       name: "Actions for settings.txt",
@@ -194,6 +227,26 @@ describe("File Manager safety", () => {
     expect(
       screen.getAllByRole("button", { name: "Open" }).length,
     ).toBeGreaterThan(1);
+  });
+
+  it("uses the connected server API base for remote file operations", async () => {
+    const fetchMock = vi.fn(async () => response({ content: "remote" }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <FileManager
+        domain="example.test"
+        initialData={initialData}
+        canWrite
+        apiBase="/api/fleet/servers/server-1/proxy"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    await screen.findByRole("dialog", { name: "Edit settings.txt" });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/fleet/servers/server-1/proxy/api/sites/example.test/sections/file-manager",
+      expect.any(Object),
+    );
   });
 
   it("confirms a dirty same-origin route change and continues the original link after discard", async () => {
@@ -215,7 +268,7 @@ describe("File Manager safety", () => {
         <a href="#section" onClick={hashContinued}>
           Same-page section
         </a>
-        <FileManager domain="example.test" initialData={initialData} />
+        <FileManager domain="example.test" initialData={initialData} canWrite />
       </div>,
     );
     fireEvent.click(screen.getByRole("button", { name: "Open" }));

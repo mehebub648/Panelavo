@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="${ROOT}/scripts/self-update.sh"
+BOOT_RECOVERY="${ROOT}/scripts/panelavo-update-recover"
 TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "${TEST_DIR}"' EXIT
 
@@ -20,10 +21,14 @@ make_fixture() {
   printf 'runtime\n' > "${fixture}/app/.data/runtime.txt"
   printf 'git\n' > "${fixture}/app/.git/HEAD"
   printf '{"version":"1.0.0"}\n' > "${fixture}/app/.data/previous-release/package.json"
+  printf 'module.exports={}\n' > "${fixture}/app/.data/previous-release/ecosystem.config.js"
+  printf 'lockfileVersion: 9\n' > "${fixture}/app/.data/previous-release/pnpm-lock.yaml"
   printf 'old\n' > "${fixture}/app/.data/previous-release/release.txt"
   printf '{"status":"reloading","installedCommit":"old-commit","remoteCommit":"new-commit"}\n' > "${fixture}/app/.data/update-state.json"
   printf '#!/usr/bin/env bash\nif [ "$1" = pid ]; then printf "200\\n"; else exit "${PM2_TEST_EXIT:-0}"; fi\n' > "${fixture}/bin/pm2"
   chmod 755 "${fixture}/bin/pm2"
+  printf '#!/usr/bin/env bash\nprintf "{\\"status\\":\\"ready\\"}\\n"\n' > "${fixture}/bin/curl"
+  chmod 755 "${fixture}/bin/curl"
 }
 
 (
@@ -141,6 +146,53 @@ make_fixture() {
   fi
   [ -d "${RECOVERY_DIR}" ] || exit 1
   STATE_FILE="${STATE_FILE}" JOURNAL="${RECOVERY_JOURNAL}" node -e 'const fs=require("node:fs"); const s=JSON.parse(fs.readFileSync(process.env.STATE_FILE,"utf8")); const j=JSON.parse(fs.readFileSync(process.env.JOURNAL,"utf8")); if(s.status!=="failed"||s.recoveryStatus!=="recovery_failed"||!s.recoveryError||j.status!=="recovery_failed")process.exit(1)'
+)
+
+(
+  fixture="${TEST_DIR}/boot-recovery"
+  make_fixture "${fixture}"
+  printf '{"status":"activating","targetCommit":"new-commit","previousCommit":"old-commit"}\n' > "${fixture}/app/.data/update-recovery.json"
+  PANEL_DATA_DIR="${fixture}/app/.data" "${BASH_BIN:-bash}" "${BOOT_RECOVERY}" prepare "${fixture}/app"
+  [ "$(cat "${fixture}/app/release.txt")" = old ] || exit 1
+  [ "$(cat "${fixture}/app/.env.local")" = secret ] || exit 1
+  [ "$(cat "${fixture}/app/.data/runtime.txt")" = runtime ] || exit 1
+  [ "$(cat "${fixture}/app/.git/HEAD")" = git ] || exit 1
+  PANEL_DATA_DIR="${fixture}/app/.data" PANELAVO_RECOVERY_CURL_BIN="${fixture}/bin/curl" PANELAVO_RECOVERY_ATTEMPTS=1 \
+    "${BASH_BIN:-bash}" "${BOOT_RECOVERY}" verify "${fixture}/app"
+  JOURNAL="${fixture}/app/.data/update-recovery.json" STATE_FILE="${fixture}/app/.data/update-state.json" node -e 'const fs=require("node:fs"),j=JSON.parse(fs.readFileSync(process.env.JOURNAL,"utf8")),s=JSON.parse(fs.readFileSync(process.env.STATE_FILE,"utf8"));if(j.status!=="recovered"||s.recoveryStatus!=="recovered"||s.installedCommit!=="old-commit"||s.currentVersion!=="1.0.0")process.exit(1)'
+  [ -d "${fixture}/app/.data/previous-release" ] || exit 1
+)
+
+(
+  fixture="${TEST_DIR}/completed-before-journal"
+  make_fixture "${fixture}"
+  printf '{"status":"activating","targetCommit":"new-commit","previousCommit":"old-commit"}\n' > "${fixture}/app/.data/update-recovery.json"
+  printf '{"status":"complete","installedCommit":"new-commit"}\n' > "${fixture}/app/.data/update-state.json"
+  PANEL_DATA_DIR="${fixture}/app/.data" "${BASH_BIN:-bash}" "${BOOT_RECOVERY}" prepare "${fixture}/app"
+  [ "$(cat "${fixture}/app/release.txt")" = new ] || exit 1
+  JOURNAL="${fixture}/app/.data/update-recovery.json" node -e 'const fs=require("node:fs"),j=JSON.parse(fs.readFileSync(process.env.JOURNAL,"utf8"));if(j.status!=="complete")process.exit(1)'
+)
+
+(
+  fixture="${TEST_DIR}/missing-active-manifest"
+  make_fixture "${fixture}"
+  rm "${fixture}/app/package.json"
+  printf '{"status":"prepared","targetCommit":"new-commit","previousCommit":"old-commit"}\n' > "${fixture}/app/.data/update-recovery.json"
+  PANEL_DATA_DIR="${fixture}/app/.data" "${BASH_BIN:-bash}" "${BOOT_RECOVERY}" prepare "${fixture}/app"
+  [ -f "${fixture}/app/package.json" ] && [ "$(cat "${fixture}/app/release.txt")" = old ] || exit 1
+  PANEL_DATA_DIR="${fixture}/app/.data" PANELAVO_RECOVERY_CURL_BIN="${fixture}/bin/curl" PANELAVO_RECOVERY_ATTEMPTS=1 \
+    "${BASH_BIN:-bash}" "${BOOT_RECOVERY}" verify "${fixture}/app"
+  JOURNAL="${fixture}/app/.data/update-recovery.json" node -e 'const fs=require("node:fs"),j=JSON.parse(fs.readFileSync(process.env.JOURNAL,"utf8"));if(j.status!=="recovered")process.exit(1)'
+)
+
+(
+  fixture="${TEST_DIR}/invalid-boot-journal"
+  make_fixture "${fixture}"
+  printf '{"status":"unknown","marker":"keep"}\n' > "${fixture}/app/.data/update-recovery.json"
+  before="$(cat "${fixture}/app/.data/update-recovery.json")"
+  code=0
+  PANEL_DATA_DIR="${fixture}/app/.data" "${BASH_BIN:-bash}" "${BOOT_RECOVERY}" prepare "${fixture}/app" || code=$?
+  [ "${code}" -ne 0 ] && [ "$(cat "${fixture}/app/.data/update-recovery.json")" = "${before}" ] || exit 1
 )
 
 echo "Self-update readiness, completion, recovery, and preservation checks passed."

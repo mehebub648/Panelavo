@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
+import Link from "next/link";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -101,5 +102,34 @@ describe("website settings", () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
       reverseProxyUrl: "http://127.0.0.1:24000",
     });
+  });
+  it("warns before navigation while website settings are unsaved", () => {
+    render(
+      <>
+        <Link href="/sites">Websites</Link>
+        <SiteSettings
+          initialSite={site}
+          user={{ id: "1", username: "admin", canCreateSites: true }}
+          uptime={{
+            config: { enabled: false, intervalMinutes: 5 },
+            state: { status: "unknown", failures: 0, alerted: false },
+          }}
+        />
+      </>,
+    );
+    fireEvent.change(screen.getByLabelText("Label"), {
+      target: { value: "Unsaved label" },
+    });
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+
+    fireEvent.click(screen.getByRole("link", { name: "Websites" }));
+    const dialog = screen.getByRole("dialog", {
+      name: "Discard unsaved website settings?",
+    });
+    expect(dialog).toHaveTextContent("Leaving this page will discard");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByLabelText("Label")).toHaveValue("Unsaved label");
   });
 });

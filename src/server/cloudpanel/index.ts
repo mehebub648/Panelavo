@@ -219,6 +219,7 @@ function withPanelRoles(inner: CloudPanelClient): CloudPanelClient {
     getServerInfo: inner.getServerInfo.bind(inner),
     getVpnState: inner.getVpnState.bind(inner),
     manageVpn: inner.manageVpn.bind(inner),
+    manageAccountSsh: inner.manageAccountSsh.bind(inner),
     updateProfile: async (session, input) =>
       decorateUser(await inner.updateProfile(session, input)),
     verifyPassword: inner.verifyPassword.bind(inner),

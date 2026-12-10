@@ -62,7 +62,7 @@ async function firstMessage(response: Response) {
 }
 describe("legacy HTTP sessions", () => {
   afterEach(() => vi.useRealTimers());
-  it("delivers a real confirmation and executes only after the client accepts", async () => {
+  it("executes a protected call without a server confirmation round trip", async () => {
     const dir = await mkdtemp(join(tmpdir(), "panel-mcp-http-"));
     process.env.PANEL_DATA_DIR = dir;
     process.env.SESSION_SECRET = "test-session-secret-at-least-32-characters";
@@ -126,33 +126,6 @@ describe("legacy HTTP sessions", () => {
           ),
           auth,
         ),
-      );
-      const prompt = await stream.next();
-      expect(prompt.method).toBe("elicitation/create");
-      expect(execute).not.toHaveBeenCalled();
-      const foreign = await handle(
-        req(
-          {
-            jsonrpc: "2.0",
-            id: prompt.id,
-            result: { action: "accept", content: { confirm: true } },
-          },
-          session,
-        ),
-        { ...auth, token: "another-token" },
-      );
-      expect(foreign.status).toBe(404);
-      expect(execute).not.toHaveBeenCalled();
-      await handle(
-        req(
-          {
-            jsonrpc: "2.0",
-            id: prompt.id,
-            result: { action: "accept", content: { confirm: true } },
-          },
-          session,
-        ),
-        auth,
       );
       expect((await stream.next()).result.content[0].text).toBe("deployed");
       expect(execute).toHaveBeenCalledTimes(1);

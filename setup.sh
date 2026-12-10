@@ -158,7 +158,7 @@ log "Detected ${PRETTY_NAME} — CloudPanel DB engine: ${DB_ENGINE}"
 # ---------------------------------------------------------------------------
 log "Installing base packages ..."
 apt-get update -y
-apt-get install -y curl wget sudo ca-certificates rsync openssl git acl uidmap dbus-user-session slirp4netns unattended-upgrades
+apt-get install -y curl wget sudo ca-certificates rsync openssl git python3 acl uidmap dbus-user-session slirp4netns unattended-upgrades
 
 # Security updates install through the OS-maintained mechanism. Reboots remain
 # an operator decision so a package update cannot unexpectedly stop websites.
@@ -929,6 +929,13 @@ log "Private database gateway provisioned for *.${DATABASE_GATEWAY_SUFFIX}."
 # ---------------------------------------------------------------------------
 BROKER_ROOT="/usr/local/libexec/panelavo"
 BROKER_PATH="${BROKER_ROOT}/panelavo-broker"
+PANELAVO_CLOUD_SSH_GATE="${BROKER_ROOT}/panelavo-cloud-ssh"
+PANELAVO_ACCOUNT_SSH_GATE="${BROKER_ROOT}/panelavo-account-ssh"
+UPDATE_RECOVERY_HELPER="${BROKER_ROOT}/panelavo-update-recover"
+PANELAVO_CLOUD_SSH_KEYS="/etc/ssh/panelavo-cloud-keys"
+PANELAVO_CLOUD_SSH_USER="panelavo-cloud"
+PANELAVO_CLOUD_SSH_HOME="/var/lib/panelavo/cloud-ssh"
+PANELAVO_CLOUD_SSH_DROPIN="/etc/ssh/sshd_config.d/00-panelavo-cloud.conf"
 BROKER_PROTOCOL_VERSION="$(node -p "require('${SRC_DIR}/package.json').panelavo.brokerProtocolVersion")"
 SUDOERS_FILE="/etc/sudoers.d/zz-panelavo-${SITE_USER}"
 BOUNDARY_SUDOERS_FILE="/etc/sudoers.d/zz-panelavo-cloudpanel-boundary"
@@ -937,10 +944,89 @@ LEGACY_SUDOERS_FILE="/etc/sudoers.d/panelavo-${SITE_USER}"
 # Root must never execute the site-user-owned bridge from the deployed tree.
 php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-vpn >/dev/null \
   || die "The CloudPanel broker failed its non-mutating VPN self-test."
+php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-account-ssh >/dev/null \
+  || die "The CloudPanel broker failed its non-mutating Unix account SSH self-test."
 install -d -o root -g root -m 0755 "${BROKER_ROOT}"
 install -d -o root -g root -m 0700 /var/lib/panelavo/rootless-migrations
+install -d -o root -g root -m 0700 /var/lib/panelavo/operations
 install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-broker" "${BROKER_PATH}"
 install -o root -g root -m 0644 "${SRC_DIR}/scripts/cloudpanel-bridge.php" "${BROKER_ROOT}/cloudpanel-bridge.php"
+install -o root -g root -m 0644 "${SRC_DIR}/scripts/cloud-ssh-gate.py" "${BROKER_ROOT}/cloud-ssh-gate.py"
+install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-cloud-ssh" "${PANELAVO_CLOUD_SSH_GATE}"
+install -o root -g root -m 0644 "${SRC_DIR}/scripts/account-ssh-gate.py" "${BROKER_ROOT}/account-ssh-gate.py"
+install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-account-ssh" "${PANELAVO_ACCOUNT_SSH_GATE}"
+install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-update-recover" "${UPDATE_RECOVERY_HELPER}"
+install -d -o root -g root -m 0700 /var/lib/panelavo/account-ssh
+install -d -o root -g root -m 0755 "${PANELAVO_CLOUD_SSH_KEYS}"
+if [ ! -e "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" ]; then
+  install -o root -g root -m 0644 /dev/null "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys"
+fi
+[ -f "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" ] && [ ! -L "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" ] \
+  || die "The Panelavo Cloud SSH key file must be a regular root-owned file."
+chown root:root "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys"
+chmod 0644 "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys"
+
+if ! id "${PANELAVO_CLOUD_SSH_USER}" >/dev/null 2>&1; then
+  useradd --system --user-group --home-dir "${PANELAVO_CLOUD_SSH_HOME}" --no-create-home \
+    --shell "${PANELAVO_CLOUD_SSH_GATE}" "${PANELAVO_CLOUD_SSH_USER}"
+fi
+[ "$(id -u "${PANELAVO_CLOUD_SSH_USER}")" -ne 0 ] || die "The Panelavo Cloud SSH transport user must not be root."
+usermod --home "${PANELAVO_CLOUD_SSH_HOME}" --shell "${PANELAVO_CLOUD_SSH_GATE}" \
+  --password '*' --groups '' "${PANELAVO_CLOUD_SSH_USER}"
+install -d -o root -g root -m 0755 "${PANELAVO_CLOUD_SSH_HOME}"
+
+# Cloud-held keys authenticate only the dedicated transport user. Its root-owned
+# login shell accepts a fixed authorization id and forwards one-use command
+# nonces to Panelavo; it never starts a site-user shell or reads site-user startup
+# files. Validate the complete SSH configuration and roll back before reload.
+SSHD_BIN="$(command -v sshd || true)"
+[ -n "${SSHD_BIN}" ] || die "OpenSSH server is required for optional Panelavo Cloud SSH access."
+install -d -o root -g root -m 0755 /etc/ssh/sshd_config.d
+CLOUD_SSH_DROPIN_BACKUP="$(mktemp)"
+CLOUD_SSH_DROPIN_EXISTED=0
+if [ -f "${PANELAVO_CLOUD_SSH_DROPIN}" ]; then
+  cp "${PANELAVO_CLOUD_SSH_DROPIN}" "${CLOUD_SSH_DROPIN_BACKUP}"
+  CLOUD_SSH_DROPIN_EXISTED=1
+fi
+cat > "${PANELAVO_CLOUD_SSH_DROPIN}" <<EOF
+# Root-owned command-only transport. Target site users never receive this key.
+Match User ${PANELAVO_CLOUD_SSH_USER}
+    AuthorizedKeysFile ${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys
+    PubkeyAuthentication yes
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    PermitTTY no
+    DisableForwarding yes
+    X11Forwarding no
+    PermitUserRC no
+Match all
+EOF
+chmod 0644 "${PANELAVO_CLOUD_SSH_DROPIN}"
+chown root:root "${PANELAVO_CLOUD_SSH_DROPIN}"
+if ! "${SSHD_BIN}" -t \
+  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fq "authorizedkeysfile ${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" \
+  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fq 'passwordauthentication no' \
+  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fq 'permittty no'; then
+  if [ "${CLOUD_SSH_DROPIN_EXISTED}" -eq 1 ]; then
+    install -o root -g root -m 0644 "${CLOUD_SSH_DROPIN_BACKUP}" "${PANELAVO_CLOUD_SSH_DROPIN}"
+  else
+    rm -f "${PANELAVO_CLOUD_SSH_DROPIN}"
+  fi
+  rm -f "${CLOUD_SSH_DROPIN_BACKUP}"
+  die "OpenSSH rejected the optional Panelavo Cloud SSH key path; the previous configuration was restored."
+fi
+if ! systemctl reload ssh; then
+  if [ "${CLOUD_SSH_DROPIN_EXISTED}" -eq 1 ]; then
+    install -o root -g root -m 0644 "${CLOUD_SSH_DROPIN_BACKUP}" "${PANELAVO_CLOUD_SSH_DROPIN}"
+  else
+    rm -f "${PANELAVO_CLOUD_SSH_DROPIN}"
+  fi
+  "${SSHD_BIN}" -t && systemctl reload ssh || true
+  rm -f "${CLOUD_SSH_DROPIN_BACKUP}"
+  die "OpenSSH could not reload the optional Panelavo Cloud SSH configuration; the previous configuration was restored."
+fi
+rm -f "${CLOUD_SSH_DROPIN_BACKUP}"
 
 BOUNDARY_SUDOERS_TEMP="$(mktemp)"
 cat > "${BOUNDARY_SUDOERS_TEMP}" <<'EOF'
@@ -1056,6 +1142,14 @@ sudo -u "${SITE_USER}" bash -c "cd '${SITE_ROOT}' && export PATH=/usr/local/bin:
 # systemd unit so the PM2 process list survives reboots.
 env PATH="/usr/local/bin:${PATH}" /usr/local/bin/pm2 startup systemd -u "${SITE_USER}" --hp "/home/${SITE_USER}" >/dev/null
 sudo -u "${SITE_USER}" /usr/local/bin/pm2 save >/dev/null
+install -d -o root -g root -m 0755 "/etc/systemd/system/pm2-${SITE_USER}.service.d"
+cat > "/etc/systemd/system/pm2-${SITE_USER}.service.d/panelavo-update-recovery.conf" <<EOF
+[Service]
+TimeoutStartSec=300
+ExecStartPre=${UPDATE_RECOVERY_HELPER} prepare ${SITE_ROOT}
+ExecStartPost=${UPDATE_RECOVERY_HELPER} verify ${SITE_ROOT}
+EOF
+systemctl daemon-reload
 
 # Bound Panelavo and PM2 logs automatically. Hosted-site container logs are
 # bounded separately when each private rootless daemon is initialized.
@@ -1260,6 +1354,20 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 [ "${HEALTH}" = "ok" ] || die "panelavo did not become ready on its private port ${APP_PORT} — setup is incomplete; check 'pm2 logs panelavo' as ${SITE_USER}."
+sudo -u "${SITE_USER}" env RECOVERY_JOURNAL="${SITE_ROOT}/.data/update-recovery.json" node <<'NODE'
+const fs = require('node:fs');
+try {
+  const journal = JSON.parse(fs.readFileSync(process.env.RECOVERY_JOURNAL, 'utf8'));
+  if (!['complete', 'recovered'].includes(journal.status)) {
+    journal.status = 'recovered';
+    journal.resolution = 'trusted-setup';
+    journal.updatedAt = new Date().toISOString();
+    const temporary = `${process.env.RECOVERY_JOURNAL}.setup-${process.pid}`;
+    fs.writeFileSync(temporary, JSON.stringify(journal), { mode: 0o600 });
+    fs.renameSync(temporary, process.env.RECOVERY_JOURNAL);
+  }
+} catch {}
+NODE
 
 cat <<EOF
 
@@ -1267,6 +1375,7 @@ cat <<EOF
  panelavo setup complete
 ============================================================
  Panel address:      ${PANEL_URL}
+ Panelavo Cloud:     https://panelavo.cloud/connect?server=${PANEL_URL}
  Database manager:   $([ "${DB_MANAGER_PROVISIONED}" = "true" ] && echo "https://${DB_MANAGER_DOMAIN}" || echo "(not provisioned)")
  Database endpoints: *.${DATABASE_GATEWAY_SUFFIX} (ports 43000-43255, TLS required)
  Recovery tunnel:   ssh -L ${APP_PORT}:127.0.0.1:${APP_PORT} root@${SERVER_IP}

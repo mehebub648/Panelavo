@@ -128,12 +128,30 @@ export const operationFixCommands = [
   "install-composer",
 ] as const;
 
-const fixOperationSchema = z
+// Native browser grants stay out of the MCP/public fix catalog above.
+const socketRequest = z.string().regex(/^[a-f0-9]{64}$/);
+const socketFixOperationSchema = z
   .object({
     action: z.literal("fix"),
-    fix: z.enum(operationFixCommands),
+    fix: z.literal("authorize-rootless-socket"),
+    socketRequest,
   })
   .strict();
+
+const ordinaryFixCommands = [
+  ...operationFixCommands,
+  "revoke-rootless-socket",
+] as const;
+
+const fixOperationSchema = z.union([
+  socketFixOperationSchema,
+  z
+    .object({
+      action: z.literal("fix"),
+      fix: z.enum(ordinaryFixCommands),
+    })
+    .strict(),
+]);
 
 export const operationsRequestSchema = z.union([
   runOperationSchema,
@@ -202,6 +220,7 @@ export const backupRequestSchema = z.union([
       scope: z.enum(["all", "files", "databases"]).optional(),
     })
     .strict(),
+  z.object({ action: z.literal("recover"), id: backupId }).strict(),
 ]);
 
 export type BackupRequest = z.infer<typeof backupRequestSchema>;

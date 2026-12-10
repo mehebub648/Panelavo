@@ -1,6 +1,6 @@
 {
   "name": "panelavo",
-  "version": "0.1.184",
+  "version": "0.1.211",
   "private": true,
   "engines": {
     "node": ">=20.9.0"
@@ -13,12 +13,13 @@
     "audit": "pnpm audit --prod --audit-level moderate",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:cloud": "pnpm --dir apps/registry test"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1114.0",
-    "@modelcontextprotocol/client": "2.2.0",
-    "@modelcontextprotocol/server": "2.2.0",
+    "@modelcontextprotocol/client": "2.3.0",
+    "@modelcontextprotocol/server": "2.3.0",
     "@monaco-editor/react": "^4.7.0",
     "@radix-ui/react-dropdown-menu": "^2.1.15",
     "@radix-ui/react-slot": "^1.2.3",
@@ -26,8 +27,8 @@
     "clsx": "^2.1.1",
     "lucide-react": "^0.525.0",
     "monaco-editor": "^0.55.1",
-    "next": "15.5.27",
-    "nodemailer": "10.0.9",
+    "next": "15.5.28",
+    "nodemailer": "10.0.10",
     "qrcode": "1.5.4",
     "react": "19.1.0",
     "react-dom": "19.1.0",
@@ -46,7 +47,7 @@
     "@types/react-dom": "^19.1.6",
     "autoprefixer": "^10.4.21",
     "eslint": "^8.57.1",
-    "eslint-config-next": "15.5.27",
+    "eslint-config-next": "15.5.28",
     "jsdom": "^26.1.0",
     "postcss": "^8.5.23",
     "prettier": "^3.5.3",
@@ -57,7 +58,7 @@
   },
   "pnpm": {
     "overrides": {
-      "dompurify": "3.4.16",
+      "dompurify": "3.4.17",
       "nanoid": "3.3.18",
       "postcss": "8.5.23",
       "sharp": "0.35.5",
@@ -66,7 +67,7 @@
   },
   "packageManager": "pnpm@10.12.1",
   "panelavo": {
-    "brokerProtocolVersion": 31,
+    "brokerProtocolVersion": 35,
     "fleetProtocolVersion": 1
   }
 }

@@ -11,6 +11,9 @@ import { Brand } from "@/components/brand";
 import { LoginForm } from "@/components/auth/login-form";
 import { getSession } from "@/server/auth/session";
 import { normalizeMcpAuthorizeReturnTo } from "@/server/mcp/oauth";
+import { cookies } from "next/headers";
+import { CLOUD_INTERFACE_CONTEXT_COOKIE } from "@/lib/cloud-interface-cookie";
+import { resolveCloudInterfaceContext } from "@/server/cloud-interface/context";
 
 export const metadata: Metadata = { title: "Sign in" };
 
@@ -20,9 +23,15 @@ export default async function LoginPage({
   searchParams: Promise<{ reason?: string; returnTo?: string | string[] }>;
 }) {
   const session = await getSession({ allowPending: true });
+  const jar = await cookies();
+  const cloudContext = await resolveCloudInterfaceContext(
+    jar.get(CLOUD_INTERFACE_CONTEXT_COOKIE)?.value,
+  );
   const query = await searchParams;
   const reason = query.reason;
-  const returnTo = normalizeMcpAuthorizeReturnTo(query.returnTo);
+  const returnTo = query.returnTo === "/profile"
+    ? "/profile"
+    : normalizeMcpAuthorizeReturnTo(query.returnTo);
   if (session?.record.user) redirect(returnTo ?? "/sites");
   return (
     <main className="min-h-screen bg-white lg:grid lg:grid-cols-[1.04fr_.96fr]">
@@ -96,9 +105,16 @@ export default async function LoginPage({
               Your session expired. Sign in to continue.
             </div>
           )}
+          {reason === "panelavo-mfa" && (
+            <div className="mb-5 flex gap-2 rounded-lg border border-cyan-200 bg-cyan-50 px-3.5 py-3 text-sm text-cyan-900">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
+              Verify this local account to finish Panelavo login.
+            </div>
+          )}
           <LoginForm
             initialTwoFactor={Boolean(session?.record.twoFactorPending)}
             returnTo={returnTo}
+            cloudContextId={cloudContext?.id}
           />
         </div>
       </section>

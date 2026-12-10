@@ -1,12 +1,145 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createdSiteFromBridge,
+  LiveCloudPanelClient,
   privilegedErrorMessage,
   siteUpdateErrorMessage,
   siteSectionBridgeError,
   siteSectionTimeout,
   vpnBridgeError,
 } from "./live-client";
+
+describe("managed account SSH authority", () => {
+  const session = {
+    cookies: {},
+    usernameHint: "mukut",
+    userId: "1",
+    cliAuthenticated: true,
+  };
+  const target = {
+    username: "root",
+    uid: 0,
+    gid: 0,
+    home: "/root",
+    shell: "/bin/bash",
+    hostKey: "ssh-ed25519 test",
+    hostKeyFingerprint: "SHA256:test",
+  };
+
+  it("accepts the live raw CloudPanel admin role before calling the broker", async () => {
+    const client = new LiveCloudPanelClient();
+    const current = vi.spyOn(client, "getCurrentUser").mockResolvedValue({
+      id: "1",
+      username: "mukut",
+      role: "admin",
+      canCreateSites: true,
+      status: true,
+    });
+    const bridge = vi
+      .spyOn(
+        client as unknown as {
+          bridge: (input: unknown) => Promise<unknown>;
+        },
+        "bridge",
+      )
+      .mockResolvedValue({ ok: true, data: target });
+
+    await expect(
+      client.manageAccountSsh(session, {
+        action: "inspect",
+        targetUnixUser: "root",
+      }),
+    ).resolves.toEqual(target);
+    expect(current).toHaveBeenCalledWith(session);
+    expect(bridge).toHaveBeenCalledWith({
+      action: "account-ssh",
+      username: "mukut",
+      operation: { action: "inspect", targetUnixUser: "root" },
+    });
+  });
+
+  it.each([
+    { role: "user" as const, status: true },
+    { role: "site-manager" as const, status: true },
+    { role: "admin" as const, status: false },
+  ])("rejects a non-Super-Admin live identity", async (identity) => {
+    const client = new LiveCloudPanelClient();
+    vi.spyOn(client, "getCurrentUser").mockResolvedValue({
+      id: "1",
+      username: "mukut",
+      canCreateSites: true,
+      ...identity,
+    });
+    const bridge = vi.spyOn(
+      client as unknown as { bridge: (input: unknown) => Promise<unknown> },
+      "bridge",
+    );
+
+    await expect(
+      client.manageAccountSsh(session, {
+        action: "inspect",
+        targetUnixUser: "root",
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+    expect(bridge).not.toHaveBeenCalled();
+  });
+});
+
+describe("durable privileged operations", () => {
+  it("passes the operation UUID at the top level for every durable broker action", async () => {
+    const client = new LiveCloudPanelClient();
+    const operationId = "11111111-1111-4111-8111-111111111111";
+    vi.spyOn(
+      client as unknown as {
+        requireSiteAccess: () => Promise<{ panelAdmin: boolean }>;
+      },
+      "requireSiteAccess",
+    ).mockResolvedValue({ panelAdmin: false });
+    const bridge = vi.spyOn(
+      client as unknown as {
+        bridge: (input: Record<string, unknown>) => Promise<unknown>;
+      },
+      "bridge",
+    );
+    bridge.mockResolvedValue({ ok: true, data: {} });
+    const execution = { operationId };
+    const session = {
+      cookies: {},
+      usernameHint: "owner",
+      cliAuthenticated: true,
+    };
+
+    await client.manageSiteSection(
+      session,
+      "site.test",
+      "actions",
+      { action: "deployment" },
+      execution,
+    );
+    await client.manageSiteRelease(
+      session,
+      "site.test",
+      { action: "list" },
+      execution,
+    );
+    await client.manageSiteRecovery(
+      session,
+      "site.test",
+      { action: "diagnose-proxy" },
+      execution,
+    );
+    await client.manageSiteDatastore(
+      session,
+      "site.test",
+      { action: "inspect", driver: "lancedb", path: "data/lancedb" },
+      execution,
+    );
+
+    expect(bridge).toHaveBeenCalledTimes(4);
+    for (const [input] of bridge.mock.calls)
+      expect(input).toMatchObject({ operationId });
+  });
+});
 
 describe("createdSiteFromBridge", () => {
   it("keeps the authoritative CloudPanel site identity", () => {
@@ -57,6 +190,61 @@ describe("siteSectionTimeout", () => {
 });
 
 describe("siteSectionBridgeError", () => {
+  const rejectedRoot = {
+    ok: false,
+    code: "SITE_PATH_INVALID",
+    data: {
+      kind: "application",
+      requested: "/home/site-20006/htdocs/example.com",
+      resolved: "/home/site-20006/private/public",
+      boundary: "/home/site-20006/htdocs",
+    },
+  };
+
+  it("explains the rejected root and canonical containment boundary", () => {
+    const error = siteSectionBridgeError(rejectedRoot);
+    expect(error).toMatchObject({ code: "INVALID_REQUEST", status: 400 });
+    expect(error.message).toContain(rejectedRoot.data.requested);
+    expect(error.message).toContain(rejectedRoot.data.resolved);
+    expect(error.message).toContain(rejectedRoot.data.boundary);
+  });
+
+  it("preserves the same path diagnosis for native section reads", async () => {
+    const client = new LiveCloudPanelClient();
+    vi.spyOn(
+      client as unknown as { bridge: (input: unknown) => Promise<unknown> },
+      "bridge",
+    ).mockResolvedValue(rejectedRoot);
+    await expect(client.getSiteSection({ cookies: {}, cliAuthenticated: true, usernameHint: "owner" }, "example.com", "certificates")).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+      status: 400,
+      message: expect.stringContaining(rejectedRoot.data.resolved),
+    });
+  });
+
+  it("reports a serving-root rejection during a settings update", async () => {
+    const client = new LiveCloudPanelClient();
+    vi.spyOn(
+      client as unknown as { requireSiteAccess: () => Promise<{ panelAdmin: boolean }> },
+      "requireSiteAccess",
+    ).mockResolvedValue({ panelAdmin: false });
+    vi.spyOn(
+      client as unknown as { bridge: (input: unknown) => Promise<unknown> },
+      "bridge",
+    ).mockResolvedValue({ ...rejectedRoot, data: { ...rejectedRoot.data, kind: "serving" } });
+    await expect(client.updateSite({ cookies: {}, cliAuthenticated: true, usernameHint: "owner" }, "example.com", { rootDirectory: "example.com/public" })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+      status: 400,
+      message: expect.stringContaining("Serving root"),
+    });
+  });
+
+  it("does not expose arbitrary broker output as a path diagnosis", () => {
+    const error = siteSectionBridgeError({ ...rejectedRoot, data: { ...rejectedRoot.data, resolved: "secret output\ninvalid" }, message: "secret output" });
+    expect(error.code).toBe("INVALID_REQUEST");
+    expect(error.message).not.toContain("secret output");
+  });
+
   it("returns the file-manager upload limit", () => {
     const error = siteSectionBridgeError({
       ok: false,
