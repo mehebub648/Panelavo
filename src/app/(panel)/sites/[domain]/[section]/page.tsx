@@ -70,36 +70,39 @@ export default async function SiteSectionPage({
   const { domain: encodedDomain, section } = await params;
   if (!titles[section]) notFound();
   const domain = decodeURIComponent(encodedDomain);
-  const { session, site } = await requireAccessibleSiteOrRedirect(domain, {
-    allowDuringUpdate: true,
-  });
+  // Local metadata is read alongside the live access check; nothing renders
+  // unless that check passes.
+  const [{ session, site }, siteMeta] = await Promise.all([
+    requireAccessibleSiteOrRedirect(domain, { allowDuringUpdate: true }),
+    getSiteMeta(domain),
+  ]);
   // Project endpoints are proxy-only sites: everything operational (files,
   // databases, operations, backups, …) lives on their parent website.
-  const siteMeta = await getSiteMeta(domain);
   if (siteMeta?.parent && !SERVICE_SECTIONS.has(section)) notFound();
   const cloudPanel = getCloudPanelClient();
   const canWrite =
     session.user.canCreateSites || session.user.panelRole === "admin";
   if (section === "settings") {
-    const uptime = await getUptime(domain);
-    const applicationRootDirectory = await getSiteRootOverride(domain);
-    const label = await getSiteLabel(domain, site.id);
+    const isService = Boolean(siteMeta?.parent);
+    // Environment values are secrets: they are only loaded and rendered for
+    // users who can already manage this website's files. Project endpoints run
+    // no app of their own, so they get no environment section.
+    const [uptime, applicationRootDirectory, label, env] = await Promise.all([
+      getUptime(domain),
+      getSiteRootOverride(domain),
+      getSiteLabel(domain, site.id),
+      canWrite && !isService
+        ? cloudPanel
+            .getSiteSection(session.record.cloudPanel, domain, "env")
+            .catch(() => undefined)
+        : null,
+    ]);
     const mergedSite = {
       ...site,
       label,
       applicationRootDirectory: applicationRootDirectory ?? site.rootDirectory,
       ...(siteMeta ? { meta: siteMeta } : {}),
     };
-    const isService = Boolean(siteMeta?.parent);
-    // Environment values are secrets: they are only loaded and rendered for
-    // users who can already manage this website's files. Project endpoints run
-    // no app of their own, so they get no environment section.
-    const env =
-      canWrite && !isService
-        ? await cloudPanel
-            .getSiteSection(session.record.cloudPanel, domain, "env")
-            .catch(() => undefined)
-        : null;
     return (
       <div className="w-full space-y-5">
         <SiteSettings initialSite={mergedSite} user={session.user} uptime={uptime} />
@@ -285,15 +288,12 @@ export default async function SiteSectionPage({
       </div>
     );
   }
-  const data = await cloudPanel.getSiteSection(
-    session.record.cloudPanel,
-    domain,
-    section,
-  );
   // The database manager (standalone phpMyAdmin on its own certified
   // subdomain) replaces links into CloudPanel's self-signed port-8443 portal.
-  const databaseManagerUrl =
-    section === "databases" ? await getDatabaseManagerUrl() : null;
+  const [data, databaseManagerUrl] = await Promise.all([
+    cloudPanel.getSiteSection(session.record.cloudPanel, domain, section),
+    section === "databases" ? getDatabaseManagerUrl() : null,
+  ]);
   if (section === "git") return <div className="w-full space-y-5"><div><h2 className="text-2xl font-bold tracking-tight text-ink">Git &amp; Deploy</h2><p className="mt-1 text-sm text-slate-500">{descriptions.git}</p></div><GitManager domain={domain} canWrite={canWrite} initialData={data as Parameters<typeof GitManager>[0]["initialData"]} /></div>;
   return (
     <div className="w-full space-y-5">
