@@ -498,78 +498,332 @@ function writeFileAsSiteUser(Site $site, string $path, string $content, int $mod
     return $result['code'] === 0;
 }
 
-function fileManagerBase(Site $site): string
+// --- File Manager ------------------------------------------------------------
+// Every File Manager action runs as the site user in one short PHP process, so
+// the kernel applies that user's own permissions: a link anywhere in the home,
+// including the item an action names, can never point root at a system file.
+// Root only validates the request and relays the listing or file content.
+
+const FILE_MANAGER_READ_LIMIT = 5 * 1024 * 1024;
+
+// Run as the site user with: home action path [name] [extra]. Exit codes:
+// 2 invalid request, 3 not permitted, 4 archive tool failed, 5 partly deleted,
+// 6 unsafe archive, 7 too large to open. Mutations print the folder listing.
+const FILE_MANAGER_SCRIPT = <<<'PHP'
+ini_set('display_errors', 'stderr');
+error_reporting(E_ALL);
+
+function within(string $home, string $real): bool
 {
-    $base = realpath('/home/' . $site->getUser());
-    if (!$base || !is_dir($base)) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
-    return $base;
+    return $real === $home || str_starts_with($real, $home . '/');
 }
 
-function safeFileManagerPath(string $base, string $relative, bool $mustExist = true): string
+function present(string $path): bool
+{
+    return file_exists($path) || is_link($path);
+}
+
+/** The real path of an existing item named relative to the home. */
+function existing(string $home, string $relative): string
 {
     $relative = trim(str_replace('\\', '/', $relative), '/');
-    if ($relative === '') return $base;
+    if ($relative === '') return $home;
     foreach (explode('/', $relative) as $part) {
-        if ($part === '' || $part === '.' || $part === '..') respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+        if ($part === '' || $part === '.' || $part === '..') exit(2);
     }
-    $path = $base . '/' . $relative;
-    if ($mustExist) {
-        $real = realpath($path);
-        if (!$real || ($real !== $base && !str_starts_with($real, $base . '/'))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-        return $real;
-    }
-    $parent = realpath(dirname($path));
-    if (!$parent || ($parent !== $base && !str_starts_with($parent, $base . '/'))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    $real = realpath($home . '/' . $relative);
+    if ($real === false || !within($home, $real)) exit(2);
+    return $real;
+}
+
+function folder(string $home, string $relative): string
+{
+    $path = existing($home, $relative);
+    if (!is_dir($path)) exit(2);
     return $path;
 }
 
-function fileManagerListing(Site $site, ?string $relative = null): array
+/** $folder/$name for a plain name. The item itself is never resolved. */
+function child(string $folder, string $name): string
 {
-    $base = fileManagerBase($site);
-    $relative ??= 'htdocs/' . configuredSiteRootDirectory($site);
-    $directory = safeFileManagerPath($base, $relative);
-    if (!is_dir($directory)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    if ($name === '' || $name === '.' || $name === '..' || str_contains($name, '/')) exit(2);
+    return $folder . '/' . $name;
+}
+
+/** An existing item: its folder is resolved, a link it names is not followed. */
+function item(string $home, string $relative): string
+{
+    $relative = trim(str_replace('\\', '/', $relative), '/');
+    $slash = strrpos($relative, '/');
+    $path = child(
+        folder($home, $slash === false ? '' : substr($relative, 0, $slash)),
+        $slash === false ? $relative : substr($relative, $slash + 1),
+    );
+    if (!present($path)) exit(2);
+    return $path;
+}
+
+/** Creates the missing folders of $relative below the home, never through a link. */
+function makeFolders(string $home, string $relative): string
+{
+    $relative = trim(str_replace('\\', '/', $relative), '/');
+    if ($relative === '') return $home;
+    $path = $home;
+    foreach (explode('/', $relative) as $part) {
+        if ($part === '' || $part === '.' || $part === '..') exit(2);
+        $path .= '/' . $part;
+        if (is_link($path) || (file_exists($path) && !is_dir($path))) exit(2);
+        if (!is_dir($path) && !@mkdir($path, 0770)) exit(3);
+    }
+    $real = realpath($path);
+    if ($real === false || !within($home, $real)) exit(2);
+    return $real;
+}
+
+function listing(string $home, string $relative): void
+{
+    $directory = folder($home, $relative);
+    $names = @scandir($directory);
+    if ($names === false) exit(3);
     $items = [];
-    foreach (scandir($directory) ?: [] as $name) {
+    foreach ($names as $name) {
         if ($name === '.' || $name === '..') continue;
         $path = $directory . '/' . $name;
         $items[] = [
             'name' => $name,
             'type' => is_dir($path) ? 'directory' : 'file',
-            'size' => is_file($path) ? (filesize($path) ?: 0) : 0,
-            'modified' => gmdate(DATE_ATOM, filemtime($path) ?: time()),
-            'permissions' => substr(sprintf('%o', fileperms($path)), -4),
+            'size' => is_file($path) ? (int) @filesize($path) : 0,
+            'modified' => gmdate(DATE_ATOM, @filemtime($path) ?: time()),
+            'permissions' => substr(sprintf('%o', (int) @fileperms($path)), -4),
         ];
     }
     usort($items, fn($a, $b) => $a['type'] === $b['type'] ? strcasecmp($a['name'], $b['name']) : ($a['type'] === 'directory' ? -1 : 1));
-    return ['path' => $base, 'relativePath' => trim($relative, '/'), 'items' => $items];
+    echo json_encode(
+        ['path' => $home, 'relativePath' => trim($relative, '/'), 'items' => $items],
+        JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE,
+    );
 }
 
-// Creates (and owns as the site user) every missing directory level of a
-// validated relative path, so uploads and extractions can target folders that
-// do not exist yet. Symlinked levels are rejected and the final path is
-// re-verified against the base after creation.
-function ensureFileManagerDirectory(Site $site, string $base, string $relative): string
+/** Copies an item. Links are copied as links, never followed. */
+function copyItem(string $from, string $to): bool
 {
-    $relative = trim(str_replace('\\', '/', $relative), '/');
-    if ($relative === '') return $base;
-    $parts = explode('/', $relative);
-    foreach ($parts as $part) {
-        if ($part === '' || $part === '.' || $part === '..') respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    if (is_link($from)) {
+        $target = readlink($from);
+        return $target !== false && @symlink($target, $to);
     }
-    $path = $base;
-    foreach ($parts as $part) {
-        $path .= '/' . $part;
-        if (is_link($path) || (file_exists($path) && !is_dir($path))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-        if (!is_dir($path)) {
-            if (!mkdir($path, 0770)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            chown($path, $site->getUser());
-            chgrp($path, $site->getUser());
+    if (is_file($from)) return @copy($from, $to);
+    if (!is_dir($from) || !@mkdir($to, 0700)) return false;
+    $names = @scandir($from);
+    if ($names === false) return false;
+    foreach ($names as $name) {
+        if ($name !== '.' && $name !== '..' && !copyItem($from . '/' . $name, $to . '/' . $name)) return false;
+    }
+    return @chmod($to, (fileperms($from) & 0777) & ~umask());
+}
+
+/** Deletes an item without following links. */
+function removeItem(string $path): bool
+{
+    if (is_link($path) || !is_dir($path)) return @unlink($path);
+    $names = @scandir($path);
+    if ($names === false) return false;
+    $removed = true;
+    foreach ($names as $name) {
+        if ($name !== '.' && $name !== '..') $removed = removeItem($path . '/' . $name) && $removed;
+    }
+    return $removed && @rmdir($path);
+}
+
+function writeInput(string $path): bool
+{
+    $output = @fopen($path, 'w');
+    if (!$output) return false;
+    $copied = stream_copy_to_stream(STDIN, $output);
+    return fclose($output) && $copied !== false;
+}
+
+/** Runs an archive tool and returns its exit status and output. */
+function tool(array $command, string $directory): array
+{
+    if (!is_executable($command[0])) exit(4);
+    $process = proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $directory);
+    if (!is_resource($process)) exit(4);
+    $output = (string) stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    return [proc_close($process), $output];
+}
+
+$home = (string) ($argv[1] ?? '');
+$action = (string) ($argv[2] ?? '');
+$relative = (string) ($argv[3] ?? '');
+$name = (string) ($argv[4] ?? '');
+$extra = (string) ($argv[5] ?? '');
+if ($home === '' || realpath($home) !== $home || !is_dir($home)) exit(2);
+
+if ($action === 'list') {
+    listing($home, $relative);
+    exit(0);
+}
+if ($action === 'read') {
+    $path = existing($home, $relative);
+    $limit = (int) $name;
+    if (!is_file($path)) exit(2);
+    if (filesize($path) > $limit) exit(7);
+    $input = @fopen($path, 'rn');
+    if (!$input) exit(3);
+    stream_copy_to_stream($input, STDOUT, $limit + 1);
+    exit(0);
+}
+if ($action === 'paste') {
+    $directory = folder($home, $relative);
+    $source = item($home, $name);
+    $destination = child($directory, substr($source, strrpos($source, '/') + 1));
+    if (present($destination) || str_starts_with($destination . '/', $source . '/')) exit(2);
+    if ($extra === 'cut') {
+        if (!@rename($source, $destination)) exit(3);
+    } elseif (!copyItem($source, $destination)) {
+        if (present($destination)) removeItem($destination);
+        exit(3);
+    }
+    listing($home, $relative);
+    exit(0);
+}
+
+$directory = folder($home, $relative);
+$path = child($directory, $name);
+switch ($action) {
+    case 'new-file':
+        if (present($path)) exit(2);
+        $handle = @fopen($path, 'x');
+        if (!$handle) exit(3);
+        fclose($handle);
+        break;
+    case 'new-folder':
+        if (present($path)) exit(2);
+        if (!@mkdir($path, 0770)) exit(3);
+        break;
+    case 'upload':
+        if (is_dir($path)) exit(2);
+        if (!writeInput($path)) exit(3);
+        break;
+    case 'save-file':
+        if (!is_file($path)) exit(2);
+        if (!writeInput($path)) exit(3);
+        break;
+    case 'rename':
+        $destination = child($directory, $extra);
+        if (!present($path) || present($destination)) exit(2);
+        if (!@rename($path, $destination)) exit(3);
+        break;
+    case 'duplicate':
+        $extension = pathinfo($name, PATHINFO_EXTENSION);
+        $destination = child($directory, pathinfo($name, PATHINFO_FILENAME) . '-copy' . ($extension !== '' ? '.' . $extension : ''));
+        if (!present($path) || is_dir($path) || present($destination)) exit(2);
+        if (!@copy($path, $destination)) exit(3);
+        break;
+    case 'chmod':
+        if (!present($path) || preg_match('/^[0-7]{3,4}$/', $extra) !== 1) exit(2);
+        if (!@chmod($path, octdec($extra))) exit(3);
+        break;
+    case 'delete':
+        if (!present($path)) exit(2);
+        if (!removeItem($path)) exit(5);
+        break;
+    case 'compress':
+        if (!present($path) || preg_match('/^.+\.(zip|7z|rar|tar\.gz|tgz)$/i', $extra) !== 1) exit(2);
+        $destination = child($directory, $extra);
+        if (present($destination)) exit(2);
+        $type = preg_match('/\.(tar\.gz|tgz)$/i', $extra) ? 'tar.gz' : strtolower(pathinfo($extra, PATHINFO_EXTENSION));
+        $command = match ($type) {
+            'zip' => ['/usr/bin/zip', '-r', '-q', $destination, $name],
+            '7z' => ['/usr/bin/7z', 'a', $destination, $name],
+            'rar' => ['/usr/bin/rar', 'a', $destination, $name],
+            default => ['/usr/bin/tar', 'czf', $destination, '--', $name],
+        };
+        if (tool($command, $directory)[0] !== 0) exit(4);
+        break;
+    case 'extract':
+        if (!is_file($path)) exit(2);
+        $type = preg_match('/\.(tar\.gz|tgz)$/i', $name) ? 'tar.gz' : strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if (!in_array($type, ['zip', '7z', 'rar', 'tar.gz'], true)) exit(2);
+        $target = makeFolders($home, $extra);
+        if ($type === 'tar.gz') {
+            // Paths and entry types are checked first: absolute or parent
+            // paths, links and special files are refused.
+            [$listed, $names] = tool(['/usr/bin/tar', 'tzf', $path], $directory);
+            [$described, $details] = tool(['/usr/bin/tar', 'tvzf', $path], $directory);
+            if ($listed !== 0 || $described !== 0) exit(4);
+            foreach (preg_split('/\R/', trim($names)) ?: [] as $entry) {
+                $entry = str_replace('\\', '/', $entry);
+                if (str_starts_with($entry, '/') || in_array('..', explode('/', trim($entry, '/')), true)) exit(6);
+            }
+            foreach (preg_split('/\R/', trim($details)) ?: [] as $entry) {
+                if ($entry !== '' && !in_array($entry[0], ['-', 'd'], true)) exit(6);
+            }
+            $command = ['/usr/bin/tar', 'xzf', $path, '--no-same-owner', '--no-same-permissions', '-C', $target];
+        } else {
+            $command = match ($type) {
+                'zip' => ['/usr/bin/unzip', '-q', '-o', $path, '-d', $target],
+                '7z' => ['/usr/bin/7z', 'x', '-y', '-o' . $target, $path],
+                default => ['/usr/bin/unrar', 'x', '-y', $path, $target . '/'],
+            };
         }
+        if (tool($command, $directory)[0] !== 0) exit(4);
+        break;
+    default:
+        exit(2);
+}
+listing($home, $relative);
+PHP;
+
+/**
+ * Runs one File Manager action as the site user. Returns the file content for
+ * read and the folder listing otherwise; responds with an error on failure.
+ */
+function runFileManager(Site $site, string $action, array $args, ?string $stdin = null): array|string
+{
+    $home = realSiteDirectory($site);
+    if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $args = array_map('strval', $args);
+    foreach ($args as $value) {
+        if (strlen($value) > 4096 || str_contains($value, "\0")) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     }
-    $real = realpath($path);
-    if (!$real || ($real !== $base && !str_starts_with($real, $base . '/'))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    return $real;
+    $read = $action === 'read';
+    $result = runSiteCommand(
+        $site,
+        array_merge([PHP_BINARY, '-n', '-r', FILE_MANAGER_SCRIPT, '--', $home, $action], $args),
+        600,
+        false,
+        [],
+        $home,
+        $stdin,
+        $read ? FILE_MANAGER_READ_LIMIT + 1 : 64 * 1024 * 1024,
+    );
+    if ($result['timedOut']) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The file operation took too long and was stopped.']);
+    }
+    $failure = [
+        3 => 'The site user does not have permission to do that.',
+        4 => 'The archive tool failed. Check that the archive is valid and the tool is installed.',
+        5 => 'Some items could not be deleted with the site user\'s permissions.',
+        6 => 'The archive contains links, special files or paths outside the destination folder.',
+    ][$result['code']] ?? null;
+    if ($failure !== null) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => $failure]);
+    if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    if ($read) {
+        if (strlen($result['stdout']) > FILE_MANAGER_READ_LIMIT) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+        return $result['stdout'];
+    }
+    $listing = json_decode($result['stdout'], true);
+    if (!is_array($listing) || !is_array($listing['items'] ?? null)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The folder listing could not be read.']);
+    }
+    return $listing;
+}
+
+function fileManagerListing(Site $site, ?string $relative = null): array
+{
+    return runFileManager($site, 'list', [$relative ?? 'htdocs/' . configuredSiteRootDirectory($site)]);
 }
 
 function deleteTree(string $path): void
@@ -578,14 +832,6 @@ function deleteTree(string $path): void
     foreach (scandir($path) ?: [] as $name) if ($name !== '.' && $name !== '..') deleteTree($path . '/' . $name);
     rmdir($path);
 }
-
-function copyTree(string $source, string $destination): void
-{
-    if (is_link($source) || is_file($source)) { if (!copy($source, $destination)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']); return; }
-    if (!mkdir($destination, fileperms($source) & 0777)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    foreach (scandir($source) ?: [] as $name) if ($name !== '.' && $name !== '..') copyTree($source . '/' . $name, $destination . '/' . $name);
-}
-
 
 
 // --- Environment management ---------------------------------------------------
@@ -11818,118 +12064,40 @@ try {
                 if ($action === 'recover') respond(['ok' => true, 'data' => recoverBackupRestore($site, $operation)]);
                 respond(['ok' => false, 'code' => 'INVALID_ACTION']);
             } elseif ($section === 'file-manager') {
-                $base = fileManagerBase($site);
                 $relative = trim((string) ($operation['path'] ?? ''), '/');
-                if ($action === 'list') respond(['ok' => true, 'data' => fileManagerListing($site, $relative)]);
+                $text = static fn(string $key, string $default = ''): string => is_scalar($operation[$key] ?? null) ? (string) $operation[$key] : $default;
+                if ($action === 'list') respond(['ok' => true, 'data' => runFileManager($site, 'list', [$relative])]);
                 if ($action === 'read') {
-                    $path = safeFileManagerPath($base, $relative);
-                    if (!is_file($path) || filesize($path) > 5 * 1024 * 1024) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    $content = file_get_contents($path);
-                    if (($operation['encoding'] ?? '') === 'base64') $content = base64_encode($content ?: '');
-                    respond(['ok' => true, 'data' => ['content' => $content ?: '']]);
+                    $content = runFileManager($site, 'read', [$relative, FILE_MANAGER_READ_LIMIT]);
+                    if ($text('encoding') === 'base64') $content = base64_encode($content);
+                    respond(['ok' => true, 'data' => ['content' => $content]]);
                 }
                 if ($action === 'paste') {
-                    $directory = safeFileManagerPath($base, $relative);
-                    $sourceRelative = trim((string) ($operation['source'] ?? ''), '/');
-                    $source = safeFileManagerPath($base, $sourceRelative);
-                    $destination = safeFileManagerPath($base, ($relative ? $relative . '/' : '') . basename($source), false);
-                    if (!is_dir($directory) || file_exists($destination) || $source === $destination || str_starts_with($destination . '/', $source . '/')) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    if (($operation['mode'] ?? '') === 'cut') { if (!rename($source, $destination)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']); }
-                    else copyTree($source, $destination);
-                    respond(['ok' => true, 'data' => fileManagerListing($site, $relative)]);
+                    $mode = $text('mode') === 'cut' ? 'cut' : 'copy';
+                    respond(['ok' => true, 'data' => runFileManager($site, 'paste', [$relative, trim($text('source'), '/'), $mode])]);
                 }
-                $directory = safeFileManagerPath($base, $relative);
-                $name = (string) ($operation['name'] ?? '');
-                if (!is_dir($directory) || $name === '' || basename($name) !== $name || in_array($name, ['.', '..'], true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $path = safeFileManagerPath($base, ($relative ? $relative . '/' : '') . $name, false);
-                if ($action === 'new-file' && !file_exists($path)) file_put_contents($path, '');
-                elseif ($action === 'new-folder' && !file_exists($path)) mkdir($path, 0770);
-                elseif ($action === 'upload' && !is_dir($path)) {
-                    $encoded = (string) ($operation['content'] ?? '');
+                $name = $text('name');
+                $stdin = null;
+                $extra = [];
+                if ($action === 'upload') {
+                    $encoded = $text('content');
                     if (strlen($encoded) > 89478488) respond(['ok' => false, 'code' => 'UPLOAD_TOO_LARGE']);
-                    $decoded = base64_decode($encoded, true);
-                    if ($decoded === false || strlen($decoded) > 64 * 1024 * 1024) respond(['ok' => false, 'code' => 'UPLOAD_TOO_LARGE']);
-                    file_put_contents($path, $decoded);
+                    $stdin = base64_decode($encoded, true);
+                    if ($stdin === false || strlen($stdin) > 64 * 1024 * 1024) respond(['ok' => false, 'code' => 'UPLOAD_TOO_LARGE']);
+                } elseif ($action === 'save-file') {
+                    $stdin = $text('content');
+                } elseif ($action === 'rename') {
+                    $extra = [$text('newName')];
+                } elseif ($action === 'chmod') {
+                    $extra = [$text('mode')];
+                } elseif ($action === 'compress') {
+                    $extra = [$text('archiveName', $name . '.zip')];
+                } elseif ($action === 'extract') {
+                    $extra = [trim($text('extractTo', $relative))];
+                } elseif (!in_array($action, ['new-file', 'new-folder', 'duplicate', 'delete'], true)) {
+                    respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 }
-                elseif ($action === 'save-file' && is_file($path)) file_put_contents($path, (string) ($operation['content'] ?? ''));
-                elseif ($action === 'rename' && file_exists($path)) {
-                    $newName = (string) ($operation['newName'] ?? '');
-                    if ($newName === '' || basename($newName) !== $newName) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    $destination = safeFileManagerPath($base, ($relative ? $relative . '/' : '') . $newName, false);
-                    if (file_exists($destination) || !rename($path, $destination)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                } elseif ($action === 'duplicate' && file_exists($path)) {
-                    $copyName = pathinfo($name, PATHINFO_FILENAME) . '-copy' . (pathinfo($name, PATHINFO_EXTENSION) ? '.' . pathinfo($name, PATHINFO_EXTENSION) : '');
-                    $destination = safeFileManagerPath($base, ($relative ? $relative . '/' : '') . $copyName, false);
-                    if (file_exists($destination) || is_dir($path) || !copy($path, $destination)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                } elseif ($action === 'chmod' && file_exists($path)) {
-                    $mode = (string) ($operation['mode'] ?? '');
-                    if (!preg_match('/^[0-7]{3,4}$/', $mode) || !chmod($path, octdec($mode))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                } elseif ($action === 'compress' && file_exists($path)) {
-                    $archiveName = (string) ($operation['archiveName'] ?? ($name . '.zip'));
-                    if (!preg_match('/^.+\.(zip|7z|rar|tar\.gz|tgz)$/i', $archiveName) || basename($archiveName) !== $archiveName) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    $destination = safeFileManagerPath($base, ($relative ? $relative . '/' : '') . $archiveName, false);
-                    if (file_exists($destination)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    
-                    $ext = preg_match('/\.(tar\.gz|tgz)$/i', $archiveName) ? 'tar.gz' : strtolower(pathinfo($archiveName, PATHINFO_EXTENSION));
-                    $command = [];
-                    if ($ext === 'zip') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/zip', '-r', '-q', $destination, $name];
-                    } elseif ($ext === '7z') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/7z', 'a', $destination, $name];
-                    } elseif ($ext === 'rar') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/rar', 'a', $destination, $name];
-                    } elseif ($ext === 'tar.gz') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/tar', 'czf', $destination, '--', $name];
-                    }
-                    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, dirname($path), ['HOME' => '/home/' . $site->getUser(), 'PATH' => '/usr/local/bin:/usr/bin:/bin']);
-                    if (!is_resource($process)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    fclose($pipes[0]); stream_get_contents($pipes[1]); fclose($pipes[1]); stream_get_contents($pipes[2]); fclose($pipes[2]);
-                    if (proc_close($process) !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-
-                } elseif ($action === 'extract' && is_file($path)) {
-                    $ext = preg_match('/\.(tar\.gz|tgz)$/i', $name) ? 'tar.gz' : strtolower(pathinfo($name, PATHINFO_EXTENSION));
-                    if (!preg_match('/^(zip|7z|rar|tar\.gz)$/i', $ext)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    
-                    // The destination folder is created (site-user-owned) when
-                    // it does not exist yet.
-                    $extractTo = trim((string) ($operation['extractTo'] ?? $relative));
-                    $targetDirectory = ensureFileManagerDirectory($site, $base, $extractTo);
-
-                    $command = [];
-                    if ($ext === 'zip') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/unzip', '-q', '-o', $path, '-d', $targetDirectory];
-                    } elseif ($ext === '7z') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/7z', 'x', '-y', '-o' . $targetDirectory, $path];
-                    } elseif ($ext === 'rar') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/unrar', 'x', '-y', $path, $targetDirectory . '/'];
-                    } elseif ($ext === 'tar.gz') {
-                        // Inspect tar paths and entry types before extraction.
-                        // Absolute/parent paths and links are rejected so an
-                        // uploaded archive cannot escape the selected folder.
-                        $names = runSiteCommand($site, ['/usr/bin/tar', 'tzf', $path], 300);
-                        $listing = runSiteCommand($site, ['/usr/bin/tar', 'tvzf', $path], 300);
-                        if ($names['code'] !== 0 || $listing['code'] !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                        foreach (preg_split('/\R/', trim($names['stdout'])) ?: [] as $entry) {
-                            if ($entry === '') continue;
-                            $normalized = str_replace('\\', '/', $entry);
-                            if (str_starts_with($normalized, '/') || str_contains($normalized, "\0")) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                            foreach (explode('/', trim($normalized, '/')) as $part) {
-                                if ($part === '..') respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                            }
-                        }
-                        foreach (preg_split('/\R/', trim($listing['stdout'])) ?: [] as $entry) {
-                            if ($entry !== '' && !in_array($entry[0], ['-', 'd'], true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                        }
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/tar', 'xzf', $path, '--no-same-owner', '--no-same-permissions', '-C', $targetDirectory];
-                    }
-                    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, dirname($path), ['HOME' => '/home/' . $site->getUser(), 'PATH' => '/usr/local/bin:/usr/bin:/bin']);
-                    if (!is_resource($process)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    fclose($pipes[0]); stream_get_contents($pipes[1]); fclose($pipes[1]); stream_get_contents($pipes[2]); fclose($pipes[2]);
-                    if (proc_close($process) !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                } elseif ($action === 'delete' && file_exists($path)) deleteTree($path);
-                else respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                if (file_exists($path)) { chown($path, $site->getUser()); chgrp($path, $site->getUser()); }
-                respond(['ok' => true, 'data' => fileManagerListing($site, $relative)]);
+                respond(['ok' => true, 'data' => runFileManager($site, $action, array_merge([$relative, $name], $extra), $stdin)]);
             } elseif ($section === 'logs' && in_array($action, ['read', 'clear'], true)) {
                 $base = realSiteDirectory($site, 'logs');
                 $name = trim((string) ($operation['name'] ?? ''), '/');

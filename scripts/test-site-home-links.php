@@ -5,7 +5,7 @@ declare(strict_types=1);
 // plant in their own home. Needs Linux: it creates symlinks and a FIFO.
 $source = file_get_contents(__DIR__ . '/cloudpanel-bridge.php');
 $start = strpos($source, '// --- Paths inside site homes');
-$end = strpos($source, 'function fileManagerBase(', $start);
+$end = strpos($source, '// --- File Manager', $start);
 if ($start === false || $end === false) throw new RuntimeException('Site-home helpers not found in the bridge.');
 eval(substr($source, $start, $end - $start));
 
