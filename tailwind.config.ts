@@ -5,18 +5,20 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: "#132238",
+        // Brand colors are CSS variables (src/app/globals.css) so a theme can
+        // override them; <alpha-value> keeps opacity modifiers working.
+        ink: "rgb(var(--ink) / <alpha-value>)",
         panel: {
-          50: "#f4f8fb",
-          100: "#e9f1f7",
-          200: "#cfe1ef",
-          300: "#a5c8e3",
-          400: "#6aa3d0",
-          500: "#2878b5",
-          600: "#17689f",
-          700: "#135681",
-          800: "#0f4466",
-          900: "#0b324b",
+          50: "rgb(var(--panel-50) / <alpha-value>)",
+          100: "rgb(var(--panel-100) / <alpha-value>)",
+          200: "rgb(var(--panel-200) / <alpha-value>)",
+          300: "rgb(var(--panel-300) / <alpha-value>)",
+          400: "rgb(var(--panel-400) / <alpha-value>)",
+          500: "rgb(var(--panel-500) / <alpha-value>)",
+          600: "rgb(var(--panel-600) / <alpha-value>)",
+          700: "rgb(var(--panel-700) / <alpha-value>)",
+          800: "rgb(var(--panel-800) / <alpha-value>)",
+          900: "rgb(var(--panel-900) / <alpha-value>)",
         },
       },
       boxShadow: {
