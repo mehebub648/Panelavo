@@ -177,6 +177,21 @@ function withPanelRoles(inner: CloudPanelClient): CloudPanelClient {
         panelAdmin,
       );
     },
+    getSiteSections: async (session, domain, sections) => {
+      assertNotPanelSelf(domain);
+      const panelAdmin = session.usernameHint
+        ? await isPanelAdmin(session.usernameHint)
+        : false;
+      const data = await inner.getSiteSections(session, domain, sections);
+      return Object.fromEntries(
+        await Promise.all(
+          sections.map(async (section) => [
+            section,
+            await withSiteSectionType(domain, section, data[section], panelAdmin),
+          ]),
+        ),
+      );
+    },
     manageSiteSection: async (session, domain, section, input, execution) => {
       assertNotPanelSelf(domain);
       await assertActionAllowedForSiteType(domain, section, input);

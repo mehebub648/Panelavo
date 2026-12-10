@@ -96,17 +96,12 @@ async function deploymentAccess(
 
 export async function getDeploymentSettings(actor: PanelActor, domain: string) {
   const { client, site } = await deploymentAccess(actor, domain);
-  const [settings, runtime, git] = await Promise.all([
+  const [settings, sections] = await Promise.all([
     storedSettings(domain, String(site.id)),
-    client.getSiteSection(
-      actor.cloudPanel,
-      domain,
-      "actions",
-    ) as Promise<RawOperationsData>,
-    client.getSiteSection(actor.cloudPanel, domain, "git") as Promise<{
-      branch?: string;
-    }>,
+    client.getSiteSections(actor.cloudPanel, domain, ["actions", "git"]),
   ]);
+  const runtime = sections.actions as RawOperationsData;
+  const git = sections.git as { branch?: string };
   return { ...settings, branch: settings.branch || git.branch || "", runtime };
 }
 

@@ -29,6 +29,19 @@ vi.mock("@/server/cloudpanel", () => ({
     listSites: async () => [{ id: "site-1", domain: "site.test" }],
     getCurrentUser: async () => mocks.user,
     getSiteSection: mocks.getSection,
+    getSiteSections: async (
+      session: unknown,
+      domain: string,
+      sections: string[],
+    ) =>
+      Object.fromEntries(
+        await Promise.all(
+          sections.map(async (section) => [
+            section,
+            await mocks.getSection(session, domain, section),
+          ]),
+        ),
+      ),
     manageSiteSection: mocks.manage,
   }),
 }));

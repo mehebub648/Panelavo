@@ -7,7 +7,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 // A fake privileged broker that answers each request from its stdin JSON and
 // records the action, so tests can count real broker process launches.
-const mocks = vi.hoisted(() => ({ actions: [] as string[] }));
+const mocks = vi.hoisted(() => ({
+  actions: [] as string[],
+  inputs: [] as Record<string, unknown>[],
+  dropSection: undefined as string | undefined,
+}));
 
 vi.mock("node:child_process", () => ({
   spawn: vi.fn(() => {
@@ -19,8 +23,9 @@ vi.mock("node:child_process", () => ({
     let body = "";
     stdin.on("data", (chunk: Buffer) => (body += chunk.toString()));
     stdin.on("end", () => {
-      const input = JSON.parse(body) as { action: string; protocolVersion: number };
+      const input = JSON.parse(body) as { action: string; protocolVersion: number; sections?: string[] };
       mocks.actions.push(input.action);
+      mocks.inputs.push(input);
       const user = { id: 7, username: "owner", canCreateSites: true };
       const reply =
         input.action === "broker-health"
@@ -29,7 +34,16 @@ vi.mock("node:child_process", () => ({
             ? { ok: true, user }
             : input.action === "sites"
               ? { ok: true, sites: [{ domain: "site.test" }] }
-              : { ok: true, data: { action: input.action } };
+              : input.sections
+                ? {
+                    ok: true,
+                    data: Object.fromEntries(
+                      input.sections
+                        .filter((section) => section !== mocks.dropSection)
+                        .map((section) => [section, { section }]),
+                    ),
+                  }
+                : { ok: true, data: { action: input.action } };
       setImmediate(() => {
         stdout.end(JSON.stringify(reply));
         stderr.end();
@@ -65,6 +79,45 @@ describe("request-scoped identity reads through the live client", () => {
   });
   beforeEach(() => {
     mocks.actions.length = 0;
+    mocks.inputs.length = 0;
+    mocks.dropSection = undefined;
+  });
+
+  it("reads several sections with one broker launch", async () => {
+    const data = await new LiveCloudPanelClient().getSiteSections(
+      session,
+      "site.test",
+      ["security", "users"],
+    );
+    expect(data).toEqual({
+      security: { section: "security" },
+      users: { section: "users" },
+    });
+    expect(mocks.actions).toEqual(["site-section"]);
+    expect(mocks.inputs[0]).toMatchObject({
+      domain: "site.test",
+      sections: ["security", "users"],
+    });
+    expect(mocks.inputs[0]).not.toHaveProperty("section");
+  });
+
+  it("rejects a batch the broker answered only in part", async () => {
+    mocks.dropSection = "users";
+    await expect(
+      new LiveCloudPanelClient().getSiteSections(session, "site.test", [
+        "security",
+        "users",
+      ]),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("refuses empty, oversized or duplicate batches without launching the broker", async () => {
+    const client = new LiveCloudPanelClient();
+    for (const sections of [[], ["a", "b", "c", "d", "e"], ["git", "git"]])
+      await expect(
+        client.getSiteSections(session, "site.test", sections),
+      ).rejects.toMatchObject({ status: 400 });
+    expect(mocks.actions).toEqual([]);
   });
 
   // The shape of one section mutation: the route checks the user, the service

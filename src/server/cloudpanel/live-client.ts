@@ -34,7 +34,7 @@ import { getSiteTypeOverrides } from "@/server/sites/site-type-overlay";
 import { AppError } from "./errors";
 import { clearScopedReads, scopedRead } from "@/server/request-scope";
 
-export const CLOUDPANEL_BROKER_PROTOCOL_VERSION = 35;
+export const CLOUDPANEL_BROKER_PROTOCOL_VERSION = 36;
 export const CLOUDPANEL_BROKER_PATH =
   "/usr/local/libexec/panelavo/panelavo-broker";
 
@@ -699,6 +699,9 @@ const readForRender = cache(
 // other privileged call clears the request's memoized identity reads.
 const IDENTITY_NEUTRAL_ACTIONS = new Set(["site-section"]);
 
+// Matches MAX_BATCHED_SITE_SECTIONS in the bridge.
+const MAX_BATCHED_SITE_SECTIONS = 4;
+
 let serverInfoSnapshot: { value: ServerInfo; expiresAt: number } | undefined;
 let pendingServerInfo: Promise<ServerInfo> | undefined;
 
@@ -1191,6 +1194,52 @@ export class LiveCloudPanelClient implements CloudPanelClient {
       );
     }
     return result.data;
+  }
+
+  /** Reads up to four sections of one website with a single broker launch. */
+  async getSiteSections(
+    session: CloudPanelSession,
+    domain: string,
+    sections: string[],
+  ): Promise<Record<string, unknown>> {
+    if (
+      sections.length < 1 ||
+      sections.length > MAX_BATCHED_SITE_SECTIONS ||
+      new Set(sections).size !== sections.length
+    )
+      throw new AppError(
+        "INVALID_REQUEST",
+        "Request between one and four distinct website sections.",
+        400,
+      );
+    if (sections.length === 1)
+      return {
+        [sections[0]]: await this.getSiteSection(session, domain, sections[0]),
+      };
+    const applicationRootDirectory = await getSiteRootOverride(domain);
+    const result = await this.bridge({
+      action: "site-section",
+      username: this.sessionUser(session),
+      domain,
+      sections,
+      applicationRootDirectory,
+    });
+    const data = result.data as Record<string, unknown> | undefined;
+    if (
+      !result.ok ||
+      !data ||
+      typeof data !== "object" ||
+      !sections.every((section) => Object.hasOwn(data, section))
+    ) {
+      const rootError = siteRootBridgeError(result);
+      if (rootError) throw rootError;
+      throw new AppError(
+        "SITE_NOT_FOUND",
+        "Website section could not be loaded.",
+        404,
+      );
+    }
+    return Object.fromEntries(sections.map((section) => [section, data[section]]));
   }
 
   async manageSiteSection(

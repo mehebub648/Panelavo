@@ -77,6 +77,7 @@ jobs:
           php -l scripts/cloudpanel-bridge.php
           php scripts/test-deployment.php
           php scripts/test-site-roots.php
+          php scripts/test-site-sections.php
           php scripts/cloudpanel-bridge.php --self-test-ports
           php scripts/cloudpanel-bridge.php --self-test-env
           php scripts/cloudpanel-bridge.php --self-test-datastore

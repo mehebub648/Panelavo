@@ -261,10 +261,11 @@ export default async function SiteSectionPage({
     );
   }
   if (section === "security") {
-    const [security, users] = await Promise.all([
-      cloudPanel.getSiteSection(session.record.cloudPanel, domain, "security"),
-      cloudPanel.getSiteSection(session.record.cloudPanel, domain, "users"),
-    ]);
+    const { security, users } = await cloudPanel.getSiteSections(
+      session.record.cloudPanel,
+      domain,
+      ["security", "users"],
+    );
     return (
       <div className="w-full space-y-7">
         <div>

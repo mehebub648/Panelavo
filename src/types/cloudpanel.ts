@@ -489,6 +489,12 @@ export interface CloudPanelClient {
     domain: string,
     section: string,
   ): Promise<unknown>;
+  /** Up to four distinct sections of one website, keyed by section name. */
+  getSiteSections(
+    session: CloudPanelSession,
+    domain: string,
+    sections: string[],
+  ): Promise<Record<string, unknown>>;
   manageSiteSection(
     session: CloudPanelSession,
     domain: string,

@@ -32,7 +32,7 @@ use App\Site\Updater\StaticSite as StaticSiteUpdater;
 use Symfony\Component\Dotenv\Dotenv;
 
 const CLOUDPANEL_ROOT = '/home/clp/htdocs/app/files';
-const PANELAVO_BROKER_PROTOCOL_VERSION = 35;
+const PANELAVO_BROKER_PROTOCOL_VERSION = 36;
 const PANELAVO_BROKER_MAX_INPUT_BYTES = 100663296;
 const PANELAVO_OPERATION_ROOT = '/var/lib/panelavo/operations';
 const PANELAVO_OPERATION_MAX_RESULT_BYTES = 1048576;
@@ -7244,6 +7244,87 @@ function ensureSiteProjectAccess(Site $site): void
     }
 }
 
+// Sections whose reads run as the site user inside the application tree. Only
+// these need the project ACL invariant checked first; other section reads use
+// CloudPanel's database, fixed system paths, or root-only reads.
+const SITE_SECTIONS_READING_PROJECT_TREE = ['file-manager', 'git', 'actions', 'env', 'backups'];
+const MAX_BATCHED_SITE_SECTIONS = 4;
+
+/**
+ * The section names one site-section request asks for: either the legacy
+ * single `section` or a `sections` list of 1-4 unique, well-formed names.
+ */
+function requestedSiteSections(array $input): array
+{
+    if (!array_key_exists('sections', $input)) return [(string) ($input['section'] ?? '')];
+    $sections = $input['sections'];
+    if (!is_array($sections) || !array_is_list($sections) || $sections === []
+        || count($sections) > MAX_BATCHED_SITE_SECTIONS || array_key_exists('section', $input)) {
+        invalidBrokerRequest();
+    }
+    foreach ($sections as $section) {
+        if (!is_string($section) || preg_match('/^[a-z][a-z0-9-]{0,31}$/', $section) !== 1) invalidBrokerRequest();
+    }
+    if (count(array_unique($sections)) !== count($sections)) invalidBrokerRequest();
+    return $sections;
+}
+
+function siteSectionData(Site $site, User $user, string $section): array
+{
+    return match ($section) {
+        'vhost' => ['content' => @file_get_contents('/etc/nginx/sites-enabled/' . $site->getDomainName() . '.conf') ?: ''],
+        'databases' => databaseGatewaySection($site),
+        // Certificate::TYPE_SELF_SIGNED = 1, TYPE_LETS_ENCRYPT = 2,
+        // TYPE_IMPORTED = 3 — exported as semantic strings so no
+        // consumer ever has to guess the numeric mapping again.
+        'certificates' => ['items' => array_map(fn($cert) => [
+            'id' => (string) $cert->getId(),
+            'type' => match ((int) $cert->getType()) {
+                1 => 'self-signed',
+                2 => 'lets-encrypt',
+                3 => 'imported',
+                default => (string) $cert->getType(),
+            },
+            'domains' => $cert->getDomains(),
+            'expiresAt' => $cert->getExpiresAt()?->format(DATE_ATOM),
+            'default' => $cert->getDefaultCertificate(),
+        ], $site->getCertificates()->toArray())],
+        'security' => [
+            'blockedIps' => array_map(fn($item) => $item->getIp(), $site->getBlockedIps()->toArray()),
+            'blockedBots' => array_map(fn($item) => $item->getName(), $site->getBlockedBots()->toArray()),
+            'basicAuth' => $site->getBasicAuth() ? [
+                'active' => $site->getBasicAuth()->getIsActive(),
+                'username' => $site->getBasicAuth()->getUserName(),
+            ] : null,
+            'cloudflareOnly' => $site->allowTrafficFromCloudflareOnly(),
+        ],
+        'users' => [
+            'primary' => $site->getUser(),
+            'ssh' => array_map(fn($item) => $item->getUserName(), $site->getSshUsers()->toArray()),
+            'ftp' => array_map(fn($item) => ['username' => $item->getUserName(), 'home' => $item->getHomeDirectory()], $site->getFtpUsers()->toArray()),
+            'keyPair' => siteKeyPair($site),
+        ],
+        'file-manager' => fileManagerListing($site, null),
+        'git' => gitSection($site),
+        'actions' => actionsSection($site, $user),
+        'env' => envSection($site),
+        'backups' => backupsSection($site),
+        'terminal' => [
+            'user' => $site->getUser(),
+            'home' => '/home/' . $site->getUser(),
+            'root' => siteRootPath($site),
+        ],
+        'cloud-ssh-host' => cloudSshHostIdentity(),
+        'cron-jobs' => ['sitePath' => siteRootPath($site), 'items' => array_map(fn($item) => ['id' => (string) $item->getId(), 'schedule' => $item->getSchedule(), 'command' => $item->getCommand(), 'expression' => $item->getCrontabExpression()], $site->getCronJobs()->toArray())],
+        'logs' => (function () use ($site) {
+            $base = '/home/' . $site->getUser() . '/logs';
+            $files = array_merge(glob($base . '/*') ?: [], glob($base . '/*/*') ?: []);
+            return ['path' => $base, 'items' => array_values(array_map(fn($file) => substr($file, strlen($base) + 1), array_filter($files, 'is_file')))];
+        })(),
+        default => ['site' => publicSite($site)],
+    };
+}
+
 function invalidBrokerRequest(): never
 {
     respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
@@ -10879,60 +10960,15 @@ try {
 
         case 'site-section':
             $site = authorizedSite($manager, $user, (string) ($input['domain'] ?? ''));
-            ensureSiteProjectAccess($site);
-            $section = (string) ($input['section'] ?? '');
-            $data = match ($section) {
-                'vhost' => ['content' => @file_get_contents('/etc/nginx/sites-enabled/' . $site->getDomainName() . '.conf') ?: ''],
-                'databases' => databaseGatewaySection($site),
-                // Certificate::TYPE_SELF_SIGNED = 1, TYPE_LETS_ENCRYPT = 2,
-                // TYPE_IMPORTED = 3 — exported as semantic strings so no
-                // consumer ever has to guess the numeric mapping again.
-                'certificates' => ['items' => array_map(fn($cert) => [
-                    'id' => (string) $cert->getId(),
-                    'type' => match ((int) $cert->getType()) {
-                        1 => 'self-signed',
-                        2 => 'lets-encrypt',
-                        3 => 'imported',
-                        default => (string) $cert->getType(),
-                    },
-                    'domains' => $cert->getDomains(),
-                    'expiresAt' => $cert->getExpiresAt()?->format(DATE_ATOM),
-                    'default' => $cert->getDefaultCertificate(),
-                ], $site->getCertificates()->toArray())],
-                'security' => [
-                    'blockedIps' => array_map(fn($item) => $item->getIp(), $site->getBlockedIps()->toArray()),
-                    'blockedBots' => array_map(fn($item) => $item->getName(), $site->getBlockedBots()->toArray()),
-                    'basicAuth' => $site->getBasicAuth() ? [
-                        'active' => $site->getBasicAuth()->getIsActive(),
-                        'username' => $site->getBasicAuth()->getUserName(),
-                    ] : null,
-                    'cloudflareOnly' => $site->allowTrafficFromCloudflareOnly(),
-                ],
-                'users' => [
-                    'primary' => $site->getUser(),
-                    'ssh' => array_map(fn($item) => $item->getUserName(), $site->getSshUsers()->toArray()),
-                    'ftp' => array_map(fn($item) => ['username' => $item->getUserName(), 'home' => $item->getHomeDirectory()], $site->getFtpUsers()->toArray()),
-                    'keyPair' => siteKeyPair($site),
-                ],
-                'file-manager' => fileManagerListing($site, null),
-                'git' => gitSection($site),
-                'actions' => actionsSection($site, $user),
-                'env' => envSection($site),
-                'backups' => backupsSection($site),
-                'terminal' => [
-                    'user' => $site->getUser(),
-                    'home' => '/home/' . $site->getUser(),
-                    'root' => siteRootPath($site),
-                ],
-                'cloud-ssh-host' => cloudSshHostIdentity(),
-                'cron-jobs' => ['sitePath' => siteRootPath($site), 'items' => array_map(fn($item) => ['id' => (string) $item->getId(), 'schedule' => $item->getSchedule(), 'command' => $item->getCommand(), 'expression' => $item->getCrontabExpression()], $site->getCronJobs()->toArray())],
-                'logs' => (function () use ($site) {
-                    $base = '/home/' . $site->getUser() . '/logs';
-                    $files = array_merge(glob($base . '/*') ?: [], glob($base . '/*/*') ?: []);
-                    return ['path' => $base, 'items' => array_values(array_map(fn($file) => substr($file, strlen($base) + 1), array_filter($files, 'is_file')))];
-                })(),
-                default => ['site' => publicSite($site)],
-            };
+            $sections = requestedSiteSections($input);
+            if (array_intersect($sections, SITE_SECTIONS_READING_PROJECT_TREE) !== []) ensureSiteProjectAccess($site);
+            if (!array_key_exists('sections', $input)) {
+                respond(['ok' => true, 'data' => siteSectionData($site, $user, $sections[0])]);
+            }
+            // One broker launch serves several sections; any failing section
+            // fails the whole request, as parallel single reads did.
+            $data = [];
+            foreach ($sections as $section) $data[$section] = siteSectionData($site, $user, $section);
             respond(['ok' => true, 'data' => $data]);
 
         case 'manage-section':
