@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
-import {
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { readFileSync } from "node:fs";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
@@ -68,6 +64,8 @@ const globalRateStore = globalThis as typeof globalThis & {
   __panelRateLimits?: Map<string, Entry>;
   __panelRateSweep?: number;
   __panelRateLimitsLoaded?: boolean;
+  __panelRatePersistTimer?: NodeJS.Timeout;
+  __panelRatePersisting?: Promise<void>;
 };
 const store = (globalRateStore.__panelRateLimits ??= new Map());
 const rateDataDir = () =>
@@ -99,28 +97,62 @@ function ensureRateStoreLoaded(now: number) {
   }
 }
 
-function persistRateStore() {
+// Counters survive restarts, but writing the whole map synchronously on every
+// throttled request blocked the event loop. Changes are now flushed
+// asynchronously at most once per second, so a crash loses at most about one
+// second of counts.
+const RATE_PERSIST_DELAY_MS = 1_000;
+const MAX_RATE_KEYS = 50_000;
+
+async function writeRateStore() {
   try {
-    mkdirSync(rateDataDir(), { recursive: true, mode: 0o700 });
+    await mkdir(rateDataDir(), { recursive: true, mode: 0o700 });
     const temporary = `${rateFile()}.${randomUUID()}.tmp`;
-    writeFileSync(temporary, JSON.stringify(Object.fromEntries(store)), {
+    await writeFile(temporary, JSON.stringify(Object.fromEntries(store)), {
       mode: 0o600,
     });
-    renameSync(temporary, rateFile());
+    await rename(temporary, rateFile());
   } catch (error) {
     console.error("Panelavo could not persist request throttling state.", error);
   }
 }
 
+/** Writes pending throttling state now (shutdown paths and tests). */
+export async function flushRateLimitStore() {
+  clearTimeout(globalRateStore.__panelRatePersistTimer);
+  globalRateStore.__panelRatePersistTimer = undefined;
+  await globalRateStore.__panelRatePersisting;
+  const writing = writeRateStore();
+  globalRateStore.__panelRatePersisting = writing;
+  await writing;
+}
+
+function persistRateStore() {
+  if (globalRateStore.__panelRatePersistTimer) return;
+  const timer = setTimeout(() => {
+    globalRateStore.__panelRatePersistTimer = undefined;
+    void flushRateLimitStore();
+  }, RATE_PERSIST_DELAY_MS);
+  timer.unref?.();
+  globalRateStore.__panelRatePersistTimer = timer;
+}
+
 // Keys are derived from attacker-controlled input (e.g. the X-Forwarded-For
 // header on unauthenticated login attempts), so the map must evict expired
 // entries — otherwise a flood of unique keys grows it without bound (OOM).
-function sweep(now: number) {
-  if (now - (globalRateStore.__panelRateSweep ?? 0) < 60_000) return;
+function sweep(now: number, force = false) {
+  if (!force && now - (globalRateStore.__panelRateSweep ?? 0) < 60_000) return;
   globalRateStore.__panelRateSweep = now;
   for (const [key, entry] of store) {
     if (entry.reset < now) store.delete(key);
   }
+  if (store.size <= MAX_RATE_KEYS) return;
+  // Still over the cap after removing expired keys: drop the entries that
+  // would expire soonest, keeping the newest windows.
+  const excess = [...store.entries()]
+    .sort((a, b) => a[1].reset - b[1].reset)
+    .slice(0, store.size - MAX_RATE_KEYS);
+  for (const [key] of excess) store.delete(key);
 }
 
 export function rateLimit(key: string, limit: number, windowMs: number) {
@@ -130,6 +162,7 @@ export function rateLimit(key: string, limit: number, windowMs: number) {
   const entry = store.get(key);
   if (!entry || entry.reset < now) {
     store.set(key, { count: 1, reset: now + windowMs });
+    if (store.size > MAX_RATE_KEYS) sweep(now, true);
     persistRateStore();
     return;
   }
@@ -152,6 +185,8 @@ export function clientKey(request: NextRequest) {
 }
 
 export function clearRateLimitStoreForTests() {
+  clearTimeout(globalRateStore.__panelRatePersistTimer);
+  globalRateStore.__panelRatePersistTimer = undefined;
   store.clear();
   globalRateStore.__panelRateLimitsLoaded = false;
   globalRateStore.__panelRateSweep = 0;
