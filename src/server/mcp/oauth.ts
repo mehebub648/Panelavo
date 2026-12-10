@@ -494,8 +494,27 @@ function sweep(state: McpOAuthStore, now = Date.now()) {
   );
 }
 
+// Bearer verification records use at most this often per token. Writing the
+// whole OAuth store on every MCP request only refreshed a display timestamp.
+const LAST_USED_WRITE_INTERVAL_MS = 60_000;
+
+function recentlyRecorded(
+  record: { lastUsedAt?: number; username?: string },
+  username: string,
+  now: number,
+) {
+  return (
+    record.username === username &&
+    finiteNumber(record.lastUsedAt) &&
+    now - record.lastUsedAt < LAST_USED_WRITE_INTERVAL_MS
+  );
+}
+
 async function mutateStore<T>(
-  operation: (state: McpOAuthStore) => T | Promise<T>,
+  operation: (
+    state: McpOAuthStore,
+    control: { skipSave: () => void },
+  ) => T | Promise<T>,
 ) {
   let resolveResult!: (value: T | PromiseLike<T>) => void;
   let rejectResult!: (reason?: unknown) => void;
@@ -507,8 +526,13 @@ async function mutateStore<T>(
     try {
       const state = await oauthStore.load();
       sweep(state);
-      const value = await operation(state);
-      await oauthStore.save(state);
+      let save = true;
+      const value = await operation(state, {
+        skipSave: () => {
+          save = false;
+        },
+      });
+      if (save) await oauthStore.save(state);
       resolveResult(value);
     } catch (error) {
       rejectResult(error);
@@ -1817,7 +1841,9 @@ export function createMcpTokenVerifier(connectionGroup?: {
         if (snapshot.userId.startsWith("plugin:")) invalidBearer();
         actor = await resolveLiveMcpActor(snapshot);
       }
-      const confirmed = await mutateStore((state) => {
+      const confirmed = await mutateStore((state, control) => {
+        const now = Date.now();
+        const username = actor?.user.username ?? snapshot.username;
         if (snapshot.kind === "personal-token") {
           const token = state.personalTokens.find(
             (candidate) =>
@@ -1825,10 +1851,13 @@ export function createMcpTokenVerifier(connectionGroup?: {
               typeof candidate.hash === "string" &&
               safeEqual(candidate.hash, snapshot.hash),
           );
-          if (!token || token.revokedAt || token.expiresAt <= Date.now())
+          if (!token || token.revokedAt || token.expiresAt <= now)
             return false;
-          token.lastUsedAt = Date.now();
-          token.username = actor?.user.username ?? snapshot.username;
+          if (recentlyRecorded(token, username, now)) control.skipSave();
+          else {
+            token.lastUsedAt = now;
+            token.username = username;
+          }
           return true;
         }
         const token = state.accessTokens.find(
@@ -1843,16 +1872,23 @@ export function createMcpTokenVerifier(connectionGroup?: {
         if (
           !token ||
           token.revokedAt ||
-          token.expiresAt <= Date.now() ||
+          token.expiresAt <= now ||
           !grant ||
           grant.revokedAt ||
-          grant.expiresAt <= Date.now()
+          grant.expiresAt <= now
         )
           return false;
-        token.lastUsedAt = Date.now();
-        token.username = actor?.user.username ?? snapshot.username;
-        grant.lastUsedAt = token.lastUsedAt;
-        grant.username = actor?.user.username ?? snapshot.username;
+        if (
+          recentlyRecorded(token, username, now) &&
+          recentlyRecorded(grant, username, now)
+        )
+          control.skipSave();
+        else {
+          token.lastUsedAt = now;
+          token.username = username;
+          grant.lastUsedAt = now;
+          grant.username = username;
+        }
         return true;
       });
       if (!confirmed) invalidBearer();

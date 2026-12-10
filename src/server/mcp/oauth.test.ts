@@ -698,6 +698,32 @@ describe("MCP authentication", () => {
     ).rejects.toMatchObject({ code: "invalid_token" });
   });
 
+  it("records bearer use at most once a minute without delaying revocation", async () => {
+    const { client, code } = await authorizedClient();
+    const tokens = await exchangeCode(client.client_id, code);
+    const storeFile = join(directory, "mcp-oauth.json");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await mcpTokenVerifier.verifyAccessToken(tokens.access_token);
+    const firstUse = Date.now();
+    const afterFirst = await readFile(storeFile, "utf8");
+
+    vi.setSystemTime(firstUse + 30_000);
+    await mcpTokenVerifier.verifyAccessToken(tokens.access_token);
+    expect(await readFile(storeFile, "utf8")).toBe(afterFirst);
+    let [connection] = await listMcpConnections("42", "alice");
+    expect(connection.lastUsedAt).toBe(firstUse);
+
+    vi.setSystemTime(firstUse + 61_000);
+    await mcpTokenVerifier.verifyAccessToken(tokens.access_token);
+    [connection] = await listMcpConnections("42", "alice");
+    expect(connection.lastUsedAt).toBe(firstUse + 61_000);
+
+    await revokeMcpConnection("42", "alice", connection.id);
+    await expect(
+      mcpTokenVerifier.verifyAccessToken(tokens.access_token),
+    ).rejects.toMatchObject({ code: "invalid_token" });
+  });
+
   it("revokes every grant only for the exact current account identity", async () => {
     const { client, code } = await authorizedClient();
     const tokens = await exchangeCode(client.client_id, code);

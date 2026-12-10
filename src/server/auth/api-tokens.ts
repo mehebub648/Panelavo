@@ -24,6 +24,8 @@ type TokenRecord = {
   lastUsedAt?: string;
 };
 type Store = { tokens: TokenRecord[] };
+// Bearer use is recorded at most this often; it only feeds a display field.
+const LAST_USED_WRITE_INTERVAL_MS = 60_000;
 export type PublicApiToken = Omit<
   TokenRecord,
   "hash" | "ownerUserId" | "username"
@@ -249,6 +251,10 @@ export async function authenticateApiToken(
         "The API token was revoked or expired.",
         401,
       );
+    // Record use at most once a minute; the revocation check above still
+    // runs against the freshly loaded store on every request.
+    const lastUsed = active.lastUsedAt ? Date.parse(active.lastUsedAt) : NaN;
+    if (Date.now() - lastUsed < LAST_USED_WRITE_INTERVAL_MS) return;
     active.lastUsedAt = new Date().toISOString();
     await store.save(current);
   });

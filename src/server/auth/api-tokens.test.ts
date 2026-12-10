@@ -150,6 +150,35 @@ describe("API tokens", () => {
     live.beforeUser = undefined;
     expect(await listApiTokens("owner-1")).toEqual([]);
   });
+  it("records token use at most once a minute", async () => {
+    const { token, record } = await createApiToken("admin", "owner-1", {
+      name: "CI",
+      scopes: ["sites:read"],
+    });
+    const request = () =>
+      new Request("https://panel.test", {
+        headers: { authorization: `Bearer ${token}` },
+      });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await authenticateApiToken(request(), "sites:read");
+      const firstUse = new Date().toISOString();
+      vi.setSystemTime(Date.now() + 30_000);
+      await authenticateApiToken(request(), "sites:read");
+      expect((await listApiTokens("owner-1"))[0].lastUsedAt).toBe(firstUse);
+      vi.setSystemTime(Date.now() + 31_000);
+      await authenticateApiToken(request(), "sites:read");
+      expect((await listApiTokens("owner-1"))[0].lastUsedAt).toBe(
+        new Date().toISOString(),
+      );
+      await revokeApiToken("owner-1", record.id);
+      await expect(
+        authenticateApiToken(request(), "sites:read"),
+      ).rejects.toMatchObject({ status: 401 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("restricts deployment tokens to one live site and stable owner", async () => {
     const { token, record } = await createApiToken("admin", "owner-1", {
       name: "deploy",
