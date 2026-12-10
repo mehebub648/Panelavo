@@ -121,6 +121,25 @@ const databaseOperationSchema = limitedOperation(
         ),
       })
       .strict(),
+    z
+      .object({
+        action: z.literal("import"),
+        name: databaseIdentifierSchema.describe(
+          "An existing database owned by this website.",
+        ),
+        path: z
+          .string()
+          .min(5)
+          .max(1024)
+          .regex(/\.sql(\.gz)?$/i)
+          .describe(
+            "A .sql or .sql.gz file relative to the site's home folder, such as htdocs/dump.sql.gz. Upload it with the file tools first.",
+          ),
+      })
+      .strict()
+      .describe(
+        "Load a dump into the database with the database user's own rights. A database-only backup is taken first, so Backups can undo it.",
+      ),
   ]),
 );
 

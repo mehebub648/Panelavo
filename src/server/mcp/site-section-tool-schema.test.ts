@@ -54,6 +54,7 @@ describe("MCP site-section tool schema", () => {
           password: "LongPassword!123",
         },
         { action: "delete", name: "app-db" },
+        { action: "import", name: "app-db", path: "htdocs/dump.sql.gz" },
       ],
       certificates: [
         {
@@ -382,6 +383,12 @@ describe("MCP site-section tool schema", () => {
       command: "true",
     });
     rejects("cron-jobs", { action: "run" });
+    rejects("databases", { action: "import", name: "app-db", path: "dump.zip" });
+    rejects("databases", {
+      action: "rotate-password",
+      name: "app-db",
+      user: "app-user",
+    });
     rejects("cron-jobs", { action: "history", id: 12 });
     rejects("cron-jobs", {
       action: "add",

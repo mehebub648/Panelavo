@@ -27,7 +27,7 @@ const replaced = new Set([
 
 const sectionActions = {
   vhost: ["save"],
-  databases: ["add", "delete"],
+  databases: ["add", "delete", "import"],
   certificates: ["lets-encrypt", "set-default"],
   security: [
     "add-ip",

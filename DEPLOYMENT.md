@@ -188,8 +188,11 @@ Cloud permission release v0.1.196 changes only the registry service. Back up its
      `X-Forwarded-Host` value.
    - The server's public IP for DNS "pointed" checks is auto-detected
      (`SERVER_PUBLIC_IP` still works as an optional override).
-   - The Databases section links to the standalone phpMyAdmin database
-     manager. `DATABASE_MANAGER_URL` (written by `setup.sh` after it
+   - The Databases section shows database sizes, imports a `.sql` or
+     `.sql.gz` file from the site home after a database-only backup, and
+     rotates database-user passwords (bridge protocol 39, so `setup.sh` must
+     install the bridge first). It also links to the standalone phpMyAdmin
+     database manager. `DATABASE_MANAGER_URL` (written by `setup.sh` after it
      provisions the site) overrides the derived
      `https://database.<ip>.<base-domain>` address.
    - The session cookie's `Secure` flag follows Nginx's trusted

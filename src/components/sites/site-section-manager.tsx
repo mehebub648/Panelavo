@@ -19,6 +19,7 @@ import {
   Save,
   Shield,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -38,9 +39,14 @@ import {
 } from "@/components/sites/database-exposure";
 import { EmptyState } from "@/components/ui/empty-state";
 import { CronManager, type CronData } from "@/components/sites/cron-manager";
+import {
+  DatabaseImportDialog,
+  DatabasePasswordDialog,
+} from "@/components/sites/database-tools";
+import { formatBytes } from "@/lib/format";
 import { LogsManager, type LogsData } from "@/components/sites/logs-manager";
 
-type DatabaseItem = DatabaseExposureItem;
+type DatabaseItem = DatabaseExposureItem & { bytes?: number; tables?: number };
 type CertificateItem = {
   id: string;
   type?: string;
@@ -96,6 +102,10 @@ export function SiteSectionManager({
   const [error, setError] = useState("");
   const data = initialData;
   const [openForm, setOpenForm] = useState<string | null>(null);
+  const [importTarget, setImportTarget] = useState<string | null>(null);
+  const [passwordTarget, setPasswordTarget] = useState<DatabaseItem | null>(
+    null,
+  );
   const [editorContent, setEditorContent] = useState(
     String(initialData.content ?? ""),
   );
@@ -333,6 +343,8 @@ export function SiteSectionManager({
                       <b>{item.name}</b>
                       <p className="text-xs text-slate-500">
                         {item.users?.join(", ") || "No users"}
+                        {item.bytes !== undefined &&
+                          ` · ${formatBytes(item.bytes, "Empty")} in ${item.tables ?? 0} table${item.tables === 1 ? "" : "s"}`}
                       </p>
                     </div>
                   </div>
@@ -353,9 +365,28 @@ export function SiteSectionManager({
                         <ExternalLink className="h-4 w-4" /> Manage
                       </Button>
                     )}
+                    {canWrite && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setImportTarget(item.name)}
+                      >
+                        <Upload className="h-4 w-4" /> Import
+                      </Button>
+                    )}
+                    {canWrite && allowLocalSecrets && !!item.users?.length && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setPasswordTarget(item)}
+                      >
+                        <KeyRound className="h-4 w-4" /> Password
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon"
+                      aria-label={`Delete database ${item.name}`}
                       className="opacity-60 transition-opacity hover:opacity-100"
                       onClick={() => act({ action: "delete", name: item.name })}
                     >
@@ -416,6 +447,22 @@ export function SiteSectionManager({
                 </Button>
               </form>
             </FormModal>
+          )}
+          {importTarget && (
+            <DatabaseImportDialog
+              endpoint={`${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/databases`}
+              database={importTarget}
+              onClose={() => setImportTarget(null)}
+              onImported={() => router.refresh()}
+            />
+          )}
+          {passwordTarget && (
+            <DatabasePasswordDialog
+              endpoint={`${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/databases`}
+              database={passwordTarget.name}
+              users={passwordTarget.users ?? []}
+              onClose={() => setPasswordTarget(null)}
+            />
           )}
         </div>
       );

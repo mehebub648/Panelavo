@@ -1286,6 +1286,24 @@ export class LiveCloudPanelClient implements CloudPanelClient {
       );
       if (!result.ok) throw siteSectionBridgeError(result);
       return result.data;
+    } else if (
+      section === "databases" &&
+      (action === "rotate-password" || action === "import")
+    ) {
+      // An import first takes a database-only backup, then loads the dump,
+      // so it may run as long as a backup.
+      const result = await this.bridge(
+        {
+          action: "database-tools",
+          username: this.sessionUser(session),
+          domain,
+          panelAdmin,
+          operation: input,
+        },
+        action === "import" ? SITE_SECTION_TIMEOUTS.backups : 90_000,
+      );
+      if (!result.ok) throw siteSectionBridgeError(result);
+      return result.data;
     } else if (section === "databases" && action === "add") {
       const result = await this.bridge(
         {

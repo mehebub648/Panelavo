@@ -17,6 +17,7 @@ use App\Entity\CronJob;
 use App\Entity\DatabaseUser;
 use App\Kernel;
 use App\Database\Manager as DatabaseManager;
+use App\Database\Connection as DatabaseConnection;
 use App\Service\Crypto;
 use App\Security\Authenticator\MfaAuthenticator;
 use App\Site\NodejsSite as NodejsSiteModel;
@@ -32,7 +33,7 @@ use App\Site\Updater\StaticSite as StaticSiteUpdater;
 use Symfony\Component\Dotenv\Dotenv;
 
 const CLOUDPANEL_ROOT = '/home/clp/htdocs/app/files';
-const PANELAVO_BROKER_PROTOCOL_VERSION = 38;
+const PANELAVO_BROKER_PROTOCOL_VERSION = 39;
 const PANELAVO_BROKER_MAX_INPUT_BYTES = 100663296;
 const PANELAVO_OPERATION_ROOT = '/var/lib/panelavo/operations';
 const PANELAVO_OPERATION_MAX_RESULT_BYTES = 1048576;
@@ -1487,13 +1488,18 @@ function databaseDumpSigned(Site $site, array $payload): bool
 }
 
 /**
- * Imports a dump root did not export itself, such as a backup made before
- * dumps were signed. The SQL runs as the database's own read-write user and
- * the mysql client runs as the site user, so the dump reaches nothing beyond
- * that database and the site user's own files. Statements that need
- * administrator rights, such as a DEFINER for another account, fail it.
+ * Runs a .sql or .sql.gz file in the site home (a path relative to it) with
+ * the rights of the database's own read-write user. Used for every dump root
+ * did not export and sign itself, such as a backup made before dumps were
+ * signed or a file the site user uploaded. The mysql client runs as the site
+ * user and opens the file itself, so neither root nor the MySQL administrator
+ * reads SQL the site user could have written, and the SQL reaches nothing
+ * beyond that database and the site user's own files. Statements that need
+ * administrator rights, such as a DEFINER for another account, fail it. The
+ * password goes over standard input: other local users can list command
+ * lines, never a process's environment.
  */
-function importDumpAsDatabaseUser(Site $site, string $name, string $file, string $label): void
+function importDumpAsDatabaseUser(Site $site, string $name, string $path, string $label): void
 {
     $database = databaseGatewayDatabase($site, $name);
     if (!$database) throw new RuntimeException($label . ' failed for "' . $name . '": the database no longer exists.');
@@ -1504,27 +1510,29 @@ function importDumpAsDatabaseUser(Site $site, string $name, string $file, string
         if ((string) $candidate->getUserName() === $endpointUser) continue;
         if ($candidate->getPermissions() === DatabaseUser::PERMISSIONS_READ_WRITE) { $account = $candidate; break; }
     }
-    if (!$account) throw new RuntimeException($label . ' failed for "' . $name . '": this backup predates signed database dumps, and the database has no read-write user to import it with.');
+    if (!$account) throw new RuntimeException($label . ' failed for "' . $name . '": the database has no read-write user, and Panelavo runs a dump it did not sign only with that user\'s rights.');
     $server = $database->getDatabaseServer();
     $home = realSiteDirectory($site);
     if ($home === null) throw new RuntimeException($label . ' failed for "' . $name . '": the site home is unavailable.');
-    $client = [
-        'mysql', '--protocol=TCP', '--host=' . $server->getHost(), '--port=' . $server->getPort(),
-        '--user=' . $account->getUserName(), '--database=' . $name, '--binary-mode', '--batch',
-    ];
+    // A gzip file is tested whole before any SQL runs.
+    $script = 'IFS= read -r MYSQL_PWD || exit 70; export MYSQL_PWD; f=$1; shift; '
+        . 'case $f in *.[gG][zZ]) gunzip -t -- "$f" && gunzip -c -- "$f" | "$@" ;; *) "$@" < "$f" ;; esac';
     $result = runSiteCommand(
         $site,
-        str_ends_with($file, '.gz') ? array_merge(['/bin/sh', '-c', 'gunzip -c | "$@"', 'sh'], $client) : $client,
+        [
+            '/bin/sh', '-c', $script, 'sh', './' . ltrim($path, '/'),
+            'mysql', '--protocol=TCP', '--host=' . $server->getHost(), '--port=' . $server->getPort(),
+            '--user=' . $account->getUserName(), '--database=' . $name, '--binary-mode', '--batch',
+        ],
         900,
         false,
-        ['MYSQL_PWD' => (string) $account->getDecryptedPassword()],
+        [],
         $home,
-        null,
+        (string) $account->getDecryptedPassword() . "\n",
         65536,
-        $file,
     );
     if ($result['code'] !== 0) {
-        throw new RuntimeException($label . ' failed for "' . $name . '" (imported as the database user because the dump is not signed): ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'mysql error'));
+        throw new RuntimeException($label . ' failed for "' . $name . '" (run as database user ' . $account->getUserName() . '): ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'mysql error'));
     }
 }
 
@@ -1587,7 +1595,8 @@ function exportDatabaseIntoSnapshot(Site $site, string $snapshot, string $name):
  * Copies a checked database payload out of a snapshot as the site user into a
  * root-only folder, checks that copy against the manifest again and imports it
  * with clpctl, so clpctl never reads a path in the site home. Only dumps root
- * signed go to clpctl; others are imported with the database user's rights.
+ * signed go to clpctl; others are imported with the database user's rights
+ * (importDumpAsDatabaseUser()).
  */
 function importSnapshotDatabase(Site $site, string $snapshot, array $payload, string $label): void
 {
@@ -1603,7 +1612,8 @@ function importSnapshotDatabase(Site $site, string $snapshot, array $payload, st
             throw new RuntimeException($label . ' failed for "' . $name . '": the dump changed after it was checked.');
         }
         if (!databaseDumpSigned($site, $payload)) {
-            importDumpAsDatabaseUser($site, $name, $file, $label);
+            // The site user reads the dump from its own snapshot.
+            importDumpAsDatabaseUser($site, $name, 'backups/' . $snapshot . '/' . $payload['path'], $label);
             return;
         }
         $result = runSiteCommand($site, ['clpctl', 'db:import', '--databaseName=' . $name, '--file=' . $file], 900, true, [], $folder);
@@ -7039,6 +7049,7 @@ function databaseGatewaySection(Site $site): array
     $state = databaseGatewayState();
     $serviceReady = databaseGatewayReady($state) && databaseGatewayServiceReady();
     $items = [];
+    $sizes = siteDatabaseSizes($site->getDatabases()->toArray());
     foreach ($site->getDatabases()->toArray() as $database) {
         $key = (string) $database->getId();
         $endpoint = is_array($state['endpoints'][$key] ?? null) ? $state['endpoints'][$key] : null;
@@ -7052,7 +7063,7 @@ function databaseGatewaySection(Site $site): array
             )),
             'createdAt' => $database->getCreatedAt()?->format(DATE_ATOM),
             'exposure' => publicDatabaseGatewayEndpoint($state, $endpoint, $serviceReady),
-        ];
+        ] + ($sizes[(string) $database->getName()] ?? []);
     }
     return [
         'items' => $items,
@@ -7065,6 +7076,141 @@ function databaseGatewaySection(Site $site): array
             'active' => count((array) ($state['endpoints'] ?? [])),
         ],
     ];
+}
+
+/**
+ * Size in bytes and table count of each database, from information_schema on
+ * its database server (InnoDB sizes are estimates). Databases on a server
+ * that cannot be reached are left out.
+ */
+function siteDatabaseSizes(array $databases): array
+{
+    $servers = [];
+    foreach ($databases as $database) {
+        $server = $database->getDatabaseServer();
+        if ($server === null) continue;
+        $servers[spl_object_id($server)]['server'] = $server;
+        $servers[spl_object_id($server)]['names'][] = (string) $database->getName();
+    }
+    $sizes = [];
+    foreach ($servers as $entry) {
+        $names = $entry['names'];
+        try {
+            $rows = (new DatabaseConnection($entry['server']))->connect(5)->executeQuery(
+                'SELECT table_schema, COUNT(*), COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema IN ('
+                    . implode(', ', array_fill(0, count($names), '?')) . ') GROUP BY table_schema',
+                $names,
+            )->fetchAllNumeric();
+        } catch (Throwable) {
+            continue; // Sizes are informational; the list shows without them.
+        }
+        foreach ($names as $name) $sizes[$name] = ['bytes' => 0, 'tables' => 0];
+        foreach ($rows as [$schema, $tables, $bytes]) {
+            if (isset($sizes[(string) $schema])) $sizes[(string) $schema] = ['bytes' => (int) $bytes, 'tables' => (int) $tables];
+        }
+    }
+    return $sizes;
+}
+
+/**
+ * Gives one of a site database's users a new random password and returns it
+ * once. The gateway's own endpoint user is rotated with its endpoint instead.
+ */
+function rotateDatabaseUserPassword($manager, Site $site, array $operation): array
+{
+    $name = brokerString($operation, 'name', 2, 50, '/^[A-Za-z][A-Za-z0-9-]+$/');
+    $userName = brokerString($operation, 'user', 1, 64, '/^[A-Za-z0-9._-]+$/');
+    $database = databaseGatewayDatabase($site, $name);
+    if (!$database) throw new RuntimeException('That database does not belong to this website.');
+    $endpointUser = (string) (databaseGatewayState()['endpoints'][(string) $database->getId()]['username'] ?? '');
+    $account = null;
+    foreach ($database->getUsers()->toArray() as $candidate) {
+        if ((string) $candidate->getUserName() === $userName && $userName !== $endpointUser) $account = $candidate;
+    }
+    if (!$account) throw new RuntimeException('That user does not belong to this database.');
+    $previous = (string) $account->getDecryptedPassword();
+    // Mixed case, a digit and a symbol, so a password-strength policy on the
+    // database server accepts it.
+    do {
+        $password = databaseGatewayRandomPassword();
+    } while (preg_match('/^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)(?=.*[-_])/', $password) !== 1);
+    try {
+        $connection = (new DatabaseConnection($database->getDatabaseServer()))->connect(10);
+        $plugin = (string) $connection->fetchOne("SELECT plugin FROM mysql.user WHERE user = ? AND host = '%'", [$userName]);
+        $mariaDb = stripos((string) $connection->fetchOne('SELECT VERSION()'), 'mariadb') !== false;
+    } catch (Throwable) {
+        throw new RuntimeException('The database server could not be reached. Nothing was changed.');
+    }
+    // CloudPanel creates database users as 'name'@'%' with
+    // mysql_native_password. The statement names the account's own sign-in
+    // method rather than relying on how a server version treats a bare
+    // IDENTIFIED BY. ALTER USER keeps grants and open sessions; only the
+    // password changes.
+    if (preg_match('/^(mysql_native_password|caching_sha2_password|sha256_password)$/', $plugin) !== 1 || ($mariaDb && $plugin !== 'mysql_native_password')) {
+        throw new RuntimeException($userName . ' signs in with ' . ($plugin !== '' ? $plugin : 'an unknown method') . ', which Panelavo does not change. Nothing was changed.');
+    }
+    $setPassword = static fn(string $secret) => $connection->executeStatement(
+        'ALTER USER ' . $connection->quote($userName) . "@'%' IDENTIFIED " . ($mariaDb ? '' : 'WITH ' . $plugin . ' ') . 'BY ' . $connection->quote($secret),
+    );
+    try {
+        $setPassword($password);
+    } catch (Throwable) {
+        throw new RuntimeException('The database server refused the new password for ' . $userName . '. Nothing was changed.');
+    }
+    try {
+        $account->setPassword(Crypto::encrypt($password));
+        $manager->flush();
+    } catch (Throwable $error) {
+        try {
+            $setPassword($previous);
+        } catch (Throwable) {}
+        throw new RuntimeException('The new password could not be saved in CloudPanel, so the previous password was put back.', 0, $error);
+    }
+    return ['user' => $userName, 'password' => $password];
+}
+
+/** A dump path relative to the site home: a .sql or .sql.gz file with no empty, "." or ".." parts. */
+function databaseImportPath(mixed $value): ?string
+{
+    if (!is_string($value)) return null;
+    $path = trim($value, '/');
+    if ($path === '' || strlen($path) > 1024 || str_contains($path, "\0") || preg_match('/\.sql(\.gz)?$/i', $path) !== 1) return null;
+    foreach (explode('/', $path) as $part) {
+        if ($part === '' || $part === '.' || $part === '..') return null;
+    }
+    return $path;
+}
+
+/**
+ * Imports a .sql or .sql.gz file from the site home into one of the site's
+ * databases, always with the database user's rights (see
+ * importDumpAsDatabaseUser()): its SQL comes from the site user. A
+ * database-only backup is taken first, so the import can be undone from
+ * Backups.
+ */
+function importDatabaseDump(Site $site, array $operation): array
+{
+    $name = brokerString($operation, 'name', 2, 50, '/^[A-Za-z][A-Za-z0-9-]+$/');
+    $path = databaseImportPath($operation['path'] ?? null) ?? invalidBrokerRequest();
+    if (!in_array($name, siteDatabaseNames($site), true)) respond(['ok' => false, 'code' => 'FORBIDDEN']);
+    $home = realSiteDirectory($site);
+    if ($home === null) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
+    // Root never opens the file: the site user checks it here and the mysql
+    // client, also running as the site user, reads it.
+    $check = runSiteCommand($site, ['/bin/sh', '-c', 'test -f "$1" && test -r "$1" && stat -L -c %s -- "$1"', 'sh', './' . $path], 30, false, [], $home);
+    $bytes = trim($check['stdout']);
+    if ($check['code'] !== 0 || preg_match('/^\d+$/', $bytes) !== 1) throw new RuntimeException('The site user cannot read a file at ' . $path . '. Upload the dump with Files first.');
+    if ($bytes === '0') throw new RuntimeException($path . ' is empty.');
+    $backup = createBackup($site, ['files' => false, 'databases' => [$name], 'prune' => false, 'note' => 'Automatic backup before importing ' . $path]);
+    $backupId = (string) ($backup['createdBackupId'] ?? '');
+    try {
+        importDumpAsDatabaseUser($site, $name, $path, 'Database import');
+    } catch (RuntimeException $error) {
+        throw new RuntimeException($error->getMessage() . ' The database may be partly imported; backup ' . $backupId . ' holds it as it was before.');
+    }
+    return ['name' => $name, 'path' => $path, 'bytes' => (int) $bytes, 'backupId' => $backupId];
 }
 
 function databaseGatewaySlot(array $state): int
@@ -8831,6 +8977,12 @@ function runDumpSigningSelfTest(): never
         ['name' => 'old', 'file' => 'databases/old.sql.gz', 'bytes' => 1, 'sha256' => str_repeat('e', 64)],
     ]], 'databases');
     $assert(($payloads[0]['signature'] ?? null) === $signature && array_key_exists('signature', $payloads[1]) && $payloads[1]['signature'] === null, 'payloads carry their signature, or null');
+    foreach (['dump.sql', '/htdocs/app/db.SQL.GZ/', 'backups/old/app.sql.gz'] as $valid) {
+        $assert(databaseImportPath($valid) === trim($valid, '/'), 'import path ' . $valid . ' is valid');
+    }
+    foreach (['', '/', 'dump.txt', 'dump.sql.zip', '../x.sql', 'a/../b.sql', 'a//b.sql', './a.sql', "a\0.sql", str_repeat('a', 1021) . '.sql', ['a.sql'], null] as $invalid) {
+        $assert(databaseImportPath($invalid) === null, 'import path ' . json_encode($invalid) . ' is refused');
+    }
     echo "Database dump signing self-test passed.\n";
     exit(0);
 }
@@ -12599,6 +12751,19 @@ try {
             $endpoint = $database ? ($gatewayState['endpoints'][(string) $database->getId()] ?? null) : null;
             if ($database && is_array($endpoint)) revokeDatabaseGatewayEndpoint($manager, $database, $endpoint, $gatewayState);
             finishClpctl(runClpctl(['db:delete', '--databaseName=' . $databaseName, '--force']));
+
+        case 'database-tools':
+            $site = requireSiteWriter($manager, $user, brokerDomainValue($input['domain'] ?? null), ($input['panelAdmin'] ?? false) === true);
+            $operation = $input['operation'] ?? null;
+            if (!is_array($operation) || count($operation) > 6) invalidBrokerRequest();
+            try {
+                $toolAction = (string) ($operation['action'] ?? '');
+                if ($toolAction === 'rotate-password') respond(['ok' => true, 'data' => rotateDatabaseUserPassword($manager, $site, $operation)]);
+                if ($toolAction === 'import') respond(['ok' => true, 'data' => importDatabaseDump($site, $operation)]);
+            } catch (RuntimeException $error) {
+                respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => $error->getMessage()]);
+            }
+            invalidBrokerRequest();
 
         case 'database-gateway':
             $domain = brokerDomainValue($input['domain'] ?? null);

@@ -111,3 +111,63 @@ describe("rootless socket authorization", () => {
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 });
+
+describe("database tools", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.manageSiteSection.mockResolvedValue({});
+  });
+
+  it("rotates database passwords only in a browser session", async () => {
+    for (const authentication of ["mcp", "api-token"] as const)
+      await expect(
+        manageSiteSectionForActor(
+          actor(authentication),
+          "app.example.com",
+          "databases",
+          { action: "rotate-password", name: "app-db", user: "app-user" },
+        ),
+      ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+    expect(mocks.manageSiteSection).not.toHaveBeenCalled();
+
+    await manageSiteSectionForActor(
+      actor("session"),
+      "app.example.com",
+      "databases",
+      { action: "rotate-password", name: "app-db", user: "app-user" },
+    );
+    expect(mocks.manageSiteSection).toHaveBeenCalledOnce();
+  });
+
+  it("lets only one import run at a time for a website", async () => {
+    let finish: () => void = () => undefined;
+    mocks.manageSiteSection.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    const input = { action: "import", name: "app-db", path: "dump.sql.gz" };
+    const first = manageSiteSectionForActor(
+      actor("session"),
+      "app.example.com",
+      "databases",
+      input,
+    );
+    await vi.waitFor(() => expect(mocks.manageSiteSection).toHaveBeenCalled());
+    await expect(
+      manageSiteSectionForActor(
+        actor("session"),
+        "app.example.com",
+        "databases",
+        input,
+      ),
+    ).rejects.toMatchObject({ code: "OPERATION_BUSY", status: 409 });
+    expect(mocks.assertDiskGrowthAllowed).toHaveBeenCalled();
+    finish();
+    await first;
+    await manageSiteSectionForActor(
+      actor("session"),
+      "app.example.com",
+      "databases",
+      { action: "add", name: "other-db", username: "other", password: "x".repeat(16) },
+    );
+  });
+});

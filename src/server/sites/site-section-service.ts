@@ -104,10 +104,12 @@ function acquireOperation(
   section: string,
   action: string,
 ) {
-  // Running a cron job now can take minutes; its other actions are quick.
+  // Running a cron job now and importing a database dump can take minutes;
+  // the other actions of those sections are quick.
   if (
     !LONG_RUNNING_SECTIONS.has(section) &&
-    !(section === "cron-jobs" && action === "run")
+    !(section === "cron-jobs" && action === "run") &&
+    !(section === "databases" && action === "import")
   )
     return () => undefined;
   const key = operationKey(domain);
@@ -248,6 +250,16 @@ export async function manageSiteSectionForActor(
     throw new AppError(
       "FORBIDDEN",
       "Rootless Docker socket authorization can only be changed from the Panelavo browser interface.",
+      403,
+    );
+  if (
+    section === "databases" &&
+    submittedAction === "rotate-password" &&
+    actor.authentication !== "session"
+  )
+    throw new AppError(
+      "FORBIDDEN",
+      "Database passwords can only be rotated from the Panelavo browser interface, which shows the new password once.",
       403,
     );
   const databaseExposure =
