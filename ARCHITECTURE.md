@@ -214,7 +214,7 @@ Fleet health and replay records now use separate encrypted files, so routine req
 
 ### Website health summary
 
-`src/server/health/site-health.ts` builds the Dashboard's issue list for one actor. It reads the cached site list and three local stores: uptime state (down, certificate expiry), the newest site deployment job, and backup schedules. It makes no per-site CloudPanel calls. `latestSiteJobs()` is a plain read of the jobs store and neither reconciles nor trims jobs. Backup outcomes and failure messages are included only for users who can change websites, matching the website pages. The newest resource sample comes from the in-process sampler history, not a fresh measurement.
+`src/server/health/site-health.ts` builds the Dashboard's issue list for one actor. It reads the cached site list and three local stores: uptime state (down, served certificate), the newest site deployment job, and backup schedules. The bridge's site list includes each website's default certificate (type and expiry) from CloudPanel's records; the summary warns on the earlier of that and the probed certificate. The field is optional, so older and newer bridges stay compatible without a broker protocol bump. It makes no per-site CloudPanel calls. `latestSiteJobs()` is a plain read of the jobs store and neither reconciles nor trims jobs. Backup outcomes and failure messages are included only for users who can change websites, matching the website pages. The newest resource sample comes from the in-process sampler history, not a fresh measurement.
 
 ### Bounded concurrent website monitoring
 

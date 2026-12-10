@@ -207,7 +207,7 @@ Signing in opens the **Dashboard**. Its **Needs attention** list covers the webs
 - websites whose latest deployment failed or did not finish;
 - for users who can change websites, scheduled backups that failed or are retrying.
 
-Each entry links to the website section that fixes it. A Websites card counts websites, monitored websites and websites that are down. Managers and Super Admins also see the newest CPU, memory and disk sample against the alert thresholds. Certificate expiry is known only for websites with uptime checks turned on.
+Each entry links to the website section that fixes it. A Websites card counts websites, monitored websites and websites that are down. Managers and Super Admins also see the newest CPU, memory and disk sample against the alert thresholds. Certificate expiry comes from CloudPanel's record of each website's installed certificate, so it covers every website. For websites with uptime checks, the certificate visitors are actually served also counts, and the earlier expiry wins. On a server whose root bridge predates v0.1.260, only websites with uptime checks are covered until `sudo bash setup.sh` installs the newer bridge.
 
 ### Site list
 
