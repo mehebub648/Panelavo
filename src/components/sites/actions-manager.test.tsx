@@ -442,32 +442,25 @@ describe("ActionsManager", () => {
     expect(screen.getByRole("heading", { name: "Prepare" })).toBeVisible();
   });
 
-  it("opens the Logs tab from deployment verification", () => {
+  it("links deployment verification to the website's Logs section", () => {
     render(
       <ActionsManager
         domain="example.test"
         initialData={dockerData(true)}
-        logs={
-          <section aria-label="Loaded application logs">Log content</section>
-        }
+        logsHref="/sites/example.test/logs"
       />,
     );
     chooseStep("Verify");
-    fireEvent.click(screen.getByRole("button", { name: "View logs" }));
 
-    expect(screen.getByRole("tab", { name: "Logs" })).toHaveAttribute(
-      "aria-selected",
-      "true",
+    expect(screen.getByRole("link", { name: "View logs" })).toHaveAttribute(
+      "href",
+      "/sites/example.test/logs",
     );
+    // Logs and Cron jobs are workspace sections, not Operations tabs.
+    expect(screen.queryByRole("tab", { name: "Logs" })).not.toBeInTheDocument();
     expect(
-      screen.getByRole("region", { name: "Loaded application logs" }),
-    ).toBeVisible();
-    expect(new URLSearchParams(window.location.search).get("tab")).toBe("logs");
-    expect(new URLSearchParams(window.location.search).get("step")).toBe("4");
-
-    fireEvent.click(screen.getByRole("tab", { name: "Deployment" }));
-    expect(screen.getByText("Log content")).toBeInTheDocument();
-    expect(screen.getByText("Log content")).not.toBeVisible();
+      screen.getAllByRole("tab").map((tab) => tab.textContent),
+    ).toEqual(["Deployment", "Runtime", "Advanced tools"]);
   });
 
   it("lets Next.js record the step URL without replaying its internal history marker", () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SiteSectionNav } from "./site-section-nav";
 
@@ -23,70 +23,86 @@ afterEach(() => {
   pathname = "/sites/example.test/settings";
 });
 
+const linkText = (nav: HTMLElement) =>
+  within(nav)
+    .getAllByRole("link")
+    .map((link) => link.textContent);
+
 describe("site section navigation", () => {
-  it("keeps common tasks primary and portals advanced developer tools", () => {
+  it("shows seven groups and the sections of the active one", () => {
+    pathname = "/sites/example.test/git";
     render(<SiteSectionNav domain="example.test" />);
 
-    expect(screen.getByRole("link", { name: /Settings/ })).toBeVisible();
-    expect(screen.getByRole("link", { name: /Files/ })).toBeVisible();
-    expect(screen.getByRole("link", { name: /Backups/ })).toBeVisible();
-    const developerTools = screen.getByRole("button", {
-      name: "Developer tools",
+    const groups = screen.getByRole("navigation", {
+      name: "example.test tools",
     });
-    expect(developerTools).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("link", { name: /Vhost/ })).not.toBeInTheDocument();
-    fireEvent.keyDown(developerTools, { key: "Enter" });
-    expect(developerTools).toHaveAttribute("aria-expanded", "true");
-    const menu = screen.getByRole("menu", { name: "Developer tools" });
-    expect(menu).toHaveClass("z-[80]");
-    expect(menu.closest("nav")).toBeNull();
-    expect(screen.getByRole("menuitem", { name: /Vhost/ })).toHaveAttribute(
-      "href",
-      "/sites/example.test/vhost",
-    );
-    expect(screen.getByRole("menuitem", { name: /Git & Deploy/ })).toHaveAttribute(
-      "href",
-      "/sites/example.test/git",
-    );
-    expect(screen.getByRole("menuitem", { name: /Terminal/ })).toHaveAttribute(
-      "href",
-      "/sites/example.test/terminal",
-    );
-  });
+    expect(linkText(groups)).toEqual([
+      "Settings",
+      "Deploy",
+      "Files",
+      "Data",
+      "Domains",
+      "Access",
+      "Advanced",
+    ]);
+    const deploy = within(groups).getByRole("link", { name: "Deploy" });
+    expect(deploy).toHaveAttribute("aria-current", "true");
+    expect(deploy).toHaveAttribute("href", "/sites/example.test/actions");
 
-  it("names the active developer section after deep-link navigation", () => {
-    pathname = "/sites/example.test/git";
-    const view = render(<SiteSectionNav domain="example.test" />);
-    const developerTools = screen.getByRole("button", {
-      name: "Developer tools: Git & Deploy",
+    const sections = screen.getByRole("navigation", {
+      name: "Deploy sections",
     });
-    expect(developerTools).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    fireEvent.keyDown(developerTools, { key: "Enter" });
-    expect(screen.getByRole("menuitem", { name: /Git & Deploy/ })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-
-    pathname = "/sites/example.test/terminal";
-    view.rerender(<SiteSectionNav domain="example.test" />);
-    expect(screen.getByRole("button", { name: "Developer tools: Terminal" })).toHaveAttribute(
+    expect(linkText(sections)).toEqual([
+      "Operations",
+      "Git",
+      "Environment",
+      "Logs",
+    ]);
+    expect(within(sections).getByRole("link", { name: "Git" })).toHaveAttribute(
       "aria-current",
       "page",
     );
   });
 
-  it("keeps project endpoints limited to their supported common tasks", () => {
-    render(<SiteSectionNav domain="service.example.test" serviceSite />);
-    expect(screen.getByRole("link", { name: /Settings/ })).toBeVisible();
-    expect(screen.getByRole("link", { name: /Domains/ })).toBeVisible();
-    expect(screen.getByRole("link", { name: /Security/ })).toBeVisible();
+  it("marks a one-section group as the page without a second row", () => {
+    render(<SiteSectionNav domain="example.test" />);
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     expect(
-      screen.queryByRole("button", { name: /Developer tools/ }),
+      screen.queryByRole("navigation", { name: /sections$/ }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Backups/ })).not.toBeInTheDocument();
+  });
+
+  it("links connected-server sections under their route base", () => {
+    pathname = "/servers/node-a/sites/example.test/cron-jobs";
+    render(
+      <SiteSectionNav
+        domain="example.test"
+        routeBase="/servers/node-a/sites"
+      />,
+    );
+    expect(screen.getByRole("link", { name: "Advanced" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(screen.getByRole("link", { name: "Cron jobs" })).toHaveAttribute(
+      "href",
+      "/servers/node-a/sites/example.test/cron-jobs",
+    );
+  });
+
+  it("keeps project endpoints limited to their supported sections", () => {
+    pathname = "/sites/service.example.test/users";
+    render(<SiteSectionNav domain="service.example.test" serviceSite />);
+    const groups = screen.getByRole("navigation", {
+      name: "service.example.test tools",
+    });
+    expect(linkText(groups)).toEqual(["Settings", "Domains", "Access"]);
+    expect(screen.getByRole("link", { name: "SSH/FTP" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
   });
 });

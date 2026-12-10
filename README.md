@@ -290,7 +290,7 @@ The Operations page also shows an auto-detected **Runtime** panel: PM2 processes
 
 ### Environment management
 
-Site Settings includes an Environment manager that auto-detects `.env`, `.env.local`, and `.env.production` in the configured application root and edits them with comment-preserving rewrites. The primary `.env` is mirrored into a marker-tagged export block in the site user's `~/.profile`, so login shells, cron jobs, and terminal sessions see the same variables, and PM2 launches from Operations inject the `.env` variables directly (CloudPanel's expected `PORT` always wins over a conflicting `.env` entry). Applications therefore receive their configuration whether or not they parse `.env` themselves. Environment values are loaded and rendered only for users who can manage the website.
+The website's **Deploy › Environment** section is an Environment manager that auto-detects `.env`, `.env.local`, and `.env.production` in the configured application root and edits them with comment-preserving rewrites. The primary `.env` is mirrored into a marker-tagged export block in the site user's `~/.profile`, so login shells, cron jobs, and terminal sessions see the same variables, and PM2 launches from Operations inject the `.env` variables directly (CloudPanel's expected `PORT` always wins over a conflicting `.env` entry). Applications therefore receive their configuration whether or not they parse `.env` themselves. Environment values are loaded and rendered only for users who can manage the website.
 
 ### Backups
 
@@ -461,11 +461,11 @@ Removing a domain from a website detaches its alias and related redirect setting
 
 Website Settings shows the project folder separately from the advanced public web folder and upstream. Saves submit changed fields only. Routing changes show the exact old and new upstream for confirmation; they do not restart or reconfigure the application.
 
-Environment edits prompt before file switches or page navigation discard them. If Environment cannot load, Settings shows a retryable error card instead of hiding the section.
+Environment edits prompt before file switches or page navigation discard them. If Environment cannot load, its section shows a retryable error card instead of an empty page.
 
 After creating an application website, the website list shows its exact assigned website port and next steps. Docker examples publish to 127.0.0.1 only; the website port is the host side of the mapping, separate from the container's internal port.
 
-Website navigation keeps common tasks visible and groups Vhost, Git & Deploy and Terminal under Developer tools. The same direct URLs and browser Back/Forward behavior remain available.
+The website workspace has seven tabs: **Settings**, **Deploy** (Operations, Git, Environment, Logs), **Files** (Files, Terminal), **Data** (Databases, Backups), **Domains** (Domains, SSL/TLS), **Access** (Security, SSH/FTP) and **Advanced** (Vhost, Cron jobs). A second row lists the sections of the active tab, and each section shows only its own content. Every section keeps its own URL, so existing links and browser Back/Forward still work. Project endpoints show only Settings, Domains and Access.
 
 Website Settings can align the proxy with an already-running application owned by that website. The target must be a healthy private loopback listener and cannot belong to another website; Panelavo checks it again after saving and restores the previous proxy setting if it stops responding.
 

@@ -1,11 +1,11 @@
 "use client";
+import Link from "next/link";
 import { formatBytes, formatUptime } from "@/lib/format";
 import { DeploymentManager } from "@/components/sites/deployment-manager";
 
 import React, {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   useTransition,
@@ -131,8 +131,6 @@ const WORKSPACE_TABS = [
   ["deployment", "Deployment"],
   ["runtime", "Runtime"],
   ["advanced", "Advanced tools"],
-  ["jobs", "Scheduled jobs"],
-  ["logs", "Logs"],
 ] as const;
 
 type WorkspaceTab = (typeof WORKSPACE_TABS)[number][0];
@@ -197,22 +195,18 @@ export function ActionsManager({
   domain,
   initialData,
   apiBase = "",
-  scheduledJobs,
-  logs,
+  logsHref,
 }: {
   domain: string;
   initialData: OperationsData;
   apiBase?: string;
-  scheduledJobs?: React.ReactNode;
-  logs?: React.ReactNode;
+  /** The website's Logs section, linked from deployment verification. */
+  logsHref?: string;
 }) {
   const router = useRouter();
   const [data, setData] = useState(initialData);
   const [workflowStep, setWorkflowStep] = useState(0);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("deployment");
-  const [openedWorkspaceTabs, setOpenedWorkspaceTabs] = useState<
-    Set<WorkspaceTab>
-  >(() => new Set(["deployment"]));
   const [showPassedChecks, setShowPassedChecks] = useState(false);
   const [latestRun, setLatestRun] = useState<OperationRun | null>(
     initialData.run ?? null,
@@ -241,24 +235,11 @@ export function ActionsManager({
     deployment: null,
     runtime: null,
     advanced: null,
-    jobs: null,
-    logs: null,
   });
 
-  const hasScheduledJobs = Boolean(scheduledJobs);
-  const hasLogs = Boolean(logs);
-  const visibleWorkspaceTabs = useMemo(
-    () =>
-      WORKSPACE_TABS.filter(([value]) => {
-        if (value === "jobs") return hasScheduledJobs;
-        if (value === "logs") return hasLogs;
-        return true;
-      }),
-    [hasLogs, hasScheduledJobs],
-  );
 
   useEffect(() => {
-    const syncLocation = (resetOpened: boolean) => {
+    const syncLocation = () => {
       const params = new URLSearchParams(window.location.search);
       const value = Number(params.get("step"));
       setWorkflowStep(
@@ -266,23 +247,15 @@ export function ActionsManager({
       );
       const requestedTab = params.get("tab") as WorkspaceTab | null;
       const resolvedTab =
-        requestedTab && visibleWorkspaceTabs.some(([tab]) => tab === requestedTab)
+        requestedTab && WORKSPACE_TABS.some(([tab]) => tab === requestedTab)
           ? requestedTab
           : "deployment";
       setWorkspaceTab(resolvedTab);
-      setOpenedWorkspaceTabs((current) => {
-        if (resetOpened) return new Set(["deployment", resolvedTab]);
-        if (current.has(resolvedTab)) return current;
-        const next = new Set(current);
-        next.add(resolvedTab);
-        return next;
-      });
     };
-    const syncHistory = () => syncLocation(false);
-    syncLocation(true);
-    window.addEventListener("popstate", syncHistory);
-    return () => window.removeEventListener("popstate", syncHistory);
-  }, [domain, apiBase, visibleWorkspaceTabs]);
+    syncLocation();
+    window.addEventListener("popstate", syncLocation);
+    return () => window.removeEventListener("popstate", syncLocation);
+  }, [domain, apiBase]);
 
   function chooseWorkspaceTab(value: WorkspaceTab, focus = false) {
     if (workspaceTab !== value) {
@@ -291,12 +264,6 @@ export function ActionsManager({
       window.history.pushState(null, "", url);
     }
     setWorkspaceTab(value);
-    setOpenedWorkspaceTabs((current) => {
-      if (current.has(value)) return current;
-      const next = new Set(current);
-      next.add(value);
-      return next;
-    });
     if (focus) {
       window.requestAnimationFrame(() =>
         workspaceTabRefs.current[value]?.focus(),
@@ -308,21 +275,21 @@ export function ActionsManager({
     event: React.KeyboardEvent<HTMLButtonElement>,
     current: WorkspaceTab,
   ) {
-    const currentIndex = visibleWorkspaceTabs.findIndex(
+    const currentIndex = WORKSPACE_TABS.findIndex(
       ([tab]) => tab === current,
     );
     let nextIndex: number | undefined;
     if (event.key === "ArrowRight")
-      nextIndex = (currentIndex + 1) % visibleWorkspaceTabs.length;
+      nextIndex = (currentIndex + 1) % WORKSPACE_TABS.length;
     if (event.key === "ArrowLeft")
       nextIndex =
-        (currentIndex - 1 + visibleWorkspaceTabs.length) %
-        visibleWorkspaceTabs.length;
+        (currentIndex - 1 + WORKSPACE_TABS.length) %
+        WORKSPACE_TABS.length;
     if (event.key === "Home") nextIndex = 0;
-    if (event.key === "End") nextIndex = visibleWorkspaceTabs.length - 1;
+    if (event.key === "End") nextIndex = WORKSPACE_TABS.length - 1;
     if (nextIndex === undefined) return;
     event.preventDefault();
-    chooseWorkspaceTab(visibleWorkspaceTabs[nextIndex][0], true);
+    chooseWorkspaceTab(WORKSPACE_TABS[nextIndex][0], true);
   }
 
   function chooseWorkflowStep(value: number) {
@@ -590,7 +557,7 @@ export function ActionsManager({
         aria-label="Operations workspace"
         className="flex gap-1 overflow-x-auto rounded-2xl border border-slate-200 bg-slate-100/70 p-1"
       >
-        {visibleWorkspaceTabs.map(([value, label]) => (
+        {WORKSPACE_TABS.map(([value, label]) => (
           <button
             key={value}
             ref={(element) => {
@@ -834,13 +801,12 @@ export function ActionsManager({
                   Restart application
                 </Button>
               )}
-              {data.permissions?.manage && logs && (
-                <Button
-                  variant="outline"
-                  onClick={() => chooseWorkspaceTab("logs", true)}
-                >
-                  <ScrollText className="h-4 w-4" />
-                  View logs
+              {data.permissions?.manage && logsHref && (
+                <Button variant="outline" asChild>
+                  <Link href={logsHref}>
+                    <ScrollText className="h-4 w-4" />
+                    View logs
+                  </Link>
                 </Button>
               )}
               <a
@@ -1995,28 +1961,6 @@ export function ActionsManager({
           </section>
         )}
       </div>
-
-      {scheduledJobs && (
-        <div
-          role="tabpanel"
-          id="operations-panel-jobs"
-          aria-labelledby="operations-tab-jobs"
-          hidden={workspaceTab !== "jobs"}
-        >
-          {openedWorkspaceTabs.has("jobs") ? scheduledJobs : null}
-        </div>
-      )}
-
-      {logs && (
-        <div
-          role="tabpanel"
-          id="operations-panel-logs"
-          aria-labelledby="operations-tab-logs"
-          hidden={workspaceTab !== "logs"}
-        >
-          {openedWorkspaceTabs.has("logs") ? logs : null}
-        </div>
-      )}
 
       {confirmation && (
         <ConfirmDialog

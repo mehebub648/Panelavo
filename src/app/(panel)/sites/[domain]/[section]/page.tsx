@@ -1,6 +1,4 @@
-import { LazySiteSection } from "@/components/sites/lazy-site-section";
 import { notFound } from "next/navigation";
-import type { ReactNode } from "react";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { requireAccessibleSiteOrRedirect } from "@/server/auth/site-access";
 import { SiteSettings } from "@/components/sites/site-settings";
@@ -43,15 +41,16 @@ const titles: Record<string, string> = {
   backups: "Backups",
   "cron-jobs": "Cron Jobs",
   logs: "Logs",
+  env: "Environment",
 };
 const descriptions: Record<string, string> = {
   settings: "Project root, serving directory, runtime, and core website configuration.",
   domains: "System domain, your own domains, DNS, and SSL for this website.",
-  actions: "Deployment readiness, lifecycle controls, scheduled jobs, and logs.",
+  actions: "Deployment readiness, runtime and lifecycle controls.",
   vhost: "Review and update the NGINX configuration for this website.",
   databases: "Create databases and manage their associated users.",
   certificates: "Issue, renew, and review TLS certificates.",
-  security: "Control blocked traffic, authentication, proxy access, SSH, and FTP.",
+  security: "Control blocked traffic, authentication, and proxy access.",
   users: "Manage shell and file-transfer access to this website.",
   "file-manager": "Browse and organize files in the project root.",
   git: "Manage repository status, remotes, branches, commits, pulls, and pushes.",
@@ -59,9 +58,8 @@ const descriptions: Record<string, string> = {
   backups: "Snapshot and restore this website's files and databases.",
   "cron-jobs": "Create and review recurring background commands.",
   logs: "Inspect available log files and clear them when needed.",
+  env: "Edit the application's .env files. The main .env is also exported to the site user's shell, cron jobs and Terminal.",
 };
-const certificateStatusDescription =
-  "Review installed certificates, their covered domains, expiry, and active status.";
 
 export default async function SiteSectionPage({
   params,
@@ -84,19 +82,10 @@ export default async function SiteSectionPage({
   const canWrite =
     session.user.canCreateSites || session.user.panelRole === "admin";
   if (section === "settings") {
-    const isService = Boolean(siteMeta?.parent);
-    // Environment values are secrets: they are only loaded and rendered for
-    // users who can already manage this website's files. Project endpoints run
-    // no app of their own, so they get no environment section.
-    const [uptime, applicationRootDirectory, label, env] = await Promise.all([
+    const [uptime, applicationRootDirectory, label] = await Promise.all([
       getUptime(domain),
       getSiteRootOverride(domain),
       getSiteLabel(domain, site.id),
-      canWrite && !isService
-        ? cloudPanel
-            .getSiteSection(session.record.cloudPanel, domain, "env")
-            .catch(() => undefined)
-        : null,
     ]);
     const mergedSite = {
       ...site,
@@ -107,18 +96,38 @@ export default async function SiteSectionPage({
     return (
       <div className="w-full space-y-5">
         <SiteSettings initialSite={mergedSite} user={session.user} uptime={uptime} />
-        {siteMeta && !isService ? (
+        {siteMeta && !siteMeta.parent ? (
           <LinkedServices parentDomain={domain} canWrite={canWrite} />
         ) : null}
-        {env === undefined ? (
-          <EnvironmentUnavailable />
+      </div>
+    );
+  }
+  if (section === "env") {
+    // Environment values are secrets: they are only loaded and rendered for
+    // users who can already manage this website's files. Project endpoints run
+    // no app of their own and never reach this section.
+    const env = canWrite
+      ? await cloudPanel
+          .getSiteSection(session.record.cloudPanel, domain, "env")
+          .catch(() => undefined)
+      : null;
+    return (
+      <div className="w-full space-y-5">
+        <PageHeader as="h2" title={titles.env} description={descriptions.env} />
+        {!canWrite ? (
+          <p className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-500 shadow-card">
+            Only users who can change this website can see its environment
+            variables.
+          </p>
         ) : env ? (
           <EnvManager
             domain={domain}
             initialData={env as EnvSectionData}
             canWrite={canWrite}
           />
-        ) : null}
+        ) : (
+          <EnvironmentUnavailable />
+        )}
       </div>
     );
   }
@@ -169,34 +178,13 @@ export default async function SiteSectionPage({
     );
   }
   if (section === "domains") {
-    const certificates = await cloudPanel.getSiteSection(
-      session.record.cloudPanel,
-      domain,
-      "certificates",
-    );
     return (
       <div className="w-full space-y-5">
         <PageHeader as="h2"
           title="Domains"
           description={descriptions.domains}
         />
-        <DomainsManager
-          domain={domain}
-          canWrite={
-            session.user.canCreateSites || session.user.panelRole === "admin"
-          }
-        />
-        <SectionBlock
-          title="Installed certificates"
-          description={certificateStatusDescription}
-        >
-          <SiteSectionManager
-            domain={domain}
-            section="certificates"
-            initialData={(certificates ?? {}) as Record<string, unknown>}
-            displayOnly
-          />
-        </SectionBlock>
+        <DomainsManager domain={domain} canWrite={canWrite} />
       </div>
     );
   }
@@ -214,78 +202,15 @@ export default async function SiteSectionPage({
           <ActionsManager
             domain={domain}
             initialData={actionsResult.value as OperationsData}
-            scheduledJobs={
-              canWrite ? (
-                <LazySiteSection
-                  domain={domain}
-                  section="cron-jobs"
-                  title="Scheduled jobs"
-                  canWrite
-                />
-              ) : undefined
-            }
-            logs={
-              canWrite ? (
-                <LazySiteSection
-                  domain={domain}
-                  section="logs"
-                  title="Application logs"
-                  canWrite
-                />
-              ) : undefined
-            }
+            logsHref={`/sites/${encodeURIComponent(domain)}/logs`}
           />
         ) : (
-          <div className="space-y-5">
-            <SectionUnavailable name="deployment checks and actions" />
-            {canWrite ? (
-              <>
-                <LazySiteSection
-                  domain={domain}
-                  section="cron-jobs"
-                  title="Scheduled jobs"
-                  canWrite
-                />
-                <LazySiteSection
-                  domain={domain}
-                  section="logs"
-                  title="Application logs"
-                  canWrite
-                />
-              </>
-            ) : null}
-          </div>
+          <SectionUnavailable name="deployment checks and actions" />
         )}
       </div>
     );
   }
-  if (section === "security") {
-    const { security, users } = await cloudPanel.getSiteSections(
-      session.record.cloudPanel,
-      domain,
-      ["security", "users"],
-    );
-    return (
-      <div className="w-full space-y-7">
-        <PageHeader as="h2"
-          title="Security"
-          description={descriptions.security}
-        />
-        <SiteSectionManager
-          domain={domain}
-          section="security"
-          initialData={(security ?? {}) as Record<string, unknown>}
-        />
-        <SectionBlock title="SSH/FTP access" description={descriptions.users}>
-          <SiteSectionManager
-            domain={domain}
-            section="users"
-            initialData={(users ?? {}) as Record<string, unknown>}
-          />
-        </SectionBlock>
-      </div>
-    );
-  }
+  // Security and SSH/FTP are separate sections and use the generic manager.
   // The database manager (standalone phpMyAdmin on its own certified
   // subdomain) replaces links into CloudPanel's self-signed port-8443 portal.
   const [data, databaseManagerUrl] = await Promise.all([
@@ -310,32 +235,12 @@ export default async function SiteSectionPage({
   );
 }
 
-function SectionBlock({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="space-y-4">
-      <div>
-        <h3 className="text-xl font-bold tracking-tight text-ink">{title}</h3>
-        <p className="mt-1 text-sm text-slate-500">{description}</p>
-      </div>
-      {children}
-    </div>
-  );
-}
-
 function SectionUnavailable({ name }: { name: string }) {
   return (
     <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 text-sm text-amber-900 shadow-card">
       <p className="font-bold">Could not load {name}</p>
       <p className="mt-1 text-amber-800">
-        The other Operations sections remain available. Refresh this page after
+        Other website sections remain available. Refresh this page after
         checking the server service.
       </p>
     </div>

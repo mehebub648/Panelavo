@@ -13,7 +13,6 @@ import {
 import { DeploymentManager, DeploymentOutput } from "./deployment-manager";
 import { DeployHookManager } from "./deploy-hook-manager";
 import { GitManager } from "./git-manager";
-import { LazySiteSection } from "./lazy-site-section";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 describe("deployment browser workflow", () => {
@@ -379,21 +378,6 @@ describe("deployment browser workflow", () => {
       screen.queryByRole("button", { name: /Deploy latest/ }),
     ).not.toBeInTheDocument();
     expect(screen.queryByText(/Deployment settings/)).not.toBeInTheDocument();
-  });
-  it("loads detailed logs when the selected tab mounts its section", async () => {
-    vi.mocked(fetch).mockResolvedValue({
-      json: async () => ({ success: true, data: { items: [] } }),
-    } as Response);
-    render(
-      <LazySiteSection
-        domain="site.test"
-        section="logs"
-        title="Application logs"
-        canWrite
-      />,
-    );
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    expect(fetch).toHaveBeenCalledWith("/api/sites/site.test/sections/logs");
   });
   it("keeps keyboard focus in the deployment review and restores it on Escape", async () => {
     vi.mocked(fetch).mockResolvedValue({

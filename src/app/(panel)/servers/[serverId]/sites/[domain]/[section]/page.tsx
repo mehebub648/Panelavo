@@ -1,4 +1,3 @@
-import { LazySiteSection } from "@/components/sites/lazy-site-section";
 import { getFleetSiteForRender } from "@/server/fleet/page-data";
 import { notFound } from "next/navigation";
 import { ActionsManager } from "@/components/sites/actions-manager";
@@ -154,24 +153,7 @@ export default async function FleetSiteSectionPage({
           domain={domain}
           initialData={actions as OperationsData}
           apiBase={apiBase}
-          scheduledJobs={
-            <LazySiteSection
-              domain={domain}
-              section="cron-jobs"
-              title="Scheduled jobs"
-              canWrite
-              apiBase={apiBase}
-            />
-          }
-          logs={
-            <LazySiteSection
-              domain={domain}
-              section="logs"
-              title="Application logs"
-              canWrite
-              apiBase={apiBase}
-            />
-          }
+          logsHref={`/servers/${serverId}/sites/${encodeURIComponent(domain)}/logs`}
         />
       </Section>
     );
