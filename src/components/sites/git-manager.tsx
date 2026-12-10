@@ -26,6 +26,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useDialogFocus } from "@/components/ui/use-dialog-focus";
+import { Dialog } from "@/components/ui/dialog";
 import {
   DeploymentManager,
   DeploymentOutput,
@@ -1566,24 +1567,9 @@ function Modal({
   close: () => void;
   children: React.ReactNode;
 }) {
-  const dialogRef = useDialogFocus(close);
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4">
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className="max-h-[90vh] w-full max-w-2xl overflow-auto rounded-2xl bg-white p-6 shadow-2xl"
-      >
-        <div className="mb-5 flex justify-between">
-          <h3 className="text-lg font-bold">{title}</h3>
-          <button aria-label="Close dialog" onClick={close}>
-            ×
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
+    <Dialog title={title} onClose={close} size="lg">
+      {children}
+    </Dialog>
   );
 }

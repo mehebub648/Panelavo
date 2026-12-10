@@ -1,5 +1,6 @@
 "use client";
 
+import { Dialog } from "@/components/ui/dialog";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
@@ -1274,39 +1275,14 @@ function FormModal({
   onClose: () => void;
   children: React.ReactNode;
 }) {
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-slate-950/40 p-4 backdrop-blur-sm"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+  return (
+    <Dialog
+      title={title}
+      description="Review the details before continuing."
+      onClose={onClose}
+      size="lg"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className="my-auto w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl"
-      >
-        <div className="flex items-center justify-between border-b border-slate-100 px-6 py-5">
-          <div>
-            <h2 className="text-lg font-bold text-ink">{title}</h2>
-            <p className="mt-0.5 text-sm text-slate-500">
-              Review the details before continuing.
-            </p>
-          </div>
-          <Button
-            aria-label={`Close ${title}`}
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={onClose}
-          >
-            <X className="h-5 w-5" />
-          </Button>
-        </div>
-        <div className="p-6">{children}</div>
-      </div>
-    </div>,
-    document.body,
+      {children}
+    </Dialog>
   );
 }

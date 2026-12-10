@@ -77,7 +77,7 @@ describe("UserModal", () => {
       screen.getByRole("button", { name: "Close dialog" }),
     );
     expect(document.body.style.overflow).toBe("hidden");
-    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(close).toHaveBeenCalledTimes(1);
     unmount();
     expect(document.activeElement).toBe(trigger);

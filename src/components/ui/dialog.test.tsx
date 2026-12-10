@@ -22,11 +22,11 @@ describe("Dialog", () => {
     );
     const dialog = screen.getByRole("dialog", { name: "Create backup" });
     expect(dialog).toHaveAccessibleDescription("Choose what to include.");
-    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Close dialog" })).toHaveFocus();
     const save = screen.getByRole("button", { name: "Save" });
     save.focus();
     fireEvent.keyDown(dialog, { key: "Tab" });
-    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Close dialog" })).toHaveFocus();
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -54,7 +54,7 @@ describe("Dialog", () => {
     expect(document.body.style.overflow).toBe("hidden");
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     fireEvent.mouseDown(screen.getByRole("dialog").parentElement!);
-    expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Close dialog" })).toBeDisabled();
     expect(onClose).not.toHaveBeenCalled();
     unmount();
     expect(document.body.style.overflow).toBe("");

@@ -16,7 +16,8 @@ const SIZES = {
 /**
  * Modal dialog: rendered in a portal above the page, with a labelled title,
  * focus kept inside, Escape and backdrop click to close (both disabled while
- * `busy`), and page scrolling locked while open.
+ * `busy`), and page scrolling locked while open. Header and footer stay in
+ * view; a long body scrolls inside the dialog.
  */
 export function Dialog({
   title,
@@ -55,7 +56,7 @@ export function Dialog({
   if (typeof document === "undefined") return null;
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex animate-fade-in items-center justify-center overflow-y-auto bg-slate-950/40 p-4 backdrop-blur-sm duration-200"
+      className="fixed inset-0 z-[100] flex animate-fade-in items-center justify-center bg-slate-950/40 p-3 backdrop-blur-sm duration-200 sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close();
       }}
@@ -67,13 +68,14 @@ export function Dialog({
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
         aria-busy={busy || undefined}
+        tabIndex={-1}
         className={cn(
-          "my-auto w-full animate-zoom-in overflow-hidden rounded-2xl bg-white shadow-2xl duration-200",
+          "flex max-h-[calc(100dvh-1.5rem)] w-full animate-zoom-in flex-col overflow-hidden rounded-2xl bg-white shadow-2xl duration-200 sm:max-h-[calc(100dvh-3rem)]",
           SIZES[size],
           className,
         )}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-6 py-5">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-100 px-6 py-5">
           <div className="min-w-0">
             <h2 id={titleId} className="text-lg font-bold text-ink">
               {title}
@@ -86,7 +88,7 @@ export function Dialog({
           </div>
           <button
             type="button"
-            aria-label="Close"
+            aria-label="Close dialog"
             disabled={busy}
             onClick={close}
             className="rounded-full p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50"
@@ -94,9 +96,13 @@ export function Dialog({
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className={cn("p-6", bodyClassName)}>{children}</div>
+        <div
+          className={cn("min-h-0 flex-1 overflow-y-auto p-6", bodyClassName)}
+        >
+          {children}
+        </div>
         {footer && (
-          <div className="flex flex-wrap justify-end gap-3 border-t border-slate-100 px-6 py-4">
+          <div className="flex shrink-0 flex-wrap justify-end gap-3 border-t border-slate-100 px-6 py-4">
             {footer}
           </div>
         )}

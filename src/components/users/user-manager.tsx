@@ -1,7 +1,7 @@
 "use client";
 import React from "react";
-import { useState, useMemo, useEffect, useId, useRef } from "react";
-import { createPortal } from "react-dom";
+import { useState, useMemo, useEffect } from "react";
+import { Dialog } from "@/components/ui/dialog";
 import {
   KeyRound,
   LinkIcon,
@@ -9,7 +9,6 @@ import {
   Plus,
   Trash2,
   UserRound,
-  X,
   Shield,
   Globe,
   ShieldAlert,
@@ -1078,82 +1077,15 @@ export function UserModal({
   close: () => void;
   children: React.ReactNode;
 }) {
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const titleId = useId();
-
-  useEffect(() => {
-    const previousFocus = document.activeElement as HTMLElement | null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const focusable = () =>
-      Array.from(
-        dialogRef.current?.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-        ) ?? [],
-      ).filter((item) => !item.hasAttribute("hidden"));
-    (focusable()[0] ?? dialogRef.current)?.focus();
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const items = focusable();
-      if (!items.length) {
-        event.preventDefault();
-        dialogRef.current?.focus();
-        return;
-      }
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      previousFocus?.focus();
-    };
-  }, [close]);
-
-  return createPortal(
-    <div
-      className="animate-fade-in fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-3 backdrop-blur-sm duration-200 sm:p-6"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) close();
-      }}
+  // Children lay out their own scrolling body and footer.
+  return (
+    <Dialog
+      title={title}
+      onClose={close}
+      size="xl"
+      bodyClassName="flex flex-col overflow-hidden p-0"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        className="animate-zoom-in flex max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl duration-200 sm:max-h-[calc(100dvh-3rem)]"
-      >
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-100 bg-white px-6 py-5">
-          <h3 id={titleId} className="text-xl font-bold text-slate-900">
-            {title}
-          </h3>
-          <button
-            type="button"
-            aria-label="Close dialog"
-            onClick={close}
-            className="rounded-full p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>,
-    document.body,
+      {children}
+    </Dialog>
   );
 }
