@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { operationCommands, operationFixCommands } from "@/schemas/operations";
+import {
+  gitRequestSchema,
+  operationCommands,
+  operationFixCommands,
+} from "@/schemas/operations";
 import { siteSectionToolSchema } from "./site-section-tool-schema";
 
 const domain = "site-100.example.com";
@@ -319,6 +323,13 @@ describe("MCP site-section tool schema", () => {
       name: "storage.tar",
       extractTo: "htdocs/app",
     });
+  });
+
+  it("accepts a files-only pull like the browser API", () => {
+    const operation = { action: "pull", branch: "main", filesOnly: true };
+    expect(gitRequestSchema.safeParse(operation).success).toBe(true);
+    parses("git", operation);
+    rejects("git", { action: "pull", branch: "main", filesOnly: "yes" });
   });
 
   it("retains existing conditional operation and per-area limits", () => {

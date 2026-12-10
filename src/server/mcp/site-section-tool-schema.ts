@@ -406,7 +406,13 @@ const gitOperationSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("init") }).strict(),
   z.object({ action: z.literal("set-remote"), url: gitRemoteSchema }).strict(),
   z.object({ action: z.literal("fetch") }).strict(),
-  z.object({ action: z.literal("pull"), branch: gitBranchSchema }).strict(),
+  z
+    .object({
+      action: z.literal("pull"),
+      branch: gitBranchSchema,
+      filesOnly: z.boolean().optional(),
+    })
+    .strict(),
   z.object({ action: z.literal("push"), branch: gitBranchSchema }).strict(),
   z
     .object({
