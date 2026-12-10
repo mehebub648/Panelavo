@@ -71,7 +71,9 @@ final class VpnOperationException extends RuntimeException
 function respond(array $value, int $status = 0): never
 {
     finishDurableOperation($value, $status);
-    echo json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES), PHP_EOL;
+    // Command output (terminal, cron runs, logs) may hold invalid UTF-8;
+    // replace those bytes rather than fail the whole response.
+    echo json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), PHP_EOL;
     exit($status);
 }
 
@@ -97,7 +99,7 @@ function durableOperationProcessIdentity(): array
 
 function durableOperationWrite(string $path, array $record): bool
 {
-    $encoded = json_encode($record, JSON_UNESCAPED_SLASHES);
+    $encoded = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     if (!is_string($encoded)) return false;
     $temporary = $path . '.tmp-' . bin2hex(random_bytes(6));
     $handle = @fopen($temporary, 'x');
@@ -182,7 +184,7 @@ function finishDurableOperation(array $result, int $exitStatus): void
     global $panelavoDurableOperation;
     if (!is_array($panelavoDurableOperation ?? null)) return;
     $record = $panelavoDurableOperation['record'];
-    $encoded = json_encode($result, JSON_UNESCAPED_SLASHES);
+    $encoded = json_encode($result, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     if (!is_string($encoded) || strlen($encoded) > PANELAVO_OPERATION_MAX_RESULT_BYTES) $result = ['ok' => false, 'code' => 'OPERATION_RESULT_TOO_LARGE', 'message' => 'The operation finished, but its result exceeded the durable record limit.'];
     $record['status'] = 'completed'; $record['completedAt'] = gmdate(DATE_ATOM); $record['exitStatus'] = $exitStatus; $record['result'] = $result;
     durableOperationWrite((string) $panelavoDurableOperation['path'], $record);
