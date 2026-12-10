@@ -101,7 +101,7 @@ export async function updateAdministrationSettings(actor: PanelActor, input: {
     await changePanelAddress(origin, panelOrigin(), actor);
   }
   if (input.connection)
-    await manageServerConnections(actor, input.connection, panelOrigin());
+    await manageServerConnections(actor, input.connection);
   return getAdministrationSettings(actor);
 }
 

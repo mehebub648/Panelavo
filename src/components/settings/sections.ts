@@ -36,7 +36,7 @@ export const settingsSections = {
     icon: Server,
     title: "Connected servers",
     description:
-      "Manage your servers here with one sign-in. Only Super Admins can connect and switch servers.",
+      "Legacy panel-to-panel connections. Super Admins can rename or disconnect them.",
   },
   notifications: {
     icon: BellRing,

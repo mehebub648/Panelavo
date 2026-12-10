@@ -6,7 +6,6 @@ import {
   listServerConnections,
   manageServerConnections,
 } from "@/server/fleet/connections";
-import { getMcpPublicUrls } from "@/server/mcp/public-url";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
 import { fail, ok } from "@/server/http";
 
@@ -27,7 +26,6 @@ async function handlePOST(request: NextRequest) {
       await manageServerConnections(
         panelActorFromSession(session),
         await request.json(),
-        getMcpPublicUrls(request).origin,
       ),
     );
   } catch (error) {

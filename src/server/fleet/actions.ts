@@ -216,7 +216,7 @@ export async function executeFleetAction(
   }
   if (action === "panel.connections.list") return listServerConnections();
   if (action === "panel.connections.manage")
-    return manageServerConnections(actor, submitted, localMcpUrls().origin);
+    return manageServerConnections(actor, submitted);
   if (action === "system.summary") {
     const [server, resources, sites, update, metadata] = await Promise.all([
       client.getServerInfo(actor.cloudPanel),

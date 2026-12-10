@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectedServers } from "./connected-servers";
@@ -16,88 +17,66 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("simple connection settings", () => {
-  it("loads and generates sharing tokens on the selected server", async () => {
-    const fetcher = vi
-      .fn()
-      .mockResolvedValue({
-        json: async () => ({
-          success: true,
-          data: {
-            outgoing: [],
-            incoming: [],
-            token: "remote-token",
-            expiresAt: new Date().toISOString(),
-          },
-        }),
-      });
-    vi.stubGlobal("fetch", fetcher);
+const connection = {
+  id: "43ac18c4-e183-4e0b-9fcb-e333bb71e171",
+  label: "Server 2",
+  origin: "https://panel.two.example",
+  status: "active",
+  fullAccess: true,
+};
+
+function stubConnections(outgoing: (typeof connection)[] = []) {
+  const fetcher = vi.fn().mockResolvedValue({
+    json: async () => ({ success: true, data: { outgoing, incoming: [] } }),
+  });
+  vi.stubGlobal("fetch", fetcher);
+  return fetcher;
+}
+
+describe("legacy connected servers", () => {
+  it("explains the retirement and offers no way to add servers", async () => {
+    const fetcher = stubConnections();
     render(<ConnectedServers apiBase="/api/fleet/servers/remote/proxy" />);
-    await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole("button", { name: "Generate token" }));
-    await screen.findByLabelText("Connection token");
     expect(
-      fetcher.mock.calls.every(
-        ([url]) => url === "/api/fleet/servers/remote/proxy/api/connections",
-      ),
-    ).toBe(true);
-  });
-  it("generates a one-use token in one click without activation or password fields", async () => {
-    const fetcher = vi.fn().mockImplementation(async (_url, options) => ({
-      json: async () => ({
-        success: true,
-        data:
-          options?.method === "POST"
-            ? {
-                token: "one-use-test-token",
-                expiresAt: new Date(Date.now() + 600_000).toISOString(),
-              }
-            : { outgoing: [], incoming: [] },
-      }),
-    }));
-    vi.stubGlobal("fetch", fetcher);
-    render(<ConnectedServers />);
-    await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole("button", { name: "Generate token" }));
-    expect(await screen.findByLabelText("Connection token")).toHaveValue(
-      "one-use-test-token",
-    );
+      await screen.findByText("No servers are connected."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Connecting new servers here is retired."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /token/i }),
+    ).not.toBeInTheDocument();
     expect(fetcher).toHaveBeenCalledWith(
-      "/api/connections",
-      expect.objectContaining({
-        body: JSON.stringify({ action: "generate-token" }),
-      }),
+      "/api/fleet/servers/remote/proxy/api/connections",
+      { cache: "no-store" },
     );
-    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
   });
-  it("submits only the pasted token and clears it on success", async () => {
-    const fetcher = vi.fn().mockResolvedValue({
-      json: async () => ({
-        success: true,
-        data: { outgoing: [], incoming: [] },
-      }),
-    });
-    vi.stubGlobal("fetch", fetcher);
+
+  it("disconnects an existing server only after the typed confirmation", async () => {
+    const fetcher = stubConnections([connection]);
     render(<ConnectedServers />);
-    await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole("button", { name: "I have a token" }));
-    fireEvent.change(screen.getByLabelText("Paste connection token"), {
-      target: { value: "test-invitation" },
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    const dialog = screen.getByRole("dialog", { name: "Disconnect server" });
+    const confirm = within(dialog).getByRole("button", { name: "Disconnect" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(within(dialog).getByRole("textbox"), {
+      target: { value: "DISCONNECT SERVER" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Connect server" }));
+    fireEvent.click(confirm);
     await waitFor(() =>
-      expect(
-        screen.queryByLabelText("Paste connection token"),
-      ).not.toBeInTheDocument(),
-    );
-    expect(fetcher).toHaveBeenCalledWith(
-      "/api/connections",
-      expect.objectContaining({
-        body: JSON.stringify({
-          action: "submit-token",
-          token: "test-invitation",
+      expect(fetcher).toHaveBeenCalledWith(
+        "/api/connections",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            action: "disconnect",
+            id: connection.id,
+            direction: "outgoing",
+            confirmation: "DISCONNECT SERVER",
+          }),
         }),
-      }),
+      ),
     );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

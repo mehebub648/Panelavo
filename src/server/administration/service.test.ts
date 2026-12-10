@@ -98,6 +98,6 @@ describe("native administration settings", () => {
       connection: { action: "rename", id: "43ac18c4-e183-4e0b-9fcb-e333bb71e171", nickname: "Primary" },
     });
     expect(mocks.changePanelAddress).toHaveBeenCalledWith("https://new-panel.example.test", "https://panel.example.test", actor);
-    expect(mocks.manageServerConnections).toHaveBeenCalledWith(actor, expect.objectContaining({ action: "rename" }), "https://panel.example.test");
+    expect(mocks.manageServerConnections).toHaveBeenCalledWith(actor, expect.objectContaining({ action: "rename" }));
   });
 });
