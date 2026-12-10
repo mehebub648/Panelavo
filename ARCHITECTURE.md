@@ -227,6 +227,12 @@ The update launcher normalizes shell line endings before execution and records w
 
 Domain metadata stores optional wwwCanonical preferences and legacy wwwRedirects containing bare aliases. Domain sync validates that both names belong to the alias list, then installs idempotent, host-specific 301 rules in the selected direction with ACME exemptions through the existing Nginx rollback updater. Alias removal prunes paired rules. Broker protocol 28 enforces this contract; missing metadata means no redirects.
 
+## Frontend building blocks
+
+`src/components/ui` holds the shared interface pieces. `Card` is the single card surface, with `CardHeader` (icon tile, title, description, actions), `CardBody`, `CardFooter`, `CollapsibleCard` (a `<details>` card that works without JavaScript, so server components can use it) and `CardSection` for titled parts of one card. `Dialog` renders modals in a portal with a labelled title, focus kept inside, Escape and backdrop dismissal (disabled while busy) and scroll locking; `ConfirmDialog` and `PromptDialog` cover confirmations. `Badge` gives status labels one set of tones. Client requests go through `apiFetch` in `src/lib/api.ts`, which unwraps the API envelope, raises typed errors and sends expired sessions to sign-in.
+
+Panel settings blocks (security policy, notifications, monitoring, connected servers, panel address, recovery, Cloud account) render their content only. The page that composes them supplies the frame and heading from `src/components/settings/sections.ts`: the Settings page shows each topic as one collapsible card, and the Fleet server workspace wraps the same blocks in plain cards. This avoids cards nested inside cards and repeated titles.
+
 ## Shared deployment jobs and CI
 
 `src/server/deploy/deployments.ts` owns settings, live authorization, browser/API jobs and website-specific tokens. `.data/deployment-settings.json` binds settings to stable CloudPanel site IDs; `.data/deploy-hooks.json` retains legacy recipes. Corrupt settings fail visibly. Custom sequences are validated before saving and after source update, carrying forward prerequisites created by earlier steps. The browser polls `GET /api/sites/<domain>/deployments?view=summary[&detail=<id>]`, which returns small summaries (status, times, error, commit) for the history plus the full record of the shown job only; the default listing used by API and CI callers is unchanged.

@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { LoaderCircle, Save, ShieldCheck } from "lucide-react";
+import { LoaderCircle, Save } from "lucide-react";
+import { CardBody, CardFooter } from "@/components/ui/card";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -43,17 +44,8 @@ export function SecurityPolicyManager({
     }
   }
   return (
-    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
-      <div className="border-b border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-6">
-        <h3 className="flex items-center gap-2 font-bold">
-          <ShieldCheck className="h-4 w-4 text-panel-600" /> Account security
-          policy
-        </h3>
-        <p className="text-sm text-slate-500">
-          Applies to new sessions and future password changes.
-        </p>
-      </div>
-      <div className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6">
+    <>
+      <CardBody className="grid gap-4 sm:grid-cols-2">
         <div>
           <Label htmlFor="session-lifetime">Session lifetime (minutes)</Label>
           <Input
@@ -112,8 +104,8 @@ export function SecurityPolicyManager({
             </label>
           ))}
         </div>
-      </div>
-      <div className="flex justify-end border-t border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-6">
+      </CardBody>
+      <CardFooter>
         <Button disabled={busy} onClick={save}>
           {busy ? (
             <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -122,7 +114,7 @@ export function SecurityPolicyManager({
           )}{" "}
           Save policy
         </Button>
-      </div>
-    </section>
+      </CardFooter>
+    </>
   );
 }

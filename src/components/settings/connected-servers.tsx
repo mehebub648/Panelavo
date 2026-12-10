@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Copy, KeyRound, Link2, Server } from "lucide-react";
+import { Copy, KeyRound, Link2 } from "lucide-react";
+import { CardBody } from "@/components/ui/card";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -83,19 +84,8 @@ export function ConnectedServers({ apiBase = "" }: { apiBase?: string }) {
     }
   }
   return (
-    <section
-      id="connected-servers"
-      className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-5 shadow-card sm:p-6"
-    >
-      <div className="flex items-center gap-3">
-        <Server className="h-5 w-5 text-panel-600" />
-        <h3 className="font-bold">Connected servers</h3>
-      </div>
-      <p className="mt-2 text-sm text-slate-500">
-        Manage your servers here with one sign-in. Only Super Admins can connect
-        and switch servers.
-      </p>
-      <div className="mt-5 flex flex-wrap gap-3">
+    <CardBody>
+      <div className="flex flex-wrap gap-3">
         <Button
           disabled={busy}
           onClick={() => {
@@ -248,7 +238,7 @@ export function ConnectedServers({ apiBase = "" }: { apiBase?: string }) {
             </div>
           ),
       )}
-    </section>
+    </CardBody>
   );
 }
 

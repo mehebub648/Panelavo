@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { CardBody } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 
 export function PanelStateBackup() {
@@ -46,9 +47,8 @@ export function PanelStateBackup() {
     }
   }
   return (
-    <section className="rounded-2xl border bg-white p-5" id="panel-recovery">
-      <h3 className="font-bold">Panel recovery</h3>
-      <p className="mt-2 text-sm text-slate-600">
+    <CardBody>
+      <p className="text-sm text-slate-600">
         Download encrypted panel settings, site mappings, backup schedules,
         integration settings and their encryption keys. Website files,
         databases, CloudPanel accounts and active sign-ins are separate.
@@ -112,6 +112,6 @@ export function PanelStateBackup() {
           separately before using their mappings.
         </p>
       </details>
-    </section>
+    </CardBody>
   );
 }

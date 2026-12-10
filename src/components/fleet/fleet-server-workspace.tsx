@@ -1,5 +1,7 @@
 "use client";
 
+import { Card, CardHeader } from "@/components/ui/card";
+import { settingsSections } from "@/components/settings/sections";
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
@@ -254,24 +256,34 @@ export function FleetServerWorkspace({
       )}
       {tab === "settings" && settings && (
         <div className="space-y-5">
-          <ConnectedServers apiBase={`/api/fleet/servers/${serverId}/proxy`} />
-          <PanelAddress apiBase={`/api/fleet/servers/${serverId}/proxy`} />
+          <SettingsCard section="connections">
+            <ConnectedServers apiBase={`/api/fleet/servers/${serverId}/proxy`} />
+          </SettingsCard>
+          <SettingsCard section="address">
+            <PanelAddress apiBase={`/api/fleet/servers/${serverId}/proxy`} />
+          </SettingsCard>
           <UpdateManager
             initialState={settings.update}
             apiBase={`/api/fleet/servers/${serverId}/proxy`}
           />
-          <NotificationManager
-            initialSettings={settings.notifications}
-            apiBase={`/api/fleet/servers/${serverId}/proxy`}
-          />
-          <MonitoringManager
-            initialSettings={settings.monitoring}
-            apiBase={`/api/fleet/servers/${serverId}/proxy`}
-          />
-          <SecurityPolicyManager
-            initialSettings={settings.security}
-            apiBase={`/api/fleet/servers/${serverId}/proxy`}
-          />
+          <SettingsCard section="notifications">
+            <NotificationManager
+              initialSettings={settings.notifications}
+              apiBase={`/api/fleet/servers/${serverId}/proxy`}
+            />
+          </SettingsCard>
+          <SettingsCard section="monitoring">
+            <MonitoringManager
+              initialSettings={settings.monitoring}
+              apiBase={`/api/fleet/servers/${serverId}/proxy`}
+            />
+          </SettingsCard>
+          <SettingsCard section="security">
+            <SecurityPolicyManager
+              initialSettings={settings.security}
+              apiBase={`/api/fleet/servers/${serverId}/proxy`}
+            />
+          </SettingsCard>
         </div>
       )}
       {info && tab === "information" && <ServerInformationView info={info} />}
@@ -351,6 +363,21 @@ export function FleetServerWorkspace({
         />
       )}
     </div>
+  );
+}
+
+function SettingsCard({
+  section,
+  children,
+}: {
+  section: keyof typeof settingsSections;
+  children: React.ReactNode;
+}) {
+  return (
+    <Card className="overflow-hidden">
+      <CardHeader {...settingsSections[section]} />
+      {children}
+    </Card>
   );
 }
 

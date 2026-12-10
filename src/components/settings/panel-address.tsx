@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Globe2 } from "lucide-react";
+import { CardBody } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -71,12 +71,8 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
     }
   }
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card sm:p-6">
-      <div className="flex items-center gap-3">
-        <Globe2 className="h-5 w-5 text-panel-600" />
-        <h3 className="font-bold">Panel address</h3>
-      </div>
-      <p className="mt-2 break-all text-sm font-medium text-panel-700">
+    <CardBody>
+      <p className="break-all text-sm font-medium text-panel-700">
         {current || "Loading current address…"}
       </p>
       <p className="mt-3 text-sm leading-6 text-slate-500">
@@ -134,6 +130,6 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
           {message}
         </p>
       )}
-    </section>
+    </CardBody>
   );
 }

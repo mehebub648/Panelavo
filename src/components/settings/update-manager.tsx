@@ -6,6 +6,8 @@ import { DownloadCloud, LoaderCircle, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import type { UpdateState } from "@/server/updates/panel-updater";
 import { usePolling } from "@/lib/use-polling";
 
@@ -98,20 +100,14 @@ export function UpdateManager({
             ? "Broker upgrade required"
             : "Install latest";
   return (
-    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-6">
-        <div>
-          <h3 className="font-bold">Panel updates</h3>
-          <p className="text-sm text-slate-500">
-            Stage, build, and deploy Panelavo without restarting hosted
-            websites.
-          </p>
-        </div>
-        <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold uppercase text-slate-600">
-          {state.status}
-        </span>
-      </div>
-      <div className="space-y-4 p-5 sm:p-6">
+    <Card className="overflow-hidden">
+      <CardHeader
+        icon={DownloadCloud}
+        title="Panel updates"
+        description="Stage, build, and deploy Panelavo without restarting hosted websites."
+        actions={<Badge className="uppercase">{state.status}</Badge>}
+      />
+      <CardBody className="space-y-4">
         <div>
           <label className="mb-1.5 block text-sm font-medium text-slate-700">
             Public update repository
@@ -221,7 +217,7 @@ export function UpdateManager({
           environment secrets are preserved. Panelavo reloads briefly; managed
           websites continue running.
         </p>
-      </div>
-    </section>
+      </CardBody>
+    </Card>
   );
 }

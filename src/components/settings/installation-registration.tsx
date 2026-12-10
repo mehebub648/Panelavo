@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { CardBody } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { PublicRegistrationState } from "@/server/registration/store";
 
@@ -73,20 +74,8 @@ export function InstallationRegistration({
   }[state.status];
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
-      <div className="flex items-start gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-6">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-panel-50 text-panel-600">
-          <Cloud className="h-5 w-5" />
-        </span>
-        <div>
-          <h3 className="font-bold">Panelavo Cloud account</h3>
-          <p className="text-sm text-slate-500">
-            Connect your account to see and manage this server in Panelavo
-            Cloud.
-          </p>
-        </div>
-      </div>
-      <div className="space-y-5 p-5 sm:p-6">
+    <>
+      <CardBody className="space-y-5">
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
           <p className="font-semibold">
             Your server login stays on this server.
@@ -180,7 +169,7 @@ export function InstallationRegistration({
             {state.pendingCleanup === "erase" ? "erasure" : "disconnect"}
           </Button>
         )}
-      </div>
+      </CardBody>
       {confirmErase && (
         <ConfirmDialog
           title="Erase legacy history?"
@@ -193,6 +182,6 @@ export function InstallationRegistration({
           }}
         />
       )}
-    </section>
+    </>
   );
 }

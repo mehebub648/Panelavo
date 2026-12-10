@@ -5,6 +5,7 @@ Panelavo is a Next.js 15 companion UI for a local CloudPanel installation. Cloud
 ## Important paths
 
 - `src/app`: pages and API routes.
+- `src/components/ui`: shared Card, Dialog, Badge and form controls; use them instead of hand-rolled card frames and modals. `src/lib/api.ts`, `format.ts` and `use-polling.ts` hold the shared client fetch, formatting and polling helpers.
 - `src/server/cloudpanel`: version-isolated CloudPanel CLI and bridge adapter.
 - `src/server/sites/site-operations.ts`: Operations capability normalization, preflight policy, and server-owned plans.
 - `src/server/auth`: authentication, authorization, and sessions.
