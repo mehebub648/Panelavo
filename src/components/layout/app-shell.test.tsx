@@ -62,11 +62,10 @@ describe("Fleet navigation visibility", () => {
       </AppShell>,
     );
     expect(screen.getByRole("link", { name: "AI access" })).toBeVisible();
-    expect(
-      screen.getByText("Server tools").closest("details"),
-    ).not.toHaveAttribute("open");
-    expect(screen.getByRole("link", { name: "VPN" })).not.toBeVisible();
-    fireEvent.click(screen.getByText("Server tools"));
+    // Every page is one click away; groups replace the old collapsed menu.
+    expect(screen.getByText("Server")).toBeVisible();
+    expect(screen.getByText("Administration")).toBeVisible();
+    expect(screen.getByRole("link", { name: "VPN" })).toBeVisible();
     for (const label of [
       "Websites",
       "Cloudflare DNS",
@@ -141,7 +140,6 @@ describe("Fleet navigation visibility", () => {
         <p>Content</p>
       </AppShell>,
     );
-    fireEvent.click(screen.getByText("Server tools"));
     expect(
       screen.getByRole("button", { name: "Switch server" }),
     ).toHaveAttribute("aria-haspopup", "menu");
@@ -197,6 +195,54 @@ describe("Fleet navigation visibility", () => {
     expect(
       screen.getByRole("heading", { name: "Cloudflare DNS", level: 1 }),
     ).toBeVisible();
+  });
+
+  it.each([
+    ["user", ["Websites", "Cloudflare DNS", "AI access", "About"], []],
+    [
+      "manager",
+      ["Websites", "Resources", "Information", "About"],
+      ["VPN", "Users", "Audit", "Settings"],
+    ],
+  ] as const)("shows %s only the pages their role allows", (role, shown, hidden) => {
+    render(
+      <AppShell user={user(role)}>
+        <p>Content</p>
+      </AppShell>,
+    );
+    for (const label of shown)
+      expect(screen.getByRole("link", { name: label })).toBeVisible();
+    for (const label of hidden)
+      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
+    expect(screen.queryByText("Administration")).not.toBeInTheDocument();
+  });
+
+  it("titles the header from the page and marks its section active", () => {
+    navigation.pathname = "/audit";
+    const audit = render(
+      <AppShell user={user("super-admin")}>
+        <p>Audit content</p>
+      </AppShell>,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Audit trail", level: 1 }),
+    ).toBeVisible();
+    expect(screen.getByText("Who changed what on this panel")).toBeVisible();
+    audit.unmount();
+
+    navigation.pathname = "/sites/shop.example.com/git";
+    render(
+      <AppShell user={user("user")}>
+        <p>Workspace</p>
+      </AppShell>,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Website workspace", level: 1 }),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "Websites" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
   });
 
   it("keeps local management independent of account server discovery", () => {

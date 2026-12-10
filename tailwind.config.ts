@@ -8,6 +8,7 @@ export default {
         // Brand colors are CSS variables (src/app/globals.css) so a theme can
         // override them; <alpha-value> keeps opacity modifiers working.
         ink: "rgb(var(--ink) / <alpha-value>)",
+        page: "rgb(var(--page) / <alpha-value>)",
         panel: {
           50: "rgb(var(--panel-50) / <alpha-value>)",
           100: "rgb(var(--panel-100) / <alpha-value>)",

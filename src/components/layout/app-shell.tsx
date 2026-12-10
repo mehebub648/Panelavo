@@ -4,22 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import {
-  Activity,
-  BadgeInfo,
-  Bot,
-  Cloud,
-  Globe2,
-  Info,
-  LogOut,
-  Menu,
-  ScrollText,
-  Settings,
-  Shield,
-  UserRound,
-  Users,
-  X,
-} from "lucide-react";
+import { LogOut, Menu, UserRound, X } from "lucide-react";
 import type { CloudPanelUser } from "@/types/cloudpanel";
 import { Brand } from "@/components/brand";
 import { ServerSwitchDropdown } from "./server-switch-dropdown";
@@ -30,6 +15,12 @@ import {
   fleetSectionHref,
   selectedFleetServer,
 } from "@/lib/fleet-navigation";
+import {
+  aboutItem,
+  pageMeta,
+  visibleNavigation,
+  type NavItem,
+} from "@/lib/navigation";
 
 export function AppShell({
   user,
@@ -81,121 +72,39 @@ export function AppShell({
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [open]);
-  const title = pathname.startsWith("/servers/")
-    ? pathname.endsWith("/sites/new")
-      ? "Add website"
-      : pathname.includes("/sites/")
-        ? "Website workspace"
-        : section === "ai-access"
-          ? "AI access"
-          : section === "domains"
-            ? "Cloudflare DNS"
-            : section === "settings"
-              ? "Panel settings"
-              : section[0].toUpperCase() + section.slice(1)
-    : pathname === "/switch-server"
-      ? "Switch server"
-      : pathname.startsWith("/fleet")
-        ? "Fleet"
-        : pathname === "/domains"
-          ? "Cloudflare DNS"
-          : pathname === "/ai-access"
-            ? "AI access"
-            : pathname === "/settings"
-              ? "Panel settings"
-              : pathname === "/vpn"
-                ? "WireGuard VPN"
-                : pathname === "/users"
-                  ? "User management"
-                  : pathname === "/audit"
-                    ? "Audit trail"
-                    : pathname === "/resources"
-                      ? "Server resources"
-                      : pathname === "/about"
-                        ? "About panelavo"
-                        : pathname === "/information"
-                          ? "Server information"
-                          : pathname === "/profile"
-                            ? "My profile"
-                            : pathname === "/sites/new"
-                              ? "Add website"
-                              : pathname.split("/").length > 3
-                                ? "Website workspace"
-                                : "Websites";
-  const elevated = ["super-admin", "manager"].includes(user.panelRole ?? "");
-  const nav = remote
-    ? [
-        {
-          href: fleetSectionHref(serverId, "websites"),
-          label: "Websites",
-          icon: Globe2,
-        },
-        {
-          href: fleetSectionHref(serverId, "domains"),
-          label: "Cloudflare DNS",
-          icon: Cloud,
-        },
-        {
-          href: fleetSectionHref(serverId, "ai-access"),
-          label: "AI access",
-          icon: Bot,
-        },
-        {
-          href: fleetSectionHref(serverId, "resources"),
-          label: "Resources",
-          icon: Activity,
-        },
-        {
-          href: fleetSectionHref(serverId, "information"),
-          label: "Information",
-          icon: Info,
-        },
-        { href: fleetSectionHref(serverId, "vpn"), label: "VPN", icon: Shield },
-        {
-          href: fleetSectionHref(serverId, "about"),
-          label: "About",
-          icon: BadgeInfo,
-        },
-        {
-          href: fleetSectionHref(serverId, "users"),
-          label: "Users",
-          icon: Users,
-        },
-        {
-          href: fleetSectionHref(serverId, "audit"),
-          label: "Audit",
-          icon: ScrollText,
-        },
-        {
-          href: fleetSectionHref(serverId, "settings"),
-          label: "Settings",
-          icon: Settings,
-        },
-      ]
-    : [
-        { href: "/sites", label: "Websites", icon: Globe2 },
-        { href: "/domains", label: "Cloudflare DNS", icon: Cloud },
-        { href: "/ai-access", label: "AI access", icon: Bot },
-        ...(elevated
-          ? [{ href: "/resources", label: "Resources", icon: Activity }]
-          : []),
-        ...(elevated
-          ? [{ href: "/information", label: "Information", icon: Info }]
-          : []),
-        ...(user.panelRole === "super-admin"
-          ? [{ href: "/vpn", label: "VPN", icon: Shield }]
-          : []),
-        { href: "/about", label: "About", icon: BadgeInfo },
-        ...(user.panelRole === "super-admin"
-          ? [{ href: "/users", label: "Users", icon: Users }]
-          : []),
-        ...(user.panelRole === "super-admin"
-          ? [{ href: "/audit", label: "Audit", icon: ScrollText }]
-          : []),
-        ...(user.panelRole === "super-admin"
-          ? [{ href: "/settings", label: "Settings", icon: Settings }]
-          : []),
-      ];
+  const { title, description } = pageMeta(
+    pathname,
+    remote ? fleetSection(searchParams.get("tab")) : undefined,
+  );
+  const groups = visibleNavigation(user.panelRole);
+  const hrefFor = (item: NavItem) =>
+    remote ? fleetSectionHref(serverId, item.key) : item.href;
+  const isActive = (item: NavItem) =>
+    remote
+      ? item.key === section
+      : pathname === item.href || pathname.startsWith(`${item.href}/`);
+  const navLink = (item: NavItem, compact = false) => {
+    const active = isActive(item);
+    const Icon = item.icon;
+    return (
+      <Link
+        key={item.key}
+        href={hrefFor(item)}
+        aria-current={active ? "page" : undefined}
+        onClick={() => setOpen(false)}
+        className={cn(
+          "flex items-center gap-3 rounded-lg px-3.5 font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500",
+          compact ? "h-9 text-xs" : "h-11 text-sm",
+          active
+            ? "bg-panel-50 text-panel-700"
+            : "text-slate-500 hover:bg-slate-50 hover:text-slate-900",
+        )}
+      >
+        <Icon className={compact ? "h-4 w-4" : "h-[18px] w-[18px]"} />
+        {item.label}
+      </Link>
+    );
+  };
   async function logout() {
     setLoggingOut(true);
     try {
@@ -218,76 +127,19 @@ export function AppShell({
         className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-6"
         aria-label="Main navigation"
       >
-        {nav
-          .filter((item) =>
-            ["Websites", "AI access", "Resources"].includes(item.label),
-          )
-          .map(({ href, label, icon: Icon }) => {
-            const active = href.includes("?tab=")
-              ? href === fleetSectionHref(serverId, section)
-              : pathname === href;
-            return (
-              <Link
-                key={href}
-                href={href}
-                aria-current={active ? "page" : undefined}
-                onClick={() => setOpen(false)}
-                className={cn(
-                  "flex h-11 items-center gap-3 rounded-lg px-3.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500",
-                  active
-                    ? "bg-panel-50 text-panel-700"
-                    : "text-slate-500 hover:bg-slate-50 hover:text-slate-900",
-                )}
-              >
-                <Icon className="h-[18px] w-[18px]" />
-                {label}
-              </Link>
-            );
-          })}
-        <details
-          open={nav.some(
-            (item) =>
-              !["Websites", "AI access", "Resources"].includes(item.label) &&
-              (item.href.includes("?tab=")
-                ? item.href === fleetSectionHref(serverId, section)
-                : pathname === item.href),
-          )}
-        >
-          <summary className="cursor-pointer rounded-lg px-3.5 py-3 text-sm font-semibold text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500">
-            Server tools
-          </summary>
-          <div className="mt-1 space-y-1 border-l border-slate-200 pl-2">
-            {nav
-              .filter(
-                (item) =>
-                  !["Websites", "AI access", "Resources"].includes(item.label),
-              )
-              .map(({ href, label, icon: Icon }) => {
-                const active = href.includes("?tab=")
-                  ? href === fleetSectionHref(serverId, section)
-                  : pathname === href;
-                return (
-                  <Link
-                    key={href}
-                    href={href}
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => setOpen(false)}
-                    className={cn(
-                      "flex h-11 items-center gap-3 rounded-lg px-3.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500",
-                      active
-                        ? "bg-panel-50 text-panel-700"
-                        : "text-slate-500 hover:bg-slate-50 hover:text-slate-900",
-                    )}
-                  >
-                    <Icon className="h-[18px] w-[18px]" />
-                    {label}
-                  </Link>
-                );
-              })}
+        {groups.map((group) => (
+          <div key={group.label ?? "main"} className="space-y-1">
+            {group.label && (
+              <p className="px-3.5 pb-1 pt-5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                {group.label}
+              </p>
+            )}
+            {group.items.map((item) => navLink(item))}
           </div>
-        </details>
+        ))}
       </nav>
-      <div className="border-t border-slate-100 p-4">
+      <div className="space-y-2 border-t border-slate-100 p-4">
+        {navLink(aboutItem, true)}
         <ServerSwitchDropdown
           initialOpen={searchParams.get("switchServer") === "1"}
         />
@@ -295,7 +147,7 @@ export function AppShell({
     </>
   );
   return (
-    <div className="min-h-screen bg-[#f7f9fc]">
+    <div className="min-h-screen bg-page">
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-slate-200/80 bg-white lg:flex">
         {sidebar}
       </aside>
@@ -342,15 +194,7 @@ export function AppShell({
                 {remote
                   ? servers.find((server) => server.id === serverId)?.label ||
                     "Connected server"
-                  : title === "Website workspace"
-                    ? "Configure and maintain your website"
-                    : title === "AI access"
-                      ? "Connect an assistant to the websites you can access"
-                      : title === "About panelavo"
-                        ? "Product details and project notices"
-                        : title === "WireGuard VPN"
-                          ? "Private, full-tunnel internet access from this server"
-                          : "Manage your server websites"}
+                  : description}
               </p>
             </div>
           </div>
