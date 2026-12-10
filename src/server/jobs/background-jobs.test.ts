@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -338,6 +338,25 @@ describe("shared deployment jobs", () => {
     const [second] = await listSiteJobs("site-1", "site.test");
     expect(second.status).toBe("unknown");
     expect(second.updatedAt).toBe(first.updatedAt);
+  });
+  it("polls an MCP job without rewriting the job store", async () => {
+    const mcpActor: PanelActor = { ...actor, authentication: "mcp" };
+    const job = await startBackgroundJob(
+      mcpActor,
+      { ...input, access: undefined, idempotencyKey: "poll-1" },
+      async () => ({ ok: true }),
+    );
+    let current = await getMcpJob(mcpActor, job.id);
+    for (let attempt = 0; attempt < 100 && !current.finishedAt; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      current = await getMcpJob(mcpActor, job.id);
+    }
+    expect(current.status).toBe("succeeded");
+    const storeFile = join(directory, "mcp-jobs.json");
+    const before = (await stat(storeFile, { bigint: true })).mtimeNs;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await getMcpJob(mcpActor, job.id);
+    expect((await stat(storeFile, { bigint: true })).mtimeNs).toBe(before);
   });
   it("settles a job as timed out even when its work ignores cancellation", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

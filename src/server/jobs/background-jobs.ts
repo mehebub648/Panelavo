@@ -159,7 +159,9 @@ function matchingJob(state: McpJobStore, actor: PanelActor, id: string) {
   return job;
 }
 
+/** Drops expired and excess finished jobs; returns whether anything was removed. */
 function trimState(state: McpJobStore) {
+  const before = state.jobs.length;
   const cutoff = Date.now() - JOB_TTL_MS;
   state.jobs = state.jobs.filter(
     (job) =>
@@ -175,6 +177,7 @@ function trimState(state: McpJobStore) {
       return true;
     })
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return state.jobs.length !== before;
 }
 
 async function initialize() {
@@ -645,10 +648,11 @@ export async function getMcpJob(actor: PanelActor, id: string) {
   await initialize();
   await reconcileDurableJobs({ id });
   return mutate(async () => {
+    // Polling is read-only unless trimming removed expired jobs.
     const state = await store.load();
-    trimState(state);
+    const trimmed = trimState(state);
     const job = matchingJob(state, actor, id);
-    await store.save(state);
+    if (trimmed) await store.save(state);
     return publicJob(job);
   });
 }
@@ -659,7 +663,7 @@ export async function listMcpJobs(actor: PanelActor, domain?: string) {
   const credentialId = actorCredential(actor);
   return mutate(async () => {
     const state = await store.load();
-    trimState(state);
+    const trimmed = trimState(state);
     const normalized = domain?.toLowerCase();
     const jobs = state.jobs
       .filter(
@@ -672,7 +676,7 @@ export async function listMcpJobs(actor: PanelActor, domain?: string) {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, 50)
       .map(publicJob);
-    await store.save(state);
+    if (trimmed) await store.save(state);
     return { jobs };
   });
 }
