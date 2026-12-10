@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -72,11 +72,13 @@ function TypeBadge({ type }: { type?: SiteType }) {
 function primaryDomain(site: ListedSite) {
   return site.meta?.aliases?.[0] || site.domain;
 }
-export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/sites" }: { user: CloudPanelUser; apiBase?: string; routeBase?: string; listHref?: string }) {
+export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/sites", initialSites }: { user: CloudPanelUser; apiBase?: string; routeBase?: string; listHref?: string; initialSites?: ListedSite[] }) {
   const router = useRouter();
   const params = useSearchParams();
-  const [sites, setSites] = useState<ListedSite[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [sites, setSites] = useState<ListedSite[]>(initialSites ?? []);
+  const [loading, setLoading] = useState(!initialSites);
+  // Server-rendered data makes the first client request redundant.
+  const loadedOnServer = useRef(Boolean(initialSites));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -116,6 +118,10 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
     [router, apiBase],
   );
   useEffect(() => {
+    if (loadedOnServer.current) {
+      loadedOnServer.current = false;
+      return;
+    }
     void load();
   }, [load]);
   useEffect(() => {

@@ -58,4 +58,28 @@ describe("website list domains", () => {
     );
     expect(writeText).toHaveBeenCalledWith("customer.example");
   });
+
+  it("renders server-provided sites without a client request", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <SiteList
+        user={{ id: "user-1", username: "reader", canCreateSites: false }}
+        initialSites={[
+          {
+            id: "2",
+            domain: "shop.example",
+            url: "https://shop.example",
+            type: "php",
+            rootDirectory: "shop.example",
+            siteUser: "shop",
+            status: "active",
+          } as never,
+        ]}
+      />,
+    );
+    expect(screen.getAllByText("shop.example")).not.toHaveLength(0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
