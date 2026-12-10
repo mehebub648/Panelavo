@@ -491,20 +491,60 @@ async function ledgerFilesOldestFirst() {
   return rotations;
 }
 
+const TAIL_CHUNK_BYTES = 64 * 1024;
+const NEWLINE = 0x0a;
+
+function parsedEvent(line: Buffer) {
+  const text = line.toString("utf8").trim();
+  if (!text) return null;
+  try {
+    const event = JSON.parse(text) as unknown;
+    return isAuditEvent(event) ? event : null;
+  } catch {
+    // Integrity inspection reports malformed records; appending continues.
+    return null;
+  }
+}
+
+/**
+ * Finds the newest valid event by reading the file backwards in chunks, so an
+ * append costs a small tail read instead of reading the whole ledger file.
+ */
+async function lastEventIn(file: string): Promise<AuditEvent | null> {
+  const handle = await open(file, "r");
+  try {
+    let end = (await handle.stat()).size;
+    // Bytes after `end` that may be the tail of a line which starts earlier.
+    let partial = Buffer.alloc(0);
+    while (end > 0) {
+      const start = Math.max(0, end - TAIL_CHUNK_BYTES);
+      const chunk = Buffer.alloc(end - start);
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, start);
+      let window = Buffer.concat([chunk.subarray(0, bytesRead), partial]);
+      end = start;
+      // Every line after the first newline in the window is complete.
+      let lineEnd = window.length;
+      for (let index = window.length - 1; index >= 0; index -= 1) {
+        if (window[index] !== NEWLINE) continue;
+        const event = parsedEvent(window.subarray(index + 1, lineEnd));
+        if (event) return event;
+        lineEnd = index;
+      }
+      window = window.subarray(0, lineEnd);
+      if (start === 0) return parsedEvent(window);
+      partial = Buffer.from(window);
+    }
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function lastStoredEvent(): Promise<AuditEvent | null> {
   const files = await ledgerFilesOldestFirst();
   for (const file of [...files].reverse()) {
-    const lines = (await readFile(file, "utf8"))
-      .split("\n")
-      .filter((line) => line.trim());
-    for (const line of lines.reverse()) {
-      try {
-        const event = JSON.parse(line) as unknown;
-        if (isAuditEvent(event)) return event;
-      } catch {
-        // Integrity inspection reports malformed records; appending continues.
-      }
-    }
+    const event = await lastEventIn(file);
+    if (event) return event;
   }
   return null;
 }

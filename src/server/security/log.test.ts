@@ -149,6 +149,29 @@ describe("audit ledger", () => {
     expect(page.pagination.total).toBeLessThan(12);
   });
 
+  it("chains a new event to the last valid record across tail chunks", async () => {
+    process.env.PANEL_AUDIT_MAX_BYTES = "5000000";
+    for (let index = 0; index < 40; index += 1)
+      await audit("chunk.test", "success", { index, detail: "é".repeat(800) });
+    const file = join(directory, "audit", "audit.jsonl");
+    const [lastValid] = (await readAuditEvents({ pageSize: 1 })).events;
+    // A malformed record larger than one tail chunk, with multi-byte text,
+    // then a second malformed line.
+    await writeFile(
+      file,
+      `${await readFile(file, "utf8")}{"broken":"${"ü".repeat(70_000)}\n{"partial\n`,
+    );
+
+    await audit("after.garbage", "success", { ok: true });
+    const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
+    const appended = JSON.parse(lines.at(-1)!) as {
+      action: string;
+      previousHash: string;
+    };
+    expect(appended.action).toBe("after.garbage");
+    expect(appended.previousHash).toBe(lastValid.hash);
+  });
+
   it("detects modified retained records", async () => {
     await audit("security.change", "success", auditContext({ actor: "admin" }));
     const file = join(directory, "audit", "audit.jsonl");
