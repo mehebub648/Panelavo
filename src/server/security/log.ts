@@ -540,6 +540,26 @@ async function lastEventIn(file: string): Promise<AuditEvent | null> {
   }
 }
 
+/** True when the file exists, is non-empty and does not end with a newline. */
+async function endsMidLine(file: string) {
+  let handle;
+  try {
+    handle = await open(file, "r");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  try {
+    const { size } = await handle.stat();
+    if (!size) return false;
+    const last = Buffer.alloc(1);
+    await handle.read(last, 0, 1, size - 1);
+    return last[0] !== NEWLINE;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function lastStoredEvent(): Promise<AuditEvent | null> {
   const files = await ledgerFilesOldestFirst();
   for (const file of [...files].reverse()) {
@@ -581,8 +601,11 @@ async function appendEvent(
     const previousHash = last?.hash || head?.lastHash || ZERO_HASH;
     const unsigned: UnsignedAuditEvent = { ...base, previousHash };
     const event: AuditEvent = { ...unsigned, hash: hashEvent(unsigned) };
-    const line = `${JSON.stringify(event)}\n`;
+    let line = `${JSON.stringify(event)}\n`;
     await rotateIfNeeded(Buffer.byteLength(line));
+    // An interrupted earlier append can leave a partial last line. Start on a
+    // new line so this event is not glued to that fragment and lost.
+    if (await endsMidLine(currentPath())) line = `\n${line}`;
     const handle = await open(currentPath(), "a", 0o600);
     try {
       await handle.writeFile(line, "utf8");

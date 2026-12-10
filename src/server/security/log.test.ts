@@ -172,6 +172,20 @@ describe("audit ledger", () => {
     expect(appended.previousHash).toBe(lastValid.hash);
   });
 
+  it("does not glue a new event to a partial line left by an interrupted append", async () => {
+    await audit("before.crash", "success", { ok: true });
+    const file = join(directory, "audit", "audit.jsonl");
+    await writeFile(file, `${await readFile(file, "utf8")}{"interrupted":`);
+
+    await audit("after.crash", "success", { ok: true });
+    const page = await readAuditEvents({ pageSize: 10 });
+    expect(page.events.map((event) => event.action)).toEqual([
+      "after.crash",
+      "before.crash",
+    ]);
+    expect(page.events[0].previousHash).toBe(page.events[1].hash);
+  });
+
   it("detects modified retained records", async () => {
     await audit("security.change", "success", auditContext({ actor: "admin" }));
     const file = join(directory, "audit", "audit.jsonl");
