@@ -2233,6 +2233,66 @@ function runAccountSshSelfTest(): never
     respond(['ok' => true]);
 }
 
+// Reads and replaces an account's authorized_keys as that account, so root
+// never opens a path in its home. Run with: <home> read|write; write takes
+// the new content on stdin. Exit codes: 2 unsafe path, 3 failed.
+const ACCOUNT_SSH_KEYS_SCRIPT = <<<'PHP'
+ini_set('display_errors', 'stderr');
+error_reporting(E_ALL);
+$home = (string) ($argv[1] ?? '');
+$action = (string) ($argv[2] ?? '');
+$owner = @fileowner($home);
+if ($home === '' || $home[0] !== '/' || !is_int($owner)) exit(2);
+$describe = static function (string $path): array {
+    $stat = @lstat($path);
+    return is_array($stat) ? [$stat['mode'] & 0170000, (int) $stat['uid']] : [0, -1];
+};
+$ssh = $home . '/.ssh';
+$path = $ssh . '/authorized_keys';
+[$sshKind, $sshOwner] = $describe($ssh);
+[$fileKind, $fileOwner] = $describe($path);
+if (($sshKind !== 0 && ($sshKind !== 0040000 || $sshOwner !== $owner))
+    || ($fileKind !== 0 && ($fileKind !== 0100000 || $fileOwner !== $owner))) exit(2);
+if ($action === 'read') {
+    if ($fileKind !== 0) {
+        $content = @file_get_contents($path, false, null, 0, 1048577);
+        if (!is_string($content) || strlen($content) > 1048576) exit(3);
+        echo $content;
+    }
+    exit(0);
+}
+if ($action !== 'write') exit(2);
+if ($sshKind === 0 && !@mkdir($ssh, 0700)) exit(3);
+@chmod($ssh, 0700);
+$temporary = $path . '.tmp-' . bin2hex(random_bytes(6));
+$output = @fopen($temporary, 'x');
+if (!$output) exit(3);
+$saved = stream_copy_to_stream(STDIN, $output) !== false && fflush($output);
+fclose($output);
+if (!$saved || !@chmod($temporary, 0600) || !@rename($temporary, $path)) {
+    @unlink($temporary);
+    exit(3);
+}
+PHP;
+
+/** Runs ACCOUNT_SSH_KEYS_SCRIPT as the target account. */
+function runAccountSshKeys(array $target, string $action, string $stdin = ''): array
+{
+    $command = [
+        '/usr/bin/timeout', '--signal=KILL', '60s', '/usr/bin/sudo', '-n', '-u', (string) $target['username'], '--',
+        '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'HOME=' . $target['home'], 'LANG=C.UTF-8',
+        PHP_BINARY, '-n', '-r', ACCOUNT_SSH_KEYS_SCRIPT, '--', (string) $target['home'], $action,
+    ];
+    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, '/');
+    if (!is_resource($process)) return ['code' => 1, 'stdout' => ''];
+    @fwrite($pipes[0], $stdin);
+    fclose($pipes[0]);
+    $stdout = (string) stream_get_contents($pipes[1], 1048577);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    return ['code' => proc_close($process), 'stdout' => $stdout];
+}
+
 function mutateAccountSshKey(User $actor, array $operation): array
 {
     if ($actor->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);
@@ -2247,30 +2307,24 @@ function mutateAccountSshKey(User $actor, array $operation): array
         || (int) ($operation['expectedUid'] ?? -1) !== $target['uid']
         || !hash_equals((string) $actor->getId(), (string) ($operation['expectedActorId'] ?? ''))) invalidBrokerRequest();
     if (!in_array($action, ['authorize', 'revoke'], true)) invalidBrokerRequest();
-    $sshDirectory = $target['home'] . '/.ssh';
-    if (is_link($sshDirectory) || (file_exists($sshDirectory) && (!is_dir($sshDirectory) || fileowner($sshDirectory) !== $target['uid']))) invalidBrokerRequest();
-    if (!is_dir($sshDirectory)) {
-        if (!mkdir($sshDirectory, 0700) || !chown($sshDirectory, $target['uid']) || !chgrp($sshDirectory, $target['gid'])) {
-            respond(['ok' => false, 'code' => 'CLOUD_SSH_FAILED', 'message' => 'The target SSH directory could not be created safely.']);
-        }
-    }
-    chmod($sshDirectory, 0700);
-    $path = $sshDirectory . '/authorized_keys';
-    if (is_link($path) || (file_exists($path) && (!is_file($path) || fileowner($path) !== $target['uid']))) invalidBrokerRequest();
+    $key = $action === 'authorize' ? cloudSshPublicKey($operation['publicKey'] ?? null) : null;
     if (!is_dir(PANELAVO_ACCOUNT_SSH_STATE) || is_link(PANELAVO_ACCOUNT_SSH_STATE) || fileowner(PANELAVO_ACCOUNT_SSH_STATE) !== 0) invalidBrokerRequest();
     $lockPath = PANELAVO_ACCOUNT_SSH_STATE . '/lock-' . hash('sha256', $target['username'] . "\0" . $target['uid']);
     if (is_link($lockPath)) invalidBrokerRequest();
     $lock = fopen($lockPath, 'c');
     if ($lock === false || !flock($lock, LOCK_EX)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
-    $lines = is_file($path) ? preg_split('/\R/', trim((string) file_get_contents($path))) ?: [] : [];
-    $key = $action === 'authorize' ? cloudSshPublicKey($operation['publicKey'] ?? null) : null;
-    $temporary = $path . '.tmp-' . bin2hex(random_bytes(6));
-    $content = accountSshAuthorizedKeyContent($lines, $authorizationId, $key);
-    $written = file_put_contents($temporary, $content, LOCK_EX) !== false
-        && chmod($temporary, 0600) && chown($temporary, $target['uid']) && chgrp($temporary, $target['gid'])
-        && rename($temporary, $path);
-    if (!$written) { @unlink($temporary); flock($lock, LOCK_UN); fclose($lock); respond(['ok' => false, 'code' => 'CLOUD_SSH_FAILED', 'message' => 'The forced SSH key could not be updated safely.']); }
-    flock($lock, LOCK_UN); fclose($lock);
+    // The account's own SSH folder is read and replaced as that account, so a
+    // link planted there can never redirect root.
+    $current = runAccountSshKeys($target, 'read');
+    $result = $current['code'] !== 0 ? $current : runAccountSshKeys($target, 'write', accountSshAuthorizedKeyContent(
+        trim($current['stdout']) === '' ? [] : (preg_split('/\R/', trim($current['stdout'])) ?: []),
+        $authorizationId,
+        $key,
+    ));
+    flock($lock, LOCK_UN);
+    fclose($lock);
+    if ($result['code'] === 2) invalidBrokerRequest();
+    if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'CLOUD_SSH_FAILED', 'message' => 'The forced SSH key could not be updated safely.']);
     return $target + ['authorizationId' => $authorizationId];
 }
 
@@ -2550,7 +2604,7 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
             foreach ($read as $stream) {
                 $chunk = (string) fread($stream, 8192);
                 if ($chunk === '') continue;
-                if ($stream === $pipes[1]) $append($stdout, $chunk, $outputLimit, $stdoutTruncated);
+                if (isset($pipes[1]) && $stream === $pipes[1]) $append($stdout, $chunk, $outputLimit, $stdoutTruncated);
                 else $append($stderr, $chunk, 100000, $stderrTruncated);
             }
         } else {
@@ -7704,12 +7758,17 @@ function runGit(Site $site, array $args, bool $allowFailure = false): array
     if (!$cwd) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
     $home = '/home/' . $site->getUser();
     $ssh = $home . '/.ssh';
-    if (!is_dir($ssh) && mkdir($ssh, 0700, true)) {
-        chown($ssh, $site->getUser()); chgrp($ssh, $site->getUser());
+    // The site user keeps their own SSH folder private. Root only looks at it,
+    // without following links, and never creates or changes it.
+    $sshStat = @lstat($ssh);
+    if (!is_array($sshStat) || ($sshStat['mode'] & 0170777) !== 0040700 || (int) $sshStat['uid'] !== siteIdentity($site)['uid']) {
+        $realHome = realSiteDirectory($site);
+        if ($realHome) {
+            runSiteCommand($site, ['/usr/bin/mkdir', '-p', '-m', '0700', '--', $realHome . '/.ssh'], 30, false, [], $realHome);
+            runSiteCommand($site, ['/usr/bin/chmod', '0700', '--', $realHome . '/.ssh'], 30, false, [], $realHome);
+        }
     }
-    chmod($ssh, 0700); chown($ssh, $site->getUser()); chgrp($ssh, $site->getUser());
     $knownHosts = $ssh . '/known_hosts';
-    if (is_file($knownHosts)) { chmod($knownHosts, 0600); chown($knownHosts, $site->getUser()); chgrp($knownHosts, $site->getUser()); }
     // Set the environment after sudo. Variables passed to proc_open can be
     // reset by sudo, causing SSH to use root's home or default host-key policy.
     $env = [
@@ -7730,25 +7789,280 @@ function runGit(Site $site, array $args, bool $allowFailure = false): array
     return ['code' => $code, 'stdout' => substr($stdout ?: '', 0, 500000), 'stderr' => redactDeploymentText(substr($stderr ?: '', 0, 50000))];
 }
 
-function freshSiteScaffoldInventory(string $root, array $ignored = []): ?array
+// Inspects and rearranges a site's application root for a Git clone as the
+// site user, so root never lists, hashes, copies, moves or deletes files
+// there. Run with: <action> [args]. Exit codes: 2 invalid request, 3 failed,
+// 5 partly deleted, 20-31 clone promotion steps (see gitPromotionFailure()).
+const GIT_FILES_SCRIPT = <<<'PHP'
+ini_set('display_errors', 'stderr');
+error_reporting(E_ALL);
+
+function kind(string $path): int
 {
-    $entries = array_values(array_diff(scandir($root) ?: [], ['.', '..', '.well-known'], $ignored));
+    $stat = @lstat($path);
+    return is_array($stat) ? $stat['mode'] & 0170000 : 0;
+}
+
+/** Deletes an item without following links. */
+function removeItem(string $path): bool
+{
+    $type = kind($path);
+    if ($type !== 0040000) return $type === 0 || @unlink($path);
+    $removed = true;
+    foreach (@scandir($path) ?: [] as $name) {
+        if ($name !== '.' && $name !== '..') $removed = removeItem($path . '/' . $name) && $removed;
+    }
+    return $removed && @rmdir($path);
+}
+
+/** Up to ten small top-level regular files, or null when the folder holds anything else. */
+function inventory(string $root, array $ignored): ?array
+{
+    $names = @scandir($root);
+    if ($names === false) return null;
+    $entries = array_values(array_diff($names, ['.', '..', '.well-known'], $ignored));
     sort($entries, SORT_STRING);
     if (!$entries || count($entries) > 10) return null;
     $files = [];
     $total = 0;
     foreach ($entries as $name) {
         $path = $root . '/' . $name;
-        if (is_link($path) || !is_file($path)) return null;
-        $size = filesize($path);
-        if (!is_int($size) || $size < 0 || $size > 1048576) return null;
+        if (kind($path) !== 0100000) return null;
+        $size = @filesize($path);
+        if (!is_int($size) || $size > 1048576) return null;
         $total += $size;
         if ($total > 2097152) return null;
-        $sha256 = hash_file('sha256', $path);
+        $sha256 = @hash_file('sha256', $path);
         if (!is_string($sha256)) return null;
         $files[] = ['name' => $name, 'size' => $size, 'sha256' => $sha256];
     }
     return $files;
+}
+
+/** Keeps the site's ACME challenge folder out of a cloned repository's status. */
+function addExclude(string $repository): bool
+{
+    $info = $repository . '/.git/info';
+    $exclude = $info . '/exclude';
+    if (kind($repository . '/.git') !== 0040000 || kind($info) !== 0040000 || kind($exclude) !== 0100000) return false;
+    $content = @file_get_contents($exclude);
+    if (!is_string($content)) return false;
+    foreach (preg_split('/\R/', $content) ?: [] as $line) {
+        if (trim($line) === '/.well-known/') return true;
+    }
+    $temporary = $info . '/.panelavo-exclude-' . bin2hex(random_bytes(6));
+    $updated = ($content === '' || str_ends_with($content, "\n") ? $content : $content . "\n") . "/.well-known/\n";
+    if (@file_put_contents($temporary, $updated) === false) return false;
+    $mode = @fileperms($exclude);
+    @chmod($temporary, is_int($mode) ? $mode & 0777 : 0644);
+    if (@rename($temporary, $exclude)) return true;
+    @unlink($temporary);
+    return false;
+}
+
+/** Copies preserved files back into the root, never over a changed file. */
+function restorePreserved(string $root, array $files, string $backup): bool
+{
+    $restored = true;
+    foreach ($files as $file) {
+        $name = (string) ($file['name'] ?? '');
+        $source = $backup . '/files/' . $name;
+        $target = $root . '/' . $name;
+        if ($name === '' || kind($source) !== 0100000) {
+            $restored = false;
+            continue;
+        }
+        if (kind($target) !== 0) {
+            $hash = kind($target) === 0100000 ? @hash_file('sha256', $target) : false;
+            if (!is_string($hash) || !hash_equals((string) ($file['sha256'] ?? ''), $hash)) $restored = false;
+            continue;
+        }
+        if (!@copy($source, $target)) {
+            $restored = false;
+            continue;
+        }
+        $mode = @fileperms($source);
+        if (is_int($mode)) @chmod($target, $mode & 0777);
+    }
+    return $restored;
+}
+
+$action = (string) ($argv[1] ?? '');
+$args = array_map('strval', array_slice($argv, 2));
+foreach ($args as $arg) {
+    if ($arg === '') exit(2);
+}
+
+switch ($action) {
+    case 'inspect':
+        $directory = $args[0] ?? '';
+        if ($directory === '' || $directory[0] !== '/') exit(2);
+        if (kind($directory) !== 0040000) {
+            echo json_encode(['exists' => false]);
+            break;
+        }
+        $entries = array_values(array_diff(@scandir($directory) ?: [], ['.', '..']));
+        sort($entries, SORT_STRING);
+        $wellKnown = kind($directory . '/.well-known');
+        echo json_encode([
+            'exists' => true,
+            'entries' => $entries,
+            'wellKnown' => $wellKnown === 0 ? 'missing' : ($wellKnown === 0040000 ? 'directory' : 'other'),
+            'inventory' => inventory($directory, array_slice($args, 1)),
+        ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        break;
+    case 'exclude':
+        if (!addExclude($args[0] ?? '')) exit(3);
+        break;
+    case 'remove':
+        $path = $args[0] ?? '';
+        if ($path === '' || $path[0] !== '/') exit(2);
+        if (!removeItem($path)) exit(5);
+        break;
+    case 'promote':
+        // Moves a finished clone from <root>/<temporary> into <root>. Scaffold
+        // files are set aside and deleted afterwards; preserved files are first
+        // copied into a private folder in the backups folder. Any failure puts
+        // the original files back.
+        [$root, $temporary, $style] = [$args[0] ?? '', $args[1] ?? '', $args[2] ?? ''];
+        if ($root === '' || $root[0] !== '/' || kind($root) !== 0040000
+            || preg_match('/^\.panelavo-clone-[a-f0-9]{16}$/', $temporary) !== 1
+            || !in_array($style, ['none', 'scaffold', 'preserve'], true)) exit(2);
+        $request = json_decode((string) stream_get_contents(STDIN), true);
+        $expected = is_array($request) && is_array($request['files'] ?? null) ? array_values($request['files']) : [];
+        $backups = is_array($request) ? (string) ($request['backups'] ?? '') : '';
+        $clone = $root . '/' . $temporary;
+        $fail = static function (int $code) use ($clone): never {
+            removeItem($clone);
+            exit($code);
+        };
+        if (kind($clone) !== 0040000) exit(20);
+        $cloned = array_values(array_diff(@scandir($clone) ?: [], ['.', '..']));
+        if (!in_array('.git', $cloned, true)) $fail(20);
+        if (kind($root . '/.well-known') === 0040000 && !addExclude($clone)) $fail(21);
+        $names = array_map(static fn($file): string => is_array($file) ? (string) ($file['name'] ?? '') : '', $expected);
+        foreach ($cloned as $name) {
+            if (kind($root . '/' . $name) !== 0 && !in_array($name, $names, true)) $fail(22);
+        }
+        if ($style !== 'none' && json_encode(inventory($root, [$temporary])) !== json_encode($expected)) $fail(23);
+
+        $backup = null;
+        if ($style === 'preserve') {
+            $folder = $backups . '/preserved-git';
+            $backup = $folder . '/' . gmdate('Ymd-His') . '-' . bin2hex(random_bytes(4));
+            if ($backups === '' || $backups[0] !== '/' || kind($backups) !== 0040000
+                || (kind($folder) === 0 && !@mkdir($folder, 0700)) || kind($folder) !== 0040000
+                || !@mkdir($backup, 0700) || !@mkdir($backup . '/files', 0700)) $fail(24);
+            @chmod($folder, 0700);
+            $files = [];
+            foreach ($expected as $file) {
+                $name = (string) $file['name'];
+                $source = $root . '/' . $name;
+                $target = $backup . '/files/' . $name;
+                $mode = @fileperms($source);
+                $mode = is_int($mode) ? $mode & 0777 : 0600;
+                if (kind($source) !== 0100000 || !@copy($source, $target)
+                    || !hash_equals((string) ($file['sha256'] ?? ''), (string) @hash_file('sha256', $target))) {
+                    removeItem($backup);
+                    $fail(24);
+                }
+                @chmod($target, $mode);
+                $files[] = $file + ['mode' => $mode];
+            }
+            $manifest = json_encode(['createdAt' => gmdate(DATE_ATOM), 'files' => $files], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            if (!is_string($manifest) || @file_put_contents($backup . '/manifest.json', $manifest) === false) {
+                removeItem($backup);
+                $fail(24);
+            }
+            @chmod($backup . '/manifest.json', 0600);
+        }
+
+        $staged = [];
+        $scaffoldBackup = null;
+        if ($style === 'scaffold') {
+            $scaffoldBackup = $root . '/.panelavo-scaffold-' . bin2hex(random_bytes(8));
+            if (!@mkdir($scaffoldBackup, 0700)) $fail(25);
+            foreach ($names as $name) {
+                if ($name === '' || !@rename($root . '/' . $name, $scaffoldBackup . '/' . $name)) {
+                    $restored = true;
+                    foreach (array_reverse($staged) as $done) {
+                        if (!@rename($scaffoldBackup . '/' . $done, $root . '/' . $done)) $restored = false;
+                    }
+                    if ($restored) removeItem($scaffoldBackup);
+                    $fail($restored ? 26 : 27);
+                }
+                $staged[] = $name;
+            }
+        } elseif ($style === 'preserve') {
+            foreach ($names as $name) {
+                if ($name === '' || !@unlink($root . '/' . $name)) $fail(restorePreserved($root, $expected, (string) $backup) ? 28 : 29);
+                $staged[] = $name;
+            }
+        }
+
+        $promoted = [];
+        foreach ($cloned as $name) {
+            if (@rename($clone . '/' . $name, $root . '/' . $name)) {
+                $promoted[] = $name;
+                continue;
+            }
+            $restored = true;
+            foreach (array_reverse($promoted) as $done) {
+                if (!@rename($root . '/' . $done, $clone . '/' . $done)) $restored = false;
+            }
+            if ($scaffoldBackup !== null) {
+                foreach (array_reverse($staged) as $done) {
+                    if (!@rename($scaffoldBackup . '/' . $done, $root . '/' . $done)) $restored = false;
+                }
+            } elseif ($style === 'preserve' && !restorePreserved($root, $expected, (string) $backup)) {
+                $restored = false;
+            }
+            if (!$restored) exit(31);
+            if ($scaffoldBackup !== null) removeItem($scaffoldBackup);
+            $fail(30);
+        }
+        @rmdir($clone);
+        if ($scaffoldBackup !== null) removeItem($scaffoldBackup);
+        echo json_encode(['backup' => $backup], JSON_UNESCAPED_SLASHES);
+        break;
+    default:
+        exit(2);
+}
+PHP;
+
+function runGitFiles(Site $site, string $action, array $args, ?string $stdin = null): array
+{
+    $home = realSiteDirectory($site);
+    if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    return runSiteCommand($site, array_merge([PHP_BINARY, '-n', '-r', GIT_FILES_SCRIPT, '--', $action], $args), 300, false, [], $home, $stdin);
+}
+
+/** An application root's entries and top-level file inventory, read as the site user. */
+function siteRootInspection(Site $site, string $root, array $ignored = []): ?array
+{
+    $result = runGitFiles($site, 'inspect', array_merge([$root], $ignored));
+    $state = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    return is_array($state) && is_bool($state['exists'] ?? null) ? $state : null;
+}
+
+/** The response for a failed clone promotion (GIT_FILES_SCRIPT exit codes). */
+function gitPromotionFailure(int $code): array
+{
+    [$status, $message] = [
+        20 => ['GIT_FAILED', null],
+        21 => ['GIT_FAILED', 'The cloned repository could not be set to ignore the ACME challenge folder.'],
+        22 => ['GIT_FAILED', 'The repository conflicts with preserved website files.'],
+        23 => ['DIRECTORY_NOT_EMPTY', 'The existing files changed while the repository was being staged. Nothing was replaced.'],
+        24 => ['GIT_FAILED', 'The existing files could not be copied into the private backup.'],
+        25 => ['GIT_FAILED', null],
+        26 => ['GIT_FAILED', 'The original website files could not be staged and were restored.'],
+        27 => ['SITE_UPDATE_FAILED', 'The original website files remain in protected staging because automatic restoration could not complete.'],
+        28 => ['GIT_FAILED', 'The existing files could not be staged and were restored from the private backup.'],
+        29 => ['SITE_UPDATE_FAILED', 'The existing files remain in the private backup because automatic restoration could not complete.'],
+        30 => ['GIT_FAILED', 'The repository checkout could not be promoted; the original files were restored.'],
+        31 => ['SITE_UPDATE_FAILED', 'Repository promotion failed and protected staging was retained because automatic restoration could not complete.'],
+    ][$code] ?? ['GIT_FAILED', 'The repository could not be moved into place as the site user.'];
+    return array_filter(['ok' => false, 'code' => $status, 'message' => $message], static fn($value): bool => $value !== null);
 }
 
 function freshSiteScaffoldPath(Site $site, bool $create): ?string
@@ -7772,8 +8086,8 @@ function captureFreshSiteScaffold(Site $site): void
 {
     $root = realpath(siteRootPath($site));
     if (!$root || !is_dir($root)) return;
-    $files = freshSiteScaffoldInventory($root);
-    $path = $files ? freshSiteScaffoldPath($site, true) : null;
+    $files = siteRootInspection($site, $root)['inventory'] ?? null;
+    $path = is_array($files) && $files ? freshSiteScaffoldPath($site, true) : null;
     if (!$path) return;
     $encoded = json_encode([
         'version' => 1,
@@ -7789,10 +8103,11 @@ function captureFreshSiteScaffold(Site $site): void
     if (!@rename($temporary, $path)) @unlink($temporary);
 }
 
-function loadFreshSiteScaffold(Site $site, string $root, array $ignored = []): ?array
+/** The scaffold manifest recorded at site creation, when $current (the root's inventory now) still matches it. */
+function loadFreshSiteScaffold(Site $site, string $root, ?array $current): ?array
 {
     $path = freshSiteScaffoldPath($site, false);
-    if (!$path || is_link($path) || !is_file($path)) return null;
+    if ($current === null || !$path || is_link($path) || !is_file($path)) return null;
     $manifest = json_decode((string) @file_get_contents($path), true);
     if (!is_array($manifest)
         || (int) ($manifest['version'] ?? 0) !== 1
@@ -7802,8 +8117,7 @@ function loadFreshSiteScaffold(Site $site, string $root, array $ignored = []): ?
         || !is_array($manifest['files'] ?? null)) {
         return null;
     }
-    $current = freshSiteScaffoldInventory($root, $ignored);
-    return is_array($current) && hash_equals(
+    return hash_equals(
         hash('sha256', json_encode($manifest['files'], JSON_UNESCAPED_SLASHES) ?: ''),
         hash('sha256', json_encode($current, JSON_UNESCAPED_SLASHES) ?: ''),
     ) ? ['path' => $path, 'files' => $current] : null;
@@ -7814,116 +8128,30 @@ function gitCloneReadiness(Site $site, ?string $root = null, array $ignored = []
     $root ??= siteRootPath($site);
     if (!is_dir($root)) return ['status' => 'empty', 'files' => [], 'detail' => 'The application folder will be created for the repository.'];
     $real = realpath($root);
-    if (!$real) return ['status' => 'blocked', 'files' => [], 'detail' => 'The application folder could not be inspected safely.'];
-    $entries = array_values(array_diff(scandir($real) ?: [], ['.', '..', '.well-known'], $ignored));
-    sort($entries, SORT_STRING);
+    $state = $real ? siteRootInspection($site, $real, $ignored) : null;
+    if (!$real || !$state) return ['status' => 'blocked', 'files' => [], 'detail' => 'The application folder could not be inspected safely.'];
+    return gitCloneReadinessOf($site, $real, $state, $ignored);
+}
+
+/** Clone readiness from a siteRootInspection() of the real application root. */
+function gitCloneReadinessOf(Site $site, string $real, array $state, array $ignored = []): array
+{
+    if (!$state['exists']) return ['status' => 'empty', 'files' => [], 'detail' => 'The application folder will be created for the repository.'];
+    $entries = array_values(array_diff((array) ($state['entries'] ?? []), ['.well-known'], $ignored));
     if (!$entries) return ['status' => 'empty', 'files' => [], 'detail' => 'The application folder is empty.'];
-    $scaffold = loadFreshSiteScaffold($site, $real, $ignored);
+    $inventory = is_array($state['inventory'] ?? null) ? $state['inventory'] : null;
+    $scaffold = loadFreshSiteScaffold($site, $real, $inventory);
     if ($scaffold) return [
         'status' => 'scaffold',
         'files' => array_values(array_map(static fn(array $file): string => (string) $file['name'], $scaffold['files'])),
         'detail' => 'Only the unchanged website placeholder files created with this site are present.',
     ];
-    $files = freshSiteScaffoldInventory($real, $ignored);
-    if ($files) return [
+    if ($inventory) return [
         'status' => 'files',
-        'files' => array_values(array_map(static fn(array $file): string => (string) $file['name'], $files)),
+        'files' => array_values(array_map(static fn(array $file): string => (string) $file['name'], $inventory)),
         'detail' => 'Small top-level files are present. They can be preserved in a private backup when explicitly requested.',
     ];
     return ['status' => 'blocked', 'files' => $entries, 'detail' => 'The folder contains directories, links, large files, or too many files to replace safely.'];
-}
-
-function preservedGitBackup(Site $site, string $root, array $inventory): string
-{
-    $base = backupsBase($site) . '/preserved-git';
-    if (is_link($base) || (!is_dir($base) && !mkdir($base, 0700))) throw new RuntimeException('The private backup folder could not be created.');
-    chmod($base, 0700); chown($base, $site->getUser()); chgrp($base, $site->getUser());
-    $baseReal = realpath($base);
-    if (!$baseReal || !str_starts_with($baseReal, backupsBase($site) . '/')) throw new RuntimeException('The private backup folder could not be validated.');
-    $directory = $baseReal . '/' . gmdate('Ymd-His') . '-' . bin2hex(random_bytes(4));
-    if (!mkdir($directory, 0700)) throw new RuntimeException('The private backup could not be created.');
-    chown($directory, $site->getUser()); chgrp($directory, $site->getUser());
-    $filesDirectory = $directory . '/files';
-    if (!mkdir($filesDirectory, 0700)) throw new RuntimeException('The private backup files folder could not be created.');
-    chown($filesDirectory, $site->getUser()); chgrp($filesDirectory, $site->getUser());
-    $backupFiles = array_map(static function (array $file) use ($root): array {
-        $mode = @fileperms($root . '/' . (string) ($file['name'] ?? ''));
-        return $file + ['mode' => is_int($mode) ? ($mode & 0777) : 0600];
-    }, $inventory);
-    $manifest = json_encode(['createdAt' => gmdate(DATE_ATOM), 'files' => $backupFiles], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-    if (!is_string($manifest) || file_put_contents($directory . '/manifest.json', $manifest, LOCK_EX) === false) throw new RuntimeException('The private backup manifest could not be written.');
-    chmod($directory . '/manifest.json', 0600); chown($directory . '/manifest.json', $site->getUser()); chgrp($directory . '/manifest.json', $site->getUser());
-    return $directory;
-}
-
-function applySiteFileOwnership(string $path, string $user): void
-{
-    if (!function_exists('posix_geteuid') || posix_geteuid() === 0) {
-        chown($path, $user); chgrp($path, $user);
-    }
-}
-
-function copyPreservedGitFiles(string $root, array $inventory, string $backup, string $user): void
-{
-    foreach ($inventory as $file) {
-        $name = (string) ($file['name'] ?? '');
-        $source = $root . '/' . $name;
-        $target = $backup . '/files/' . $name;
-        if ($name === '' || is_link($source) || !is_file($source) || !copy($source, $target)
-            || !hash_equals((string) ($file['sha256'] ?? ''), (string) hash_file('sha256', $target))) {
-            throw new RuntimeException('The existing files could not be copied into the private backup.');
-        }
-        $mode = @fileperms($source);
-        chmod($target, is_int($mode) ? ($mode & 0777) : 0600); applySiteFileOwnership($target, $user);
-    }
-}
-
-function restorePreservedGitFiles(string $root, array $inventory, string $backup, string $user): bool
-{
-    $restored = true;
-    foreach ($inventory as $file) {
-        $name = (string) ($file['name'] ?? '');
-        $source = $backup . '/files/' . $name;
-        $target = $root . '/' . $name;
-        if ($name === '' || !is_file($source) || is_link($source)) { $restored = false; continue; }
-        if (file_exists($target) || is_link($target)) {
-            $hash = !is_link($target) && is_file($target) ? hash_file('sha256', $target) : false;
-            if (!is_string($hash) || !hash_equals((string) ($file['sha256'] ?? ''), $hash)) { $restored = false; continue; }
-        } elseif (!@copy($source, $target)) {
-            $restored = false; continue;
-        }
-        $mode = @fileperms($source);
-        if (is_int($mode)) @chmod($target, $mode & 0777);
-        applySiteFileOwnership($target, $user);
-    }
-    return $restored;
-}
-
-function addGitPrivateExclude(string $repositoryRoot, string $entry, string $user): void
-{
-    if ($entry !== '/.well-known/') throw new RuntimeException('The private Git exclusion is not allowed.');
-    $root = realpath($repositoryRoot);
-    $gitPath = $root ? $root . '/.git' : '';
-    $git = $gitPath !== '' && !is_link($gitPath) && is_dir($gitPath) ? realpath($gitPath) : false;
-    $infoPath = $git ? $git . '/info' : '';
-    $info = $infoPath !== '' && !is_link($infoPath) && is_dir($infoPath) ? realpath($infoPath) : false;
-    if (!$root || !$git || !$info || !str_starts_with($git, $root . '/') || !str_starts_with($info, $git . '/')) {
-        throw new RuntimeException('The cloned repository exclusion path could not be validated.');
-    }
-    $exclude = $info . '/exclude';
-    if (is_link($exclude) || !is_file($exclude)) throw new RuntimeException('The cloned repository exclusion file could not be validated.');
-    $content = (string) @file_get_contents($exclude);
-    foreach (preg_split('/\R/', $content) ?: [] as $line) if (trim($line) === $entry) return;
-    $updated = ($content === '' || str_ends_with($content, "\n") ? $content : $content . "\n") . $entry . "\n";
-    $temporary = $info . '/.panelavo-exclude-' . bin2hex(random_bytes(6));
-    if (file_put_contents($temporary, $updated, LOCK_EX) === false) throw new RuntimeException('The private Git exclusion could not be written.');
-    $mode = @fileperms($exclude);
-    chmod($temporary, is_int($mode) ? ($mode & 0777) : 0644);
-    applySiteFileOwnership($temporary, $user);
-    if (realpath($info) !== $info || is_link($exclude) || !@rename($temporary, $exclude)) {
-        @unlink($temporary);
-        throw new RuntimeException('The private Git exclusion could not be activated.');
-    }
 }
 
 function gitChanges(Site $site): array
@@ -9653,31 +9881,119 @@ function runComposePortSelfTest(): never
 
 function runFreshSiteScaffoldSelfTest(): never
 {
+    if (DIRECTORY_SEPARATOR !== '/') {
+        echo "Fresh-site scaffold self-test skipped: the site-user helper takes Unix paths.\n";
+        exit(0);
+    }
     $assert = static function (bool $condition, string $message): void {
         if (!$condition) throw new RuntimeException($message);
     };
     $temporary = sys_get_temp_dir() . '/panelavo-scaffold-self-test-' . bin2hex(random_bytes(4));
     mkdir($temporary, 0700);
-    mkdir($temporary . '/.well-known', 0700);
-    file_put_contents($temporary . '/index.php', '<?php echo "ready";');
-    $initial = freshSiteScaffoldInventory($temporary);
-    $assert(is_array($initial) && count($initial) === 1, 'one generated file should be fingerprinted');
-    $assert(($initial[0]['name'] ?? '') === 'index.php', 'ACME state must be excluded from the fingerprint');
-    file_put_contents($temporary . '/index.php', '<?php echo "changed";');
-    $changed = freshSiteScaffoldInventory($temporary);
-    $assert(($initial[0]['sha256'] ?? '') !== ($changed[0]['sha256'] ?? ''), 'an edited placeholder must not match its creation fingerprint');
-    mkdir($temporary . '/custom', 0700);
-    $assert(freshSiteScaffoldInventory($temporary) === null, 'directories must never be treated as removable scaffolding');
-    deleteTree($temporary);
-    echo "Fresh-site scaffold self-test passed.\n";
+    $temporary = (string) realpath($temporary);
+    // Runs the site-user helper directly, as the current user.
+    $helper = static function (array $args, string $stdin = ''): array {
+        $process = proc_open(
+            array_merge([PHP_BINARY, '-n', '-r', GIT_FILES_SCRIPT, '--'], $args),
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        if (!is_resource($process)) throw new RuntimeException('The Git files helper did not start.');
+        fwrite($pipes[0], $stdin);
+        fclose($pipes[0]);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $code = proc_close($process);
+        if ($stderr !== '') throw new RuntimeException('The Git files helper wrote to stderr: ' . $stderr);
+        return ['code' => $code, 'stdout' => $stdout];
+    };
+    $inspect = static fn(string $directory, array $ignored = []): array => (array) json_decode($helper(array_merge(['inspect', $directory], $ignored))['stdout'], true);
+    $makeClone = static function (string $root, string $name): void {
+        mkdir($root . '/' . $name . '/.git/info', 0700, true);
+        file_put_contents($root . '/' . $name . '/.git/info/exclude', "# git\n");
+        file_put_contents($root . '/' . $name . '/app.txt', 'cloned');
+    };
+    try {
+        $root = $temporary . '/root';
+        mkdir($root . '/.well-known', 0700, true);
+        file_put_contents($root . '/index.php', '<?php echo "ready";');
+        $initial = $inspect($root)['inventory'] ?? null;
+        $assert(is_array($initial) && count($initial) === 1, 'one generated file should be fingerprinted');
+        $assert(($initial[0]['name'] ?? '') === 'index.php', 'ACME state must be excluded from the fingerprint');
+        $assert(($inspect($root)['wellKnown'] ?? '') === 'directory', 'the ACME folder must be reported');
+        file_put_contents($root . '/index.php', '<?php echo "changed";');
+        $changed = $inspect($root)['inventory'] ?? null;
+        $assert(($initial[0]['sha256'] ?? '') !== ($changed[0]['sha256'] ?? ''), 'an edited placeholder must not match its creation fingerprint');
+        mkdir($root . '/custom', 0700);
+        $assert(array_key_exists('inventory', $inspect($root)) && $inspect($root)['inventory'] === null, 'directories must never be treated as removable scaffolding');
+        $assert($inspect($temporary . '/missing') === ['exists' => false], 'a missing folder must be reported as missing');
+        rmdir($root . '/custom');
+
+        // A scaffold is set aside, replaced by the clone and removed.
+        $clone = '.panelavo-clone-' . str_repeat('a', 16);
+        $makeClone($root, $clone);
+        $scaffold = $inspect($root, [$clone])['inventory'] ?? [];
+        $promoted = $helper(['promote', $root, $clone, 'scaffold'], (string) json_encode(['files' => $scaffold, 'backups' => '']));
+        $assert($promoted['code'] === 0 && json_decode($promoted['stdout'], true) === ['backup' => null], 'a scaffold promotion must succeed');
+        $assert(file_get_contents($root . '/app.txt') === 'cloned' && is_dir($root . '/.git') && !file_exists($root . '/index.php') && !file_exists($root . '/' . $clone), 'the clone must replace the scaffold');
+        $assert(str_contains((string) file_get_contents($root . '/.git/info/exclude'), "/.well-known/\n"), 'the ACME folder must be excluded from the clone');
+        $assert($helper(['exclude', $root])['code'] === 0 && substr_count((string) file_get_contents($root . '/.git/info/exclude'), '/.well-known/') === 1, 'the ACME exclusion must be added once');
+        $assert(glob($root . '/.panelavo-*') === [], 'promotion must leave no staging folders');
+
+        // Preserved files are copied into the backups folder first.
+        $second = $temporary . '/second';
+        $backups = $temporary . '/backups';
+        mkdir($second, 0700);
+        mkdir($backups, 0700);
+        file_put_contents($second . '/manifest.json', "website manifest\n");
+        file_put_contents($second . '/deploy.sh', "#!/bin/sh\nexit 0\n");
+        chmod($second . '/deploy.sh', 0750);
+        $inventory = $inspect($second)['inventory'] ?? null;
+        $assert(is_array($inventory) && count($inventory) === 2, 'ordinary top-level files must be eligible for explicit preservation');
+        $clone = '.panelavo-clone-' . str_repeat('b', 16);
+        $makeClone($second, $clone);
+        $promoted = $helper(['promote', $second, $clone, 'preserve'], (string) json_encode(['files' => $inventory, 'backups' => $backups]));
+        $backup = (string) (json_decode($promoted['stdout'], true)['backup'] ?? '');
+        $assert($promoted['code'] === 0 && str_starts_with($backup, $backups . '/preserved-git/'), 'a preserving promotion must report its backup');
+        $assert(file_get_contents($backup . '/files/manifest.json') === "website manifest\n" && is_file($backup . '/manifest.json'), 'the originals must be kept below files/ beside the backup manifest');
+        $assert(!file_exists($second . '/manifest.json') && file_get_contents($second . '/app.txt') === 'cloned', 'the preserved files must make way for the clone');
+        if (DIRECTORY_SEPARATOR === '/') $assert((fileperms($backup . '/files/deploy.sh') & 0777) === 0750, 'the preserved copy must keep its mode');
+
+        // Conflicts and edits made during the clone change nothing.
+        $third = $temporary . '/third';
+        mkdir($third, 0700);
+        file_put_contents($third . '/app.txt', 'mine');
+        $clone = '.panelavo-clone-' . str_repeat('c', 16);
+        $makeClone($third, $clone);
+        $assert($helper(['promote', $third, $clone, 'none'], '{"files":[],"backups":""}')['code'] === 22, 'a clone that conflicts with existing files must be refused');
+        $assert(file_get_contents($third . '/app.txt') === 'mine' && !file_exists($third . '/' . $clone), 'a refused clone must change nothing and be removed');
+        $fourth = $temporary . '/fourth';
+        mkdir($fourth, 0700);
+        file_put_contents($fourth . '/index.html', 'placeholder');
+        $expected = $inspect($fourth)['inventory'] ?? [];
+        file_put_contents($fourth . '/index.html', 'edited');
+        $clone = '.panelavo-clone-' . str_repeat('d', 16);
+        $makeClone($fourth, $clone);
+        $assert($helper(['promote', $fourth, $clone, 'scaffold'], (string) json_encode(['files' => $expected, 'backups' => '']))['code'] === 23, 'files edited during the clone must cancel the promotion');
+        $assert(file_get_contents($fourth . '/index.html') === 'edited' && !file_exists($fourth . '/app.txt'), 'a cancelled promotion must change nothing');
+        $assert($helper(['promote', $fourth, '../x', 'none'], '{}')['code'] === 2, 'only a Panelavo clone folder may be promoted');
+        if (@symlink($second, $temporary . '/linked')) {
+            $assert($helper(['remove', $temporary . '/linked'])['code'] === 0 && is_dir($second . '/.git'), 'removing a link must not follow it');
+        }
+    } finally {
+        deleteTree($temporary);
+    }
+    echo "Fresh-site scaffold and clone promotion self-test passed.\n";
     exit(0);
 }
 
-function gitFixtureCommand(string $user, array $args, string $cwd): array
+function gitFixtureCommand(string $user, array $args, string $cwd, string $binary = '/usr/bin/git'): array
 {
-    $command = ['/usr/bin/git'];
+    $command = [$binary];
     if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
-        $command = ['/usr/bin/sudo', '-n', '-u', $user, '--', '/usr/bin/git'];
+        $command = ['/usr/bin/sudo', '-n', '-u', $user, '--', $binary];
     }
     $process = proc_open(array_merge($command, $args), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $cwd);
     if (!is_resource($process)) throw new RuntimeException('Git fixture command could not start.');
@@ -9727,8 +10043,8 @@ function runGitBrokerSelfTest(string $user): never
         $assert(classifyGitOperation([], "revert deadbeef next\n") === 'revert', 'sequencer revert state must remain visible between revert steps');
         $exclude = $temporary . '/repo/.git/info/exclude';
         file_put_contents($exclude, "# preserve existing exclusion\n/private.tmp\n");
-        addGitPrivateExclude($temporary . '/repo', '/.well-known/', $user);
-        addGitPrivateExclude($temporary . '/repo', '/.well-known/', $user);
+        $excludeAsUser = static fn(): int => gitFixtureCommand($user, ['-n', '-r', GIT_FILES_SCRIPT, '--', 'exclude', $temporary . '/repo'], $temporary, PHP_BINARY)['code'];
+        $assert($excludeAsUser() === 0 && $excludeAsUser() === 0, 'the ACME exclusion must be added as the site user');
         $excludeContent = (string) file_get_contents($exclude);
         $assert(str_contains($excludeContent, '/private.tmp') && substr_count($excludeContent, '/.well-known/') === 1, 'the ACME exclusion must preserve existing rules and remain idempotent');
         mkdir($temporary . '/repo/.well-known/acme-challenge', 0700, true);
@@ -9745,9 +10061,7 @@ function runGitBrokerSelfTest(string $user): never
         $assert($nestedIgnore['code'] !== 0 && str_contains($status, 'nested/.well-known/visible'), 'the root-anchored rule must not hide nested application files');
         rename($exclude, $exclude . '.real');
         symlink($exclude . '.real', $exclude);
-        $rejectedSymlink = false;
-        try { addGitPrivateExclude($temporary . '/repo', '/.well-known/', $user); } catch (RuntimeException) { $rejectedSymlink = true; }
-        $assert($rejectedSymlink, 'a linked private exclusion file must be rejected');
+        $assert($excludeAsUser() === 3, 'a linked private exclusion file must be rejected');
         unlink($exclude); rename($exclude . '.real', $exclude);
         deleteTree($temporary . '/repo/.well-known'); deleteTree($temporary . '/repo/nested');
         $run(['init', '--bare', 'origin.git']);
@@ -9767,25 +10081,6 @@ function runGitBrokerSelfTest(string $user): never
         $assert(($headRows[0]['refs'] ?? []) === ['main'], 'structured graph parsing must attach exact refs');
         $assert(count(array_filter($graph, static fn(array $commit): bool => str_contains($commit['subject'], "\t"))) === 1, 'structured graph parsing must preserve delimiter-like subject text');
 
-        $preserveRoot = $temporary . '/preserve-root';
-        $preserveBackup = $temporary . '/preserve-backup';
-        foreach ([$preserveRoot, $preserveBackup, $preserveBackup . '/files'] as $directory) {
-            mkdir($directory, 0700); chown($directory, $user); chgrp($directory, $user);
-        }
-        file_put_contents($preserveRoot . '/manifest.json', "website manifest\n");
-        file_put_contents($preserveRoot . '/deploy.sh', "#!/bin/sh\nexit 0\n");
-        chmod($preserveRoot . '/deploy.sh', 0750);
-        foreach (['manifest.json', 'deploy.sh'] as $name) { chown($preserveRoot . '/' . $name, $user); chgrp($preserveRoot . '/' . $name, $user); }
-        $inventory = freshSiteScaffoldInventory($preserveRoot);
-        $assert(is_array($inventory) && count($inventory) === 2, 'ordinary top-level files must be eligible for explicit preservation');
-        file_put_contents($preserveBackup . '/manifest.json', "backup metadata\n");
-        copyPreservedGitFiles($preserveRoot, $inventory, $preserveBackup, $user);
-        $assert(file_get_contents($preserveBackup . '/manifest.json') === "backup metadata\n", 'an existing website manifest must not overwrite backup metadata');
-        $assert(file_get_contents($preserveBackup . '/files/manifest.json') === "website manifest\n", 'the original manifest must be preserved below files/');
-        foreach ($inventory as $file) unlink($preserveRoot . '/' . $file['name']);
-        $assert(restorePreservedGitFiles($preserveRoot, $inventory, $preserveBackup, $user), 'preserved files must restore after a failed promotion');
-        $assert(file_get_contents($preserveRoot . '/manifest.json') === "website manifest\n", 'rollback must restore exact original content');
-        $assert((fileperms($preserveRoot . '/deploy.sh') & 0777) === 0750, 'rollback must restore original file mode');
         echo "Git broker self-test passed as {$user}.\n";
     } finally {
         deleteTree($temporary);
@@ -11846,22 +12141,24 @@ try {
                     // The CloudPanel serving root may be a child such as public/.
                     $rootPath = siteRootPath($site);
                     if (!is_dir($rootPath)) {
-                        if (!mkdir($rootPath, 0755, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                        chown($rootPath, $site->getUser()); chgrp($rootPath, $site->getUser());
+                        // Created as the site user: root never makes folders in a site home.
+                        $home = realSiteDirectory($site);
+                        $made = $home ? runSiteCommand($site, ['/usr/bin/mkdir', '-p', '-m', '0755', '--', $rootPath], 60, false, [], $home) : null;
+                        if (!$made || $made['code'] !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                     }
                     $root = realpath($rootPath);
-                    $entries = $root ? array_values(array_diff(scandir($root) ?: [], ['.', '..'])) : [];
-                    $contentEntries = array_values(array_diff($entries, ['.well-known']));
-                    if (!$root
-                        || (in_array('.well-known', $entries, true)
-                            && (is_link($root . '/.well-known') || !is_dir($root . '/.well-known')))) {
+                    $state = $root ? siteRootInspection($site, $root) : null;
+                    if (!$root || !$state || !$state['exists']
+                        || !in_array($state['wellKnown'] ?? 'other', ['missing', 'directory'], true)) {
                         respond(['ok' => false, 'code' => 'DIRECTORY_NOT_EMPTY']);
                     }
+                    $contentEntries = array_values(array_diff((array) ($state['entries'] ?? []), ['.well-known']));
                     if (array_key_exists('preserveExisting', $operation) && !is_bool($operation['preserveExisting'])) invalidBrokerRequest();
                     $preserveExisting = ($operation['preserveExisting'] ?? false) === true;
-                    $readiness = gitCloneReadiness($site, $root);
-                    $scaffold = $readiness['status'] === 'scaffold' ? loadFreshSiteScaffold($site, $root) : null;
-                    $preservedInventory = $readiness['status'] === 'files' ? freshSiteScaffoldInventory($root) : null;
+                    $readiness = gitCloneReadinessOf($site, $root, $state);
+                    $inventory = is_array($state['inventory'] ?? null) ? $state['inventory'] : null;
+                    $scaffold = $readiness['status'] === 'scaffold' ? loadFreshSiteScaffold($site, $root, $inventory) : null;
+                    $preservedInventory = $readiness['status'] === 'files' ? $inventory : null;
                     if ($readiness['status'] === 'blocked'
                         || ($readiness['status'] === 'files' && !$preserveExisting)
                         || ($contentEntries && !$scaffold && !$preservedInventory)) {
@@ -11883,151 +12180,23 @@ try {
                         'clone', $ref ? '--branch' : null, $ref ?: null, $url, $temporary,
                     ])), true);
                     if ($clone['code'] !== 0) {
-                        if (is_dir($temporaryPath)) deleteTree($temporaryPath);
+                        runGitFiles($site, 'remove', [$temporaryPath]);
                         respond(['ok' => false, 'code' => 'GIT_FAILED', 'message' => redactDeploymentText(trim($clone['stderr'] ?: $clone['stdout']))]);
                     }
 
-                    $clonedEntries = array_values(array_diff(scandir($temporaryPath) ?: [], ['.', '..']));
-                    if (!in_array('.git', $clonedEntries, true)) {
-                        deleteTree($temporaryPath);
-                        respond(['ok' => false, 'code' => 'GIT_FAILED']);
-                    }
-                    if (is_dir($root . '/.well-known')) {
-                        try {
-                            addGitPrivateExclude($temporaryPath, '/.well-known/', (string) $site->getUser());
-                        } catch (RuntimeException $error) {
-                            deleteTree($temporaryPath);
-                            respond(['ok' => false, 'code' => 'GIT_FAILED', 'message' => $error->getMessage()]);
-                        }
-                    }
-                    $scaffoldNames = $scaffold
-                        ? array_map(static fn(array $file): string => (string) ($file['name'] ?? ''), $scaffold['files'])
-                        : ($preservedInventory ? array_map(static fn(array $file): string => (string) ($file['name'] ?? ''), $preservedInventory) : []);
-                    foreach ($clonedEntries as $name) {
-                        if ((file_exists($root . '/' . $name) || is_link($root . '/' . $name))
-                            && !in_array($name, $scaffoldNames, true)) {
-                            deleteTree($temporaryPath);
-                            respond(['ok' => false, 'code' => 'GIT_FAILED', 'message' => 'The repository conflicts with preserved website files.']);
-                        }
-                    }
-
-                    $scaffoldBackup = null;
-                    $stagedScaffold = [];
-                    $preservedBackup = null;
-                    if ($preservedInventory) {
-                        // Reinspect the exact top-level files after the network
-                        // operation. Added, replaced, linked, or edited entries
-                        // cancel promotion before any website file is moved.
-                        $current = freshSiteScaffoldInventory($root, [$temporary]);
-                        if (!is_array($current) || !hash_equals(
-                            hash('sha256', json_encode($preservedInventory, JSON_UNESCAPED_SLASHES) ?: ''),
-                            hash('sha256', json_encode($current, JSON_UNESCAPED_SLASHES) ?: ''),
-                        )) {
-                            deleteTree($temporaryPath);
-                            respond(['ok' => false, 'code' => 'DIRECTORY_NOT_EMPTY', 'message' => 'The existing files changed while the repository was being staged. Nothing was replaced.']);
-                        }
-                        try {
-                            $preservedBackup = preservedGitBackup($site, $root, $preservedInventory);
-                            copyPreservedGitFiles($root, $preservedInventory, $preservedBackup, (string) $site->getUser());
-                        } catch (RuntimeException $error) {
-                            deleteTree($temporaryPath);
-                            respond(['ok' => false, 'code' => 'GIT_FAILED', 'message' => $error->getMessage()]);
-                        }
-                    }
-                    if ($scaffold) {
-                        // Recheck the exact hashes after the network operation;
-                        // an edited or newly added file cancels the promotion.
-                        $scaffold = loadFreshSiteScaffold($site, $root, [$temporary]);
-                        if (!$scaffold) {
-                            deleteTree($temporaryPath);
-                            respond(['ok' => false, 'code' => 'DIRECTORY_NOT_EMPTY']);
-                        }
-                        $scaffoldBackup = $root . '/.panelavo-scaffold-' . bin2hex(random_bytes(8));
-                        if (!mkdir($scaffoldBackup, 0700)) {
-                            deleteTree($temporaryPath);
-                            respond(['ok' => false, 'code' => 'GIT_FAILED']);
-                        }
-                        foreach ($scaffold['files'] as $file) {
-                            $name = (string) ($file['name'] ?? '');
-                            if ($name === '' || !@rename($root . '/' . $name, $scaffoldBackup . '/' . $name)) {
-                                $restored = true;
-                                foreach (array_reverse($stagedScaffold) as $staged) {
-                                    if (!@rename($scaffoldBackup . '/' . $staged, $root . '/' . $staged)) $restored = false;
-                                }
-                                deleteTree($temporaryPath);
-                                if ($restored) deleteTree($scaffoldBackup);
-                                respond([
-                                    'ok' => false,
-                                    'code' => $restored ? 'GIT_FAILED' : 'SITE_UPDATE_FAILED',
-                                    'message' => $restored
-                                        ? 'The original website files could not be staged and were restored.'
-                                        : 'The original website files remain in protected staging because automatic restoration could not complete.',
-                                ]);
-                            }
-                            $stagedScaffold[] = $name;
-                        }
-                    } elseif ($preservedInventory) {
-                        foreach ($preservedInventory as $file) {
-                            $name = (string) ($file['name'] ?? '');
-                            if ($name === '' || !@unlink($root . '/' . $name)) {
-                                $restored = restorePreservedGitFiles($root, $preservedInventory, $preservedBackup, (string) $site->getUser());
-                                deleteTree($temporaryPath);
-                                respond([
-                                    'ok' => false,
-                                    'code' => $restored ? 'GIT_FAILED' : 'SITE_UPDATE_FAILED',
-                                    'message' => $restored
-                                        ? 'The existing files could not be staged and were restored from the private backup.'
-                                        : 'The existing files remain in the private backup because automatic restoration could not complete.',
-                                ]);
-                            }
-                            $stagedScaffold[] = $name;
-                        }
-                    }
-
-                    $promoted = [];
-                    $promotionOk = true;
-                    foreach ($clonedEntries as $name) {
-                        if (!@rename($temporaryPath . '/' . $name, $root . '/' . $name)) {
-                            $promotionOk = false;
-                            break;
-                        }
-                        $promoted[] = $name;
-                    }
-                    if (!$promotionOk) {
-                        $restored = true;
-                        foreach (array_reverse($promoted) as $name) {
-                            if (!@rename($root . '/' . $name, $temporaryPath . '/' . $name)) $restored = false;
-                        }
-                        foreach (array_reverse($stagedScaffold) as $name) {
-                            if (!$scaffoldBackup) continue;
-                            $source = $scaffoldBackup ? $scaffoldBackup . '/' . $name : $preservedBackup . '/files/' . $name;
-                            $restoredFile = $scaffoldBackup ? @rename($source, $root . '/' . $name) : @copy($source, $root . '/' . $name);
-                            if (!$restoredFile) $restored = false;
-                            else {
-                                $restoreMode = @fileperms($source);
-                                if (is_int($restoreMode)) @chmod($root . '/' . $name, $restoreMode & 0777);
-                                @chown($root . '/' . $name, $site->getUser()); @chgrp($root . '/' . $name, $site->getUser());
-                            }
-                        }
-                        if (!$scaffoldBackup && $preservedInventory
-                            && !restorePreservedGitFiles($root, $preservedInventory, $preservedBackup, (string) $site->getUser())) $restored = false;
-                        if ($restored) {
-                            if (is_dir($temporaryPath)) deleteTree($temporaryPath);
-                            if ($scaffoldBackup && is_dir($scaffoldBackup)) deleteTree($scaffoldBackup);
-                        }
-                        respond([
-                            'ok' => false,
-                            'code' => $restored ? 'GIT_FAILED' : 'SITE_UPDATE_FAILED',
-                            'message' => $restored
-                                ? 'The repository checkout could not be promoted; the original files were restored.'
-                                : 'Repository promotion failed and protected staging was retained because automatic restoration could not complete.',
-                        ]);
-                    }
-                    @rmdir($temporaryPath);
-                    if ($scaffoldBackup) {
-                        deleteTree($scaffoldBackup);
-                        @unlink((string) $scaffold['path']);
-                    }
+                    // The site user checks the checkout, sets the original files
+                    // aside (a scaffold) or copies them into a private backup
+                    // (preserved files) and moves the clone into place. Any
+                    // failure puts the original files back.
+                    $style = $scaffold ? 'scaffold' : ($preservedInventory ? 'preserve' : 'none');
+                    $promotion = runGitFiles($site, 'promote', [$root, $temporary, $style], (string) json_encode([
+                        'files' => $scaffold ? $scaffold['files'] : ($preservedInventory ?? []),
+                        'backups' => $style === 'preserve' ? backupsBase($site) : '',
+                    ], JSON_UNESCAPED_SLASHES));
+                    if ($promotion['code'] !== 0) respond(gitPromotionFailure($promotion['code']));
+                    $promoted = json_decode($promotion['stdout'], true);
+                    $preservedBackup = is_array($promoted) && is_string($promoted['backup'] ?? null) ? $promoted['backup'] : null;
+                    if ($scaffold) @unlink((string) $scaffold['path']);
                     if ($preservedBackup) {
                         $notice = 'Repository cloned. The previous files remain in the private backups/preserved-git folder.';
                         $retainedBackup = [

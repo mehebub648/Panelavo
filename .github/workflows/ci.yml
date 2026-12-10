@@ -81,6 +81,7 @@ jobs:
           php scripts/test-site-home-links.php
           php scripts/test-file-manager.php
           php scripts/cloudpanel-bridge.php --self-test-ports
+          php scripts/cloudpanel-bridge.php --self-test-scaffold
           php scripts/cloudpanel-bridge.php --self-test-env
           php scripts/cloudpanel-bridge.php --self-test-datastore
           php scripts/cloudpanel-bridge.php --self-test-endpoints
