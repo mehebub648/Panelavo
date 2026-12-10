@@ -33,6 +33,12 @@ export type HealthSummary = {
 
 type ManagedSite = Awaited<ReturnType<typeof listManagedSites>>[number];
 
+/** What the website list shows of an issue: the badge and where it leads. */
+export type SiteIssueBadge = Pick<
+  HealthIssue,
+  "severity" | "title" | "section"
+>;
+
 /** One website's state, for its Overview page. */
 export type SiteOverview = {
   site: ManagedSite;
@@ -189,6 +195,27 @@ export async function getHealthSummary(
     down: sites.filter((site) => site.uptime?.status === "down").length,
     issues: sites.flatMap((site) => siteIssues(site, context)).sort(byUrgency),
   };
+}
+
+/**
+ * The website list, each website with its open problems, most urgent first.
+ * The same checks and access rules as the Dashboard.
+ */
+export async function listSitesWithHealth(actor: PanelActor, now = Date.now()) {
+  const [sites, context] = await Promise.all([
+    listManagedSites(actor),
+    healthContext(actor, now),
+  ]);
+  return sites.map((site) => ({
+    ...site,
+    issues: siteIssues(site, context)
+      .sort(byUrgency)
+      .map(({ severity, title, section }): SiteIssueBadge => ({
+        severity,
+        title,
+        section,
+      })),
+  }));
 }
 
 /** The same checks for one website, plus what its Overview shows. */

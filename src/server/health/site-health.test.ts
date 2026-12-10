@@ -23,7 +23,11 @@ vi.mock("@/server/monitoring/store", async (original) => ({
   getMonitoringSettings: async () => ({ sslDays: 14 }),
 }));
 
-import { getHealthSummary, getSiteOverview } from "./site-health";
+import {
+  getHealthSummary,
+  getSiteOverview,
+  listSitesWithHealth,
+} from "./site-health";
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
 const days = (count: number) =>
@@ -269,5 +273,38 @@ describe("website overview", () => {
     await expect(
       getSiteOverview(actor(true), "missing.example.test", NOW),
     ).rejects.toMatchObject({ code: "SITE_NOT_FOUND" });
+  });
+});
+
+describe("website list health", () => {
+  it("adds each website's problems, most urgent first, as badges", async () => {
+    mocks.sites = [
+      {
+        id: 1,
+        domain: "one.example.test",
+        certificate: { type: "imported", expiresAt: days(2.5) },
+        uptime: { status: "down", lastCheckAt: days(-0.01), statusCode: 503 },
+      },
+      { id: 2, domain: "two.example.test" },
+    ];
+    const sites = await listSitesWithHealth(actor(false), NOW);
+    expect(sites.map((site) => [site.domain, site.issues])).toEqual([
+      [
+        "one.example.test",
+        [
+          {
+            severity: "critical",
+            title: "Website is down",
+            section: "settings",
+          },
+          {
+            severity: "warning",
+            title: "TLS certificate expires in 2 days",
+            section: "certificates",
+          },
+        ],
+      ],
+      ["two.example.test", []],
+    ]);
   });
 });

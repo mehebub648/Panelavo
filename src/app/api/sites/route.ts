@@ -8,17 +8,15 @@ import { fail, ok } from "@/server/http";
 import { getRequestServerPublicIp } from "@/server/network/server-ip";
 import { audit } from "@/server/security/log";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
-import {
-  createManagedSite,
-  listManagedSites,
-} from "@/server/sites/site-service";
+import { listSitesWithHealth } from "@/server/health/site-health";
+import { createManagedSite } from "@/server/sites/site-service";
 
 async function handleGET() {
   const requestId = randomUUID();
   try {
     const session = await requireUser();
     return ok({
-      sites: await listManagedSites(panelActorFromSession(session)),
+      sites: await listSitesWithHealth(panelActorFromSession(session)),
     });
   } catch (error) {
     void audit("sites.list", "failure", { requestId });

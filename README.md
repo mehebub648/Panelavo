@@ -215,6 +215,8 @@ The bridge loads sites through CloudPanel's own Doctrine entities. Admins and Si
 
 Every site-specific page and API first resolves the caller's current live site collection, then reads or changes Panelavo metadata. Missing and unassigned domains both return 404. This prevents stale assignments or local overlays from granting access when a deleted domain is later recreated for another user, and DNS alias operations are accepted only when their owning live site is visible to the caller.
 
+A website with an open problem shows the most urgent one as a badge in the list, with a count of any others. The badge links to the section that fixes it. These are the Dashboard's checks with the same access rules: down, certificate expiry, failed deployment and, for users who can change websites, failed scheduled backups.
+
 The website list is grouped in the configured Project-category order, with external or legacy sites under **Uncategorized** and active project endpoints immediately below their parent. An optional private label (up to 80 safe characters) can be set during creation or in website Settings. Creation uses the authoritative site-record ID returned by CloudPanel, and labels are stored against both that ID and the normalized domain, so a recreated domain never inherits an old label. Runtime, site user, status, and creation date remain available in the website-specific Settings details card rather than the main list.
 
 ### Site identity: categories, ids, and domains

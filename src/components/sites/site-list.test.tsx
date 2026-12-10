@@ -82,4 +82,50 @@ describe("website list domains", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("badges a website with its most urgent problem", () => {
+    vi.stubGlobal("fetch", vi.fn());
+    render(
+      <SiteList
+        user={{ id: "user-1", username: "reader", canCreateSites: false }}
+        initialSites={[
+          {
+            id: "3",
+            domain: "down.example",
+            url: "https://down.example",
+            type: "nodejs",
+            status: "active",
+            issues: [
+              {
+                severity: "critical",
+                title: "Website is down",
+                section: "settings",
+              },
+              {
+                severity: "warning",
+                title: "TLS certificate expires in 3 days",
+                section: "certificates",
+              },
+            ],
+          } as never,
+          {
+            id: "4",
+            domain: "fine.example",
+            url: "https://fine.example",
+            type: "php",
+            status: "active",
+            issues: [],
+          } as never,
+        ]}
+      />,
+    );
+    const badges = screen.getAllByRole("link", {
+      name: "Website is down, and 1 more",
+    });
+    // One in the table, one in the phone layout.
+    expect(badges).toHaveLength(2);
+    expect(badges[0]).toHaveAttribute("href", "/sites/down.example/settings");
+    expect(badges[0]).toHaveTextContent("Website is down+1");
+    expect(screen.queryByText(/expires in 3 days/)).toBeNull();
+  });
 });

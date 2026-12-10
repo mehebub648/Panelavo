@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { SiteList } from "@/components/sites/site-list";
 import { requireUser, requireUserOrRedirect } from "@/server/auth/require-user";
 import { panelActorFromSession } from "@/server/auth/site-access";
-import { listManagedSites } from "@/server/sites/site-service";
+import { listSitesWithHealth } from "@/server/health/site-health";
 
 export const metadata: Metadata = { title: "Websites" };
 
@@ -11,7 +11,9 @@ async function initialSites() {
   try {
     // Same gating as the API route, so an update in progress still shows the
     // client's usual message instead of a list read mid-update.
-    return await listManagedSites(panelActorFromSession(await requireUser()));
+    return await listSitesWithHealth(
+      panelActorFromSession(await requireUser()),
+    );
   } catch {
     return undefined;
   }

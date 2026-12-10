@@ -4,8 +4,10 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
+  AlertTriangle,
   Braces,
   Check,
+  CircleAlert,
   Clipboard,
   Code2,
   Container,
@@ -31,8 +33,11 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { SITE_TYPE_LABELS } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import type { SiteIssueBadge } from "@/server/health/site-health";
 
-type ListedSite = CloudPanelSite;
+// Servers older than v0.1.264 list no issues.
+type ListedSite = CloudPanelSite & { issues?: SiteIssueBadge[] };
 type CreationNotice = {
   domain: string;
   type?: SiteType;
@@ -62,6 +67,30 @@ function TypeBadge({ type }: { type?: SiteType }) {
     <span className="inline-flex rounded-md bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">
       {type ? typeLabels[type] : "—"}
     </span>
+  );
+}
+/** The website's most urgent problem, linked to the section that fixes it. */
+function HealthBadge({ site, routeBase }: { site: ListedSite; routeBase: string }) {
+  const issue = site.issues?.[0];
+  if (!issue) return null;
+  const more = (site.issues?.length ?? 1) - 1;
+  const critical = issue.severity === "critical";
+  const Icon = critical ? CircleAlert : AlertTriangle;
+  return (
+    <Link
+      href={`${routeBase}/sites/${encodeURIComponent(site.domain)}/${issue.section}`}
+      aria-label={`${issue.title}${more ? `, and ${more} more` : ""}`}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500",
+        critical
+          ? "bg-red-50 text-red-700 hover:bg-red-100"
+          : "bg-amber-50 text-amber-800 hover:bg-amber-100",
+      )}
+    >
+      <Icon aria-hidden="true" className="h-3 w-3" />
+      {issue.title}
+      {more ? <span className="opacity-70">+{more}</span> : null}
+    </Link>
   );
 }
 function primaryDomain(site: ListedSite) {
@@ -383,13 +412,14 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                           )}
                           <SiteIcon type={site.type} className="h-9 w-9" />
                           <div>
-                            <p className="flex items-center gap-2 font-semibold text-slate-800">
+                            <p className="flex flex-wrap items-center gap-2 font-semibold text-slate-800">
                               {primaryDomain(site)}
                               {site.meta?.parent && (
                                 <span className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-500">
                                   {site.meta?.serviceName || "service"}
                                 </span>
                               )}
+                              <HealthBadge site={site} routeBase={routeBase} />
                             </p>
                             <p className="mt-0.5 text-[11px] text-slate-400">
                               {(site.meta?.aliases?.[0] && site.meta?.aliases?.[0] !== site.domain) ? `ID: ${site.domain}` : ""}
@@ -487,6 +517,11 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                         ) : null}
                         <span>{typeLabels[site.type as SiteType] ?? "Website"}</span>
                       </p>
+                      {site.issues?.length ? (
+                        <div className="mt-2">
+                          <HealthBadge site={site} routeBase={routeBase} />
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                   <div className="grid grid-cols-2 divide-x divide-slate-100 border-t border-slate-100 bg-slate-50/40">
