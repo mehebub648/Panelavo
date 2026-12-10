@@ -498,6 +498,44 @@ function writeFileAsSiteUser(Site $site, string $path, string $content, int $mod
     return $result['code'] === 0;
 }
 
+/** Runs a short command as the site user from their home; true when it succeeds. */
+function siteUserRun(Site $site, array $command, int $timeout = 120): bool
+{
+    $home = realSiteDirectory($site);
+    return $home !== null && runSiteCommand($site, $command, $timeout, false, [], $home)['code'] === 0;
+}
+
+/** Deletes paths as the site user, so root never walks or follows anything there. */
+function removeAsSiteUser(Site $site, string ...$paths): bool
+{
+    return siteUserRun($site, array_merge(['/usr/bin/rm', '-rf', '--'], $paths), 900);
+}
+
+/** Size and SHA-256 of a regular file, read as the site user. */
+function siteFileDigest(Site $site, string $path): ?array
+{
+    $home = realSiteDirectory($site);
+    if (!$home) return null;
+    $script = '$p = $argv[1]; if (is_link($p) || !is_file($p)) exit(2);'
+        . 'echo json_encode(["bytes" => filesize($p), "sha256" => hash_file("sha256", $p)]);';
+    $result = runSiteCommand($site, [PHP_BINARY, '-n', '-r', $script, '--', $path], 900, false, [], $home);
+    $digest = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    return is_array($digest) && is_int($digest['bytes'] ?? null) && is_string($digest['sha256'] ?? null) ? $digest : null;
+}
+
+/**
+ * Runs a root command whose working folder is pinned to $directory, a real
+ * folder; the command must work on names relative to it. Refused (97) when
+ * the folder is not real or moved while the command started.
+ */
+function runPinnedAsRoot(Site $site, string $directory, array $command, int $timeout = 900): array
+{
+    if (realpath($directory) !== $directory) {
+        return ['code' => 97, 'timedOut' => false, 'stdout' => '', 'stderr' => 'The folder is not a real folder.'];
+    }
+    return runSiteCommand($site, pinnedToDirectory($directory, $command), $timeout, true, [], $directory);
+}
+
 // --- File Manager ------------------------------------------------------------
 // Every File Manager action runs as the site user in one short PHP process, so
 // the kernel applies that user's own permissions: a link anywhere in the home,
@@ -1980,8 +2018,10 @@ function backupStagingDirectory(): string
     if (!$runtime || is_link($runtime) || fileowner($runtime) !== $uid) invalidBrokerRequest();
     $directory = $runtime . '/panelavo-backup-staging';
     if (!is_dir($directory)) {
-        if (!mkdir($directory, 0700)) invalidBrokerRequest();
-        chown($directory, $uid); chgrp($directory, $gid); chmod($directory, 0700);
+        // Created by the panel user itself: root never makes folders in another
+        // user's runtime folder.
+        $account = function_exists('posix_getpwuid') ? posix_getpwuid($uid) : false;
+        if (!is_array($account) || runAsAccount((string) $account['name'], (string) $account['dir'], ['/usr/bin/mkdir', '-m', '0700', '--', $directory])['code'] !== 0) invalidBrokerRequest();
     }
     $real = realpath($directory);
     if (!$real || is_link($directory) || fileowner($real) !== $uid) invalidBrokerRequest();
@@ -2004,6 +2044,7 @@ function stageBackupBundle(Site $site, string $id): array
     // The site user archives their own snapshot to stdout and root writes it
     // into the panel's private staging folder.
     $entries = array_merge(['manifest.json'], array_map(static fn(array $payload): string => (string) $payload['path'], $payloads));
+    $umask = umask(0077);
     $result = runSiteCommand(
         $site,
         array_merge(['/usr/bin/tar', 'czf', '-', '-C', backupsBase($site) . '/' . $id, '--'], $entries),
@@ -2013,13 +2054,13 @@ function stageBackupBundle(Site $site, string $id): array
         $home,
         stdoutFile: $path,
     );
+    umask($umask);
     if ($result['code'] !== 0 || !is_file($path)) {
         @unlink($path);
         respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The off-site transfer archive could not be created.']);
     }
-    chown($path, (int) getenv('PANELAVO_CALLER_UID'));
-    chgrp($path, (int) getenv('PANELAVO_CALLER_GID'));
-    chmod($path, 0600);
+    lchown($path, (int) getenv('PANELAVO_CALLER_UID'));
+    lchgrp($path, (int) getenv('PANELAVO_CALLER_GID'));
     return ['path' => $path, 'bytes' => (int) filesize($path)];
 }
 
@@ -2275,15 +2316,14 @@ if (!$saved || !@chmod($temporary, 0600) || !@rename($temporary, $path)) {
 }
 PHP;
 
-/** Runs ACCOUNT_SSH_KEYS_SCRIPT as the target account. */
-function runAccountSshKeys(array $target, string $action, string $stdin = ''): array
+/** Runs a command as a Unix account with a clean environment, from '/'. */
+function runAsAccount(string $username, string $home, array $command, string $stdin = '', int $timeout = 60): array
 {
-    $command = [
-        '/usr/bin/timeout', '--signal=KILL', '60s', '/usr/bin/sudo', '-n', '-u', (string) $target['username'], '--',
-        '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'HOME=' . $target['home'], 'LANG=C.UTF-8',
-        PHP_BINARY, '-n', '-r', ACCOUNT_SSH_KEYS_SCRIPT, '--', (string) $target['home'], $action,
-    ];
-    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, '/');
+    $process = proc_open(array_merge(
+        ['/usr/bin/timeout', '--signal=KILL', $timeout . 's', '/usr/bin/sudo', '-n', '-u', $username, '--',
+            '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'HOME=' . $home, 'LANG=C.UTF-8'],
+        $command,
+    ), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, '/');
     if (!is_resource($process)) return ['code' => 1, 'stdout' => ''];
     @fwrite($pipes[0], $stdin);
     fclose($pipes[0]);
@@ -2291,6 +2331,12 @@ function runAccountSshKeys(array $target, string $action, string $stdin = ''): a
     fclose($pipes[1]);
     fclose($pipes[2]);
     return ['code' => proc_close($process), 'stdout' => $stdout];
+}
+
+/** Runs ACCOUNT_SSH_KEYS_SCRIPT as the target account. */
+function runAccountSshKeys(array $target, string $action, string $stdin = ''): array
+{
+    return runAsAccount((string) $target['username'], (string) $target['home'], [PHP_BINARY, '-n', '-r', ACCOUNT_SSH_KEYS_SCRIPT, '--', (string) $target['home'], $action], $stdin);
 }
 
 function mutateAccountSshKey(User $actor, array $operation): array
@@ -2894,7 +2940,11 @@ function cleanupRootlessDockerBeforeSiteDelete(Site $site): void
         $stop = runRootlessSystemdCommand($site, ['systemctl', '--user', 'disable', '--now', 'docker.service'], 120);
         if ($stop['code'] !== 0 && pathIsSocket($runtime . '/docker.sock')) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The site user Docker service could not be stopped before website deletion.']);
     }
-    if (is_dir($dataRoot)) deleteTree($dataRoot);
+    if (is_dir($dataRoot) && !is_link($dataRoot)) {
+        // Container layers belong to subordinate ids, so root deletes them, but only
+        // by name from a working folder pinned to their real parent.
+        runPinnedAsRoot($site, dirname($dataRoot), ['/usr/bin/rm', '-rf', '--one-file-system', '--', basename($dataRoot)]);
+    }
     @unlink($manifest); @unlink($journal);
     $linger = runSiteCommand($site, ['loginctl', 'disable-linger', $identity['user']], 60, true);
     if ($linger['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The site user linger state could not be removed before website deletion.']);
@@ -4957,27 +5007,8 @@ function executeOperationSteps(Site $site, array $steps): array
         if (isset($stepDefinition['composeConfig'])) {
             $encoded = json_encode($stepDefinition['composeConfig'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
             if (!is_string($encoded)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            $identity = siteIdentity($site);
-            $runtimeDirectory = '/run/user/' . $identity['uid'];
-            $composeDirectory = $runtimeDirectory . '/panelavo-compose';
-            if (!is_dir($runtimeDirectory) || (int) (@fileowner($runtimeDirectory) ?: -1) !== $identity['uid']) {
-                respond(['ok' => false, 'code' => 'TOOL_UNAVAILABLE', 'message' => 'The rootless Docker user runtime directory is unavailable.']);
-            }
-            if (!is_dir($composeDirectory) && !@mkdir($composeDirectory, 0700)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            if (is_link($composeDirectory) || !@chown($composeDirectory, $identity['uid']) || !@chgrp($composeDirectory, $identity['gid']) || !@chmod($composeDirectory, 0700)) {
-                respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            }
-            $temporaryCompose = $composeDirectory . '/' . hash('sha256', (string) $site->getDomainName()) . '-' . bin2hex(random_bytes(6)) . '.json';
-            $previousUmask = umask(0077);
-            try {
-                if (@file_put_contents($temporaryCompose, $encoded, LOCK_EX) === false) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            } finally {
-                umask($previousUmask);
-            }
-            if (!@chown($temporaryCompose, $identity['uid']) || !@chgrp($temporaryCompose, $identity['gid']) || !@chmod($temporaryCompose, 0600)) {
-                @unlink($temporaryCompose);
-                respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            }
+            $temporaryCompose = writeRuntimeComposeFile($site, hash('sha256', (string) $site->getDomainName()) . '-' . bin2hex(random_bytes(6)) . '.json', $encoded);
+            if ($temporaryCompose === null) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
             $args = array_map(static fn(string $arg): string => $arg === '@PANELAVO_COMPOSE_CONFIG@' ? $temporaryCompose : $arg, $args);
             $displayArgs = array_map(static fn(string $arg): string => $arg === '@PANELAVO_COMPOSE_CONFIG@' ? '[ephemeral port-mapped config]' : $arg, $displayArgs);
         }
@@ -4987,7 +5018,7 @@ function executeOperationSteps(Site $site, array $steps): array
                 $access = rootlessSocketAccess($site, $root, $stepDefinition['composeSourceFile'], $stepDefinition['composeConfig'], rootlessCapability($site));
                 $safety = composeSafetyScan($stepDefinition['composeConfig'], $root, $access);
                 if (!$safety['safe']) {
-                    if ($temporaryCompose !== null) @unlink($temporaryCompose);
+                    if ($temporaryCompose !== null) removeAsSiteUser($site, $temporaryCompose);
                     respond(['ok' => false, 'code' => 'UNSAFE_COMPOSE', 'message' => $safety['detail']]);
                 }
             }
@@ -5034,7 +5065,7 @@ function executeOperationSteps(Site $site, array $steps): array
                 $result = runSiteCommand($site, $args, $stepDefinition['timeout'], !empty($stepDefinition['asRoot']), (array) ($stepDefinition['env'] ?? []));
             }
         } finally {
-            if ($temporaryCompose !== null) @unlink($temporaryCompose);
+            if ($temporaryCompose !== null) removeAsSiteUser($site, $temporaryCompose);
         }
         if ($result['code'] === 0 && in_array($stepDefinition['command'], ['health-check', 'runtime-port-verify', 'compose-port-verify', 'upstream-check'], true) && !deploymentHttpSucceeded($result['stdout'])) { $result['code'] = 1; $result['stderr'] = 'The health check did not return HTTP 200–399.'; }
         $results[] = [
@@ -5152,20 +5183,22 @@ function configureRootlessDockerLogLimits(Site $site, string $fix, array &$resul
             return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', false,
                 'The Docker configuration path is a symbolic link.');
         }
-        if (!is_dir($path) && !@mkdir($path, 0700)) {
-            return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', false,
-                'The Docker configuration directory could not be created.');
-        }
-        @chown($path, $identity['uid']); @chgrp($path, $identity['gid']); @chmod($path, 0700);
     }
+    // The site user's own configuration: created, read and replaced as that user.
+    if (!siteUserRun($site, ['/usr/bin/mkdir', '-p', '-m', '0700', '--', $directory])) {
+        return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', false,
+            'The Docker configuration directory could not be created.');
+    }
+    siteUserRun($site, ['/usr/bin/chmod', '0700', '--', $identity['home'] . '/.config', $directory]);
     $file = $directory . '/daemon.json';
     if (is_link($file)) {
         return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', false,
             'The Docker daemon configuration is a symbolic link.');
     }
+    [$existing] = readFilesAsSiteUser($site, [$file], 1048576);
     $configuration = [];
-    if (is_file($file)) {
-        $decoded = json_decode((string) @file_get_contents($file), true);
+    if ($existing !== null) {
+        $decoded = is_string($existing) ? json_decode($existing, true) : null;
         if (!is_array($decoded) || array_is_list($decoded)) {
             return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', false,
                 'The existing Docker daemon configuration is not a JSON object.');
@@ -5185,12 +5218,9 @@ function configureRootlessDockerLogLimits(Site $site, string $fix, array &$resul
     $temporary = $file . '.tmp-' . bin2hex(random_bytes(4));
     $encoded = json_encode($configuration, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     $written = is_string($encoded)
-        && @file_put_contents($temporary, $encoded . "\n", LOCK_EX) !== false
-        && @chmod($temporary, 0600)
-        && @chown($temporary, $identity['uid'])
-        && @chgrp($temporary, $identity['gid'])
-        && @rename($temporary, $file);
-    if (!$written) @unlink($temporary);
+        && writeFileAsSiteUser($site, $temporary, $encoded . "\n", 0600)
+        && siteUserRun($site, ['/usr/bin/mv', '-T', '--', $temporary, $file]);
+    if (!$written) removeAsSiteUser($site, $temporary);
     return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', $written,
         $written ? 'Container logs retain at most five 20 MB files unless the site declares a stricter Compose policy.' : 'The Docker log policy could not be saved.');
 }
@@ -5654,19 +5684,34 @@ function prepareRootlessMigration(Site $site, string $service): array
     return ['steps' => $steps, 'message' => $service . ' is prepared in the rootless image store.'];
 }
 
-function writeRootlessComposeConfig(Site $site, array $config): string
+/**
+ * Writes a resolved Compose file into the site user's private runtime folder
+ * (/run/user/<uid>/panelavo-compose) as that user; null when it cannot. Root
+ * never creates or changes anything in that folder.
+ */
+function writeRuntimeComposeFile(Site $site, string $name, string $content): ?string
 {
     $identity = siteIdentity($site);
-    $directory = '/run/user/' . $identity['uid'] . '/panelavo-compose';
-    if (!is_dir(dirname($directory)) || (int) (@fileowner(dirname($directory)) ?: -1) !== $identity['uid']) respond(['ok' => false, 'code' => 'TOOL_UNAVAILABLE']);
-    if (!is_dir($directory) && !@mkdir($directory, 0700)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    if (is_link($directory) || !@chown($directory, $identity['uid']) || !@chgrp($directory, $identity['gid']) || !@chmod($directory, 0700)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    $path = $directory . '/migration-' . bin2hex(random_bytes(8)) . '.json';
-    $encoded = json_encode($config, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-    if (!is_string($encoded) || @file_put_contents($path, $encoded, LOCK_EX) === false
-        || !@chown($path, $identity['uid']) || !@chgrp($path, $identity['gid']) || !@chmod($path, 0600)) {
-        @unlink($path); respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    $runtime = '/run/user/' . $identity['uid'];
+    if (!is_dir($runtime) || (int) (@fileowner($runtime) ?: -1) !== $identity['uid']) {
+        respond(['ok' => false, 'code' => 'TOOL_UNAVAILABLE', 'message' => 'The rootless Docker user runtime directory is unavailable.']);
     }
+    $path = $runtime . '/panelavo-compose/' . $name;
+    $write = 'umask(077); [$d, $f] = [dirname($argv[1]), $argv[1]];'
+        . 'if (!is_dir($d) && !@mkdir($d, 0700)) exit(1);'
+        . 'if (is_link($d) || !@chmod($d, 0700)) exit(1);'
+        . '$o = @fopen($f, "x"); if (!$o) exit(1);'
+        . '$ok = stream_copy_to_stream(STDIN, $o) !== false; fclose($o);'
+        . 'if (!$ok || !@chmod($f, 0600)) { @unlink($f); exit(1); }';
+    $home = realSiteDirectory($site);
+    return $home && runSiteCommand($site, [PHP_BINARY, '-n', '-r', $write, '--', $path], 30, false, [], $home, $content)['code'] === 0 ? $path : null;
+}
+
+function writeRootlessComposeConfig(Site $site, array $config): string
+{
+    $encoded = json_encode($config, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $path = is_string($encoded) ? writeRuntimeComposeFile($site, 'migration-' . bin2hex(random_bytes(8)) . '.json', $encoded) : null;
+    if ($path === null) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     return $path;
 }
 
@@ -5687,7 +5732,7 @@ function translateMigrationOwnership(Site $site, array $manifest): string
                 $newGid = $oldGid === (int) $identity['gid'] ? $oldGid : rootlessMappedId($oldGid, (int) $identity['gid'], (int) $subgid['start']);
                 if ($newUid === $oldUid && $newGid === $oldGid) continue;
                 if (fwrite($handle, base64_encode($path) . "\t" . $oldUid . "\t" . $oldGid . "\n") === false) throw new RuntimeException('The ownership journal could not be written.');
-                if (($newUid !== $oldUid && !@chown($path, $newUid)) || ($newGid !== $oldGid && !@chgrp($path, $newGid))) {
+                if (($newUid !== $oldUid && !@lchown($path, $newUid)) || ($newGid !== $oldGid && !@lchgrp($path, $newGid))) {
                     throw new RuntimeException('Ownership translation failed for a bind-mounted path.');
                 }
             }
@@ -5721,7 +5766,7 @@ function restoreMigrationOwnership(Site $site, array $manifest): bool
         $contained = false;
         foreach (array_keys((array) ($manifest['sources'] ?? [])) as $source) if ($path === $source || pathIsContained($path, (string) $source)) { $contained = true; break; }
         if (!$contained || is_link($path) || !file_exists($path)) continue;
-        if (!@chown($path, (int) $parts[1]) || !@chgrp($path, (int) $parts[2])) $ok = false;
+        if (!@lchown($path, (int) $parts[1]) || !@lchgrp($path, (int) $parts[2])) $ok = false;
     }
     // Files created after translation are not in the journal. Reverse any
     // subordinate owner deterministically; site-user ownership is retained
@@ -5733,8 +5778,8 @@ function restoreMigrationOwnership(Site $site, array $manifest): bool
             if (isset($journaled[$path])) continue;
             $stat = @lstat($path); if (!is_array($stat)) { $ok = false; continue; }
             $uid = (int) $stat['uid']; $gid = (int) $stat['gid'];
-            if ($uid >= $subuidStart && $uid < $subuidStart + $subuidCount && !@chown($path, $uid - $subuidStart + 1)) $ok = false;
-            if ($gid >= $subgidStart && $gid < $subgidStart + $subgidCount && !@chgrp($path, $gid - $subgidStart + 1)) $ok = false;
+            if ($uid >= $subuidStart && $uid < $subuidStart + $subuidCount && !@lchown($path, $uid - $subuidStart + 1)) $ok = false;
+            if ($gid >= $subgidStart && $gid < $subgidStart + $subgidCount && !@lchgrp($path, $gid - $subgidStart + 1)) $ok = false;
         }
     }
     ensureSiteProjectAccess($site);
@@ -5833,11 +5878,11 @@ function cutoverRootlessMigration(Site $site): array
     $steps = [];
     $rootfulStop = runSiteCommand($site, ['docker', 'compose', '-f', $file, '-p', composeProjectName($site), 'stop'], 300, true);
     $steps[] = migrationStep('cutover-rootless-migration', 'Stop legacy rootful project', 'docker compose stop', $rootfulStop);
-    if ($rootfulStop['code'] !== 0) { @unlink($runtimeFile); return ['steps' => $steps]; }
+    if ($rootfulStop['code'] !== 0) { removeAsSiteUser($site, $runtimeFile); return ['steps' => $steps]; }
     if (!revalidateManifestOwnership($manifest)) {
         $restart = runSiteCommand($site, ['docker', 'compose', '-f', $file, '-p', composeProjectName($site), 'start'], 300, true);
         $steps[] = migrationStep('cutover-rootless-migration', 'Restart legacy rootful project', 'docker compose start', $restart);
-        @unlink($runtimeFile);
+        removeAsSiteUser($site, $runtimeFile);
         $steps[] = [
             'command' => 'cutover-rootless-migration', 'label' => 'Revalidate bind ownership',
             'display' => 'rescan stopped bind sources', 'exitCode' => 1, 'timedOut' => false,
@@ -5878,7 +5923,7 @@ function cutoverRootlessMigration(Site $site): array
     } catch (Throwable $error) {
         $steps[] = ['command' => 'cutover-rootless-migration', 'label' => 'Translate bind ownership', 'display' => 'journaled UID/GID translation', 'exitCode' => 1, 'timedOut' => false, 'output' => $error->getMessage()];
     } finally {
-        @unlink($runtimeFile);
+        removeAsSiteUser($site, $runtimeFile);
     }
     $down = runRootlessDockerCommand($site, ['docker', 'compose', '-f', $file, '-p', composeProjectName($site), 'down', '--remove-orphans'], 300);
     $steps[] = migrationStep('cutover-rootless-migration', 'Remove incomplete rootless project', 'docker compose down --remove-orphans', $down);
@@ -6189,14 +6234,16 @@ function commitPortSourceRewrite(
     string $rewritten,
 ): bool {
     $fix = 'align-application-port';
-    if (is_link($path) || !is_file($path) || hash_file('sha256', $path) !== hash('sha256', $original)) {
-        @unlink($staged);
+    // Read again as the site user: the source must still hold what was checked.
+    [$current] = readFilesAsSiteUser($site, [$path], 1048576);
+    if (!is_string($current) || !hash_equals(hash('sha256', $original), hash('sha256', $current))) {
+        removeAsSiteUser($site, $staged);
         return syntheticFixStep($results, $fix, 'Revalidate source file', 'verify ' . $relative, false,
             'The source file changed while the repair was being prepared. Refresh preflight and try again; no change was made.');
     }
     $backupDirectory = portBackupDirectory($site, true);
     if (!$backupDirectory) {
-        @unlink($staged);
+        removeAsSiteUser($site, $staged);
         return syntheticFixStep($results, $fix, 'Create protected backup', 'backup ' . $relative, false,
             'The root-owned backup directory could not be prepared; no change was made.');
     }
@@ -6206,26 +6253,17 @@ function commitPortSourceRewrite(
         && hash_file('sha256', $backup) === hash('sha256', $original);
     if (!$backupOk) {
         @unlink($backup);
-        @unlink($staged);
+        removeAsSiteUser($site, $staged);
         return syntheticFixStep($results, $fix, 'Create protected backup', 'backup ' . $relative, false,
             'The source backup could not be verified; no change was made.');
     }
     @chmod($backup, 0600);
-    $sourceStat = @lstat($path);
-    $prepared = is_array($sourceStat)
-        && @chmod($staged, (int) $sourceStat['mode'] & 0777)
-        && @chown($staged, (int) $sourceStat['uid'])
-        && @chgrp($staged, (int) $sourceStat['gid']);
-    if (!$prepared) {
-        @unlink($backup);
-        @unlink($staged);
-        return syntheticFixStep($results, $fix, 'Preserve source ownership', 'prepare ' . $relative, false,
-            'The staged file could not preserve the original mode and numeric ownership; the original file was left unchanged.');
-    }
-    $committed = @rename($staged, $path);
+    // The site user renames the staged file, written with the source's mode,
+    // over the source.
+    $committed = siteUserRun($site, ['/usr/bin/mv', '-T', '--', $staged, $path]);
     if (!$committed) {
         @unlink($backup);
-        @unlink($staged);
+        removeAsSiteUser($site, $staged);
     }
     return syntheticFixStep($results, $fix, 'Save aligned port source', 'edit ' . $relative, $committed,
         $committed
@@ -6237,6 +6275,7 @@ function commitPortSourceRewrite(
 // execution pass must independently find the same unique literal setting.
 // Compose is resolved and safety-scanned before the staged file replaces the
 // source; dotenv rewrites preserve every unrelated byte. No service restarts.
+// The source is read, staged and replaced as the site user.
 function alignApplicationPort(Site $site, array &$results): void
 {
     $fix = 'align-application-port';
@@ -6249,11 +6288,21 @@ function alignApplicationPort(Site $site, array &$results): void
     }
     $relative = (string) $plan['file'];
     $path = $root . '/' . $relative;
-    if (!pathIsContained($path, $root) || is_link($path) || !is_file($path)) {
+    $sourceStat = @lstat($path);
+    if (!pathIsContained($path, $root) || !is_array($sourceStat) || ($sourceStat['mode'] & 0170000) !== 0100000) {
         syntheticFixStep($results, $fix, 'Revalidate source file', 'verify ' . $relative, false, 'The planned source file is unavailable or unsafe; no change was made.');
         return;
     }
-    $original = (string) @file_get_contents($path);
+    if ((int) $sourceStat['uid'] !== siteIdentity($site)['uid']) {
+        syntheticFixStep($results, $fix, 'Revalidate source file', 'verify ' . $relative, false, 'The planned source file belongs to another user, so the site user cannot replace it; no change was made.');
+        return;
+    }
+    [$original] = readFilesAsSiteUser($site, [$path], 1048576);
+    if (!is_string($original)) {
+        syntheticFixStep($results, $fix, 'Revalidate source file', 'verify ' . $relative, false, 'The planned source file is unavailable or unsafe; no change was made.');
+        return;
+    }
+    $mode = (int) $sourceStat['mode'] & 0777;
     $expected = (int) $plan['expectedPort'];
     $directoryRelative = dirname($relative) === '.' ? '' : dirname($relative) . '/';
     $stagedRelative = $directoryRelative . '.panelavo-port-check-' . bin2hex(random_bytes(6)) . (($plan['kind'] ?? '') === 'compose' ? '.yaml' : '.env');
@@ -6266,12 +6315,11 @@ function alignApplicationPort(Site $site, array &$results): void
             (int) $plan['containerPort'],
             $expected,
         );
-        if (!is_string($rewritten) || $rewritten === $original || @file_put_contents($staged, $rewritten, LOCK_EX) === false) {
-            @unlink($staged);
+        if (!is_string($rewritten) || $rewritten === $original || !writeFileAsSiteUser($site, $staged, $rewritten, $mode)) {
+            removeAsSiteUser($site, $staged);
             syntheticFixStep($results, $fix, 'Stage Compose port repair', 'rewrite ' . $relative, false, 'The unique Compose mapping could not be reproduced; no change was made.');
             return;
         }
-        @chown($staged, $site->getUser()); @chgrp($staged, $site->getUser());
         $config = runRootlessDockerCommand($site, ['docker', 'compose', '-f', $stagedRelative, '-p', composeProjectName($site), 'config', '--format', 'json'], 60, $root);
         $parsed = $config['code'] === 0 ? json_decode($config['stdout'], true) : null;
         $routing = is_array($parsed) ? composePortRouting($expected, $parsed) : [];
@@ -6280,7 +6328,7 @@ function alignApplicationPort(Site $site, array &$results): void
         $valid = $config['code'] === 0 && !empty($routing['portMatches']) && !empty($safety['safe']);
         syntheticFixStep($results, $fix, 'Validate aligned Compose', 'docker compose config and host-safety scan', $valid,
             $valid ? 'The staged source resolves to the CloudPanel port on loopback and passes the host-safety policy.' : 'The staged Compose source did not resolve to one safe matching loopback entry. No change was made.');
-        if (!$valid) { @unlink($staged); return; }
+        if (!$valid) { removeAsSiteUser($site, $staged); return; }
         commitPortSourceRewrite($site, $results, $relative, $path, $staged, $original, $rewritten);
         return;
     }
@@ -6288,8 +6336,8 @@ function alignApplicationPort(Site $site, array &$results): void
     $dotenv = rewriteDotenvPort($original, $expected);
     $rewritten = is_array($dotenv) ? (string) $dotenv['text'] : '';
     $valid = $rewritten !== '' && (parseEnvContent($rewritten)['PORT'] ?? null) === (string) $expected;
-    if (!$valid || @file_put_contents($staged, $rewritten, LOCK_EX) === false) {
-        @unlink($staged);
+    if (!$valid || !writeFileAsSiteUser($site, $staged, $rewritten, $mode)) {
+        removeAsSiteUser($site, $staged);
         syntheticFixStep($results, $fix, 'Stage .env port repair', 'rewrite .env PORT', false, 'The unique .env PORT assignment could not be reproduced; no change was made.');
         return;
     }
@@ -8928,16 +8976,23 @@ function inspectReleaseArchive(Site $site, string $artifact, int $stripComponent
     }
 }
 
-function preserveReleaseEnvironment(string $current, string $staged): void
+function preserveReleaseEnvironment(Site $site, string $current, string $staged): void
 {
-    foreach (PANELAVO_ENV_FILES as $name) {
-        $source = $current . '/' . $name;
-        $target = $staged . '/' . $name;
-        if (!is_file($source) || is_link($source) || (int) @filesize($source) > 262144) continue;
-        if (is_link($target) || (file_exists($target) && !is_file($target))) invalidBrokerRequest();
-        if (!@copy($source, $target)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not preserve the existing environment file for the staged release.']);
-        @chmod($target, @fileperms($source) & 0777);
-    }
+    // Copied as the site user, so a linked or swapped file is only ever read
+    // with that user's permissions.
+    $copy = 'foreach (array_slice($argv, 3) as $name) {'
+        . ' $source = $argv[1] . "/" . $name; $target = $argv[2] . "/" . $name;'
+        . ' if (is_link($source) || !is_file($source) || (int) @filesize($source) > 262144) continue;'
+        . ' if (is_link($target) || (file_exists($target) && !is_file($target))) exit(2);'
+        . ' if (!@copy($source, $target)) exit(3);'
+        . ' @chmod($target, @fileperms($source) & 0777);'
+        . '}';
+    $home = realSiteDirectory($site);
+    $result = $home
+        ? runSiteCommand($site, array_merge([PHP_BINARY, '-n', '-r', $copy, '--', $current, $staged], PANELAVO_ENV_FILES), 60, false, [], $home)
+        : ['code' => 3];
+    if ($result['code'] === 2) invalidBrokerRequest();
+    if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not preserve the existing environment file for the staged release.']);
 }
 
 function resolveManagedReleasePlan(Site $site, User $user, string $relative, string $plan): array
@@ -8956,14 +9011,14 @@ function resolveManagedReleasePlan(Site $site, User $user, string $relative, str
     }
 }
 
-function switchManagedRelease(string $root, string $target): bool
+function switchManagedRelease(Site $site, string $root, string $target): bool
 {
+    // The site user swaps the pointer: a new link renamed over the old one.
     $temporary = dirname($root) . '/.panelavo-release-pointer-' . bin2hex(random_bytes(8));
-    if (!@symlink($target, $temporary) || !@rename($temporary, $root)) {
-        @unlink($temporary);
-        return false;
-    }
-    return true;
+    if (siteUserRun($site, ['/usr/bin/ln', '-s', '--', $target, $temporary])
+        && siteUserRun($site, ['/usr/bin/mv', '-T', '--', $temporary, $root])) return true;
+    removeAsSiteUser($site, $temporary);
+    return false;
 }
 
 function currentManagedRelease(array $paths): ?string
@@ -9012,7 +9067,7 @@ function listManagedReleases(Site $site): array
     return ['managed' => is_link($paths['root']), 'items' => $items];
 }
 
-function retainManagedReleases(array $paths, string $current, int $retain = 10): void
+function retainManagedReleases(Site $site, array $paths, string $current, int $retain = 10): void
 {
     $directories = glob($paths['releases'] . '/*', GLOB_ONLYDIR) ?: [];
     usort($directories, static fn(string $a, string $b): int => ((int) @filemtime($b)) <=> ((int) @filemtime($a)));
@@ -9025,7 +9080,7 @@ function retainManagedReleases(array $paths, string $current, int $retain = 10):
             $kept++;
             continue;
         }
-        deleteTree($real);
+        removeAsSiteUser($site, $real);
     }
 }
 
@@ -9037,11 +9092,12 @@ function manageArtifactRelease(Site $site, User $user, array $operation): array
     $releaseId = brokerString($operation, 'releaseId', 1, 100, '/^[A-Za-z0-9._-]+$/');
     $plan = brokerString($operation, 'plan', 1, 32, '/^(node|static-build|php|python)$/');
     $healthPath = brokerString($operation, 'healthPath', 1, 500, '#^/[A-Za-z0-9._~!$&\'()*+,;=:@%/-]*(\?[A-Za-z0-9._~!$&\'()*+,;=:@%/?-]*)?$#');
-    if (!is_dir($paths['releases']) && !@mkdir($paths['releases'], 0750, true)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
-    foreach ([$paths['base'] . '/.panelavo-releases', $paths['managed'], $paths['releases']] as $directory) {
-        @chown($directory, $site->getUser());
-        @chgrp($directory, $site->getUser());
-        @chmod($directory, 0750);
+    // The site user creates the release folders; root never makes or changes
+    // folders in a site home.
+    if (!siteUserRun($site, ['/usr/bin/mkdir', '-p', '-m', '0750', '--', $paths['releases']])
+        || !siteUserRun($site, ['/usr/bin/chmod', '0750', '--', $paths['base'] . '/.panelavo-releases', $paths['managed'], $paths['releases']])
+        || realDirectoryBelow($paths['base'], substr($paths['releases'], strlen($paths['base']) + 1)) !== $paths['releases']) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
     }
     $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
@@ -9060,27 +9116,37 @@ function manageArtifactRelease(Site $site, User $user, array $operation): array
             $maximumBytes = min(10 * 1024 * 1024 * 1024, (int) floor($freeBytes * 0.7));
             if ($maximumBytes < 1024 * 1024) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'There is not enough free storage to stage this release safely.']);
             inspectReleaseArchive($site, $artifact, $strip, $currentReal, $maximumBytes);
+            $required = array_map(static fn($path): string => safeReleaseRelativePath($path), array_values((array) ($operation['requiredPaths'] ?? [])));
             $staging = $paths['releases'] . '/.staging-' . $releaseId;
-            if (!@mkdir($staging, 0700)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
+            if (!siteUserRun($site, ['/usr/bin/mkdir', '-m', '0700', '--', $staging])) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
+            // The site user unpacks the validated archive, which root reads from
+            // the panel's own upload and passes on standard input.
             $extract = runSiteCommand($site, array_merge(
-                ['/usr/bin/tar', 'xzf', $artifact, '--no-same-owner', '--no-same-permissions'],
+                ['/usr/bin/tar', 'xzf', '-', '--no-same-owner', '--no-same-permissions'],
                 $strip === 1 ? ['--strip-components=1'] : [],
                 ['-C', $staging],
-            ), 900, true, [], $staging);
-            if ($extract['code'] !== 0) { deleteTree($staging); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The validated release archive could not be extracted.']); }
-            $entries = array_values(array_diff(@scandir($staging) ?: [], ['.', '..']));
-            if (!$entries) { deleteTree($staging); invalidBrokerRequest(); }
-            foreach ((array) ($operation['requiredPaths'] ?? []) as $required) {
-                $relative = safeReleaseRelativePath($required);
-                if (!file_exists($staging . '/' . $relative) && !is_link($staging . '/' . $relative)) {
-                    deleteTree($staging);
+            ), 900, false, [], $staging, null, 65536, $artifact);
+            if ($extract['code'] !== 0) {
+                removeAsSiteUser($site, $staging);
+                respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The validated release archive could not be extracted.']);
+            }
+            $listed = runSiteCommand($site, ['/usr/bin/find', $staging, '-mindepth', '1', '-maxdepth', '1', '-print', '-quit'], 60, false, [], $staging);
+            if ($listed['code'] !== 0 || trim($listed['stdout']) === '') {
+                removeAsSiteUser($site, $staging);
+                invalidBrokerRequest();
+            }
+            foreach ($required as $relative) {
+                if (!siteUserRun($site, ['/usr/bin/stat', '--printf=', '--', $staging . '/' . $relative])) {
+                    removeAsSiteUser($site, $staging);
                     respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'A required release path is missing: ' . $relative]);
                 }
             }
-            preserveReleaseEnvironment($currentReal, $staging);
-            @mkdir($staging . '/.well-known/acme-challenge', 0755, true);
-            $ownership = runSiteCommand($site, ['/usr/bin/chown', '-R', '--', $site->getUser() . ':' . $site->getUser(), $staging], 900, true, [], $staging);
-            if ($ownership['code'] !== 0 || !@rename($staging, $destination)) { deleteTree($staging); respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']); }
+            preserveReleaseEnvironment($site, $currentReal, $staging);
+            siteUserRun($site, ['/usr/bin/mkdir', '-p', '-m', '0755', '--', $staging . '/.well-known/acme-challenge']);
+            if (!siteUserRun($site, ['/usr/bin/mv', '-T', '--', $staging, $destination])) {
+                removeAsSiteUser($site, $staging);
+                respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
+            }
         } elseif ($action === 'rollback') {
             $destination = realpath($paths['releases'] . '/' . $releaseId);
             if (!$destination || dirname($destination) !== $paths['releases'] || !is_dir($destination)) invalidBrokerRequest();
@@ -9094,18 +9160,18 @@ function manageArtifactRelease(Site $site, User $user, array $operation): array
         if ($previous === null) {
             $legacyId = 'legacy-' . gmdate('YmdHis') . '-' . bin2hex(random_bytes(4));
             $previous = $paths['releases'] . '/' . $legacyId;
-            if (!@rename($paths['root'], $previous)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not adopt the existing application as the rollback release.']);
-            if (!switchManagedRelease($paths['root'], $destination)) {
-                @rename($previous, $paths['root']);
+            if (!siteUserRun($site, ['/usr/bin/mv', '-T', '--', $paths['root'], $previous])) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not adopt the existing application as the rollback release.']);
+            if (!switchManagedRelease($site, $paths['root'], $destination)) {
+                siteUserRun($site, ['/usr/bin/mv', '-T', '--', $previous, $paths['root']]);
                 respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not atomically activate the release pointer.']);
             }
         } else {
             if (hash_equals($previous, $destination)) invalidBrokerRequest();
-            if (!switchManagedRelease($paths['root'], $destination)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not atomically activate the release pointer.']);
+            if (!switchManagedRelease($site, $paths['root'], $destination)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not atomically activate the release pointer.']);
         }
         $run = runManagedReleasePlan($site, $steps, $healthPath);
         if (!$run['ok']) {
-            if (!switchManagedRelease($paths['root'], $previous)) {
+            if (!switchManagedRelease($site, $paths['root'], $previous)) {
                 respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The release failed and the previous release pointer could not be restored. Inspect the website immediately.']);
             }
             $previousRelative = substr($previous, strlen($paths['base']) + 1);
@@ -9120,7 +9186,7 @@ function manageArtifactRelease(Site $site, User $user, array $operation): array
             ]);
         }
         ensureSiteProjectAccess($site);
-        retainManagedReleases($paths, $destination);
+        retainManagedReleases($site, $paths, $destination);
         $listing = listManagedReleases($site);
         return ['releaseId' => $releaseId, 'activated' => true, 'run' => $run, 'releases' => $listing['items']];
     } finally {
@@ -9293,35 +9359,25 @@ function lanceSnapshotRoot(Site $site, bool $create = false): ?string
     return realSiteDirectory($site, 'backups/datastores');
 }
 
-function writeLanceManifest(Site $site, string $path, array $manifest): bool
-{
-    $temporary = $path . '.tmp-' . bin2hex(random_bytes(4));
-    $encoded = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-    $ok = is_string($encoded) && @file_put_contents($temporary, $encoded . "\n", LOCK_EX) !== false
-        && @chown($temporary, $site->getUser()) && @chgrp($temporary, $site->getUser())
-        && @chmod($temporary, 0600) && @rename($temporary, $path);
-    if (!$ok) @unlink($temporary);
-    return $ok;
-}
-
 function lanceSnapshotManifest(Site $site, string $snapshotId, ?string $relative = null): array
 {
     if (preg_match('/^[A-Za-z0-9-]{1,64}$/', $snapshotId) !== 1) invalidBrokerRequest();
     $root = lanceSnapshotRoot($site);
-    $directory = $root === null ? false : realpath($root . '/' . $snapshotId);
-    if (!$directory || dirname($directory) !== $root || is_link($directory)) {
+    $directory = $root === null ? null : realDirectoryBelow($root, $snapshotId);
+    if ($directory === null) {
         respond(['ok' => false, 'code' => 'SITE_NOT_FOUND', 'message' => 'The selective datastore snapshot was not found.']);
     }
-    $manifestPath = $directory . '/manifest.json';
     $archive = $directory . '/tables.tar.gz';
-    $manifest = json_decode((string) @file_get_contents($manifestPath), true);
+    // The site user's own files, so they are read and checksummed as that user.
+    [$content] = readFilesAsSiteUser($site, [$directory . '/manifest.json'], 1048576);
+    $manifest = is_string($content) ? json_decode($content, true) : null;
+    $digest = siteFileDigest($site, $archive);
     if (!is_array($manifest) || ($manifest['driver'] ?? null) !== 'lancedb'
-        || ($manifest['snapshotId'] ?? null) !== $snapshotId || !is_file($archive) || is_link($archive)
+        || ($manifest['snapshotId'] ?? null) !== $snapshotId || $digest === null
         || ($relative !== null && ($manifest['path'] ?? null) !== $relative)) {
         respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The datastore snapshot manifest is invalid or belongs to another path.']);
     }
-    $actual = @hash_file('sha256', $archive);
-    if (!is_string($actual) || !hash_equals((string) ($manifest['sha256'] ?? ''), $actual)) {
+    if (!hash_equals((string) ($manifest['sha256'] ?? ''), $digest['sha256'])) {
         respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The datastore snapshot checksum does not match its manifest.']);
     }
     return ['directory' => $directory, 'archive' => $archive, 'manifest' => $manifest];
@@ -9330,11 +9386,16 @@ function lanceSnapshotManifest(Site $site, string $snapshotId, ?string $relative
 function listLanceSnapshots(Site $site, string $relative): array
 {
     $root = lanceSnapshotRoot($site);
-    $items = [];
+    $ids = [];
     foreach (($root === null ? [] : glob($root . '/*', GLOB_ONLYDIR)) ?: [] as $directory) {
         $id = basename($directory);
-        if (preg_match('/^[A-Za-z0-9-]{1,64}$/', $id) !== 1 || is_link($directory)) continue;
-        $manifest = json_decode((string) @file_get_contents($directory . '/manifest.json'), true);
+        if (preg_match('/^[A-Za-z0-9-]{1,64}$/', $id) === 1 && !is_link($directory)) $ids[] = $id;
+    }
+    if (!$ids) return [];
+    $contents = readFilesAsSiteUser($site, array_map(static fn(string $id): string => $root . '/' . $id . '/manifest.json', $ids));
+    $items = [];
+    foreach ($ids as $index => $id) {
+        $manifest = is_string($contents[$index] ?? null) ? json_decode($contents[$index], true) : null;
         if (!is_array($manifest) || ($manifest['driver'] ?? null) !== 'lancedb' || ($manifest['path'] ?? null) !== $relative) continue;
         $items[] = [
             'snapshotId' => $id,
@@ -9422,25 +9483,26 @@ function createLanceSnapshot(Site $site, User $user, array $paths, array $operat
     $snapshotId = 'ds-' . gmdate('YmdHis') . '-' . bin2hex(random_bytes(4));
     $partial = $root . '/.partial-' . $snapshotId;
     $final = $root . '/' . $snapshotId;
-    if (!@mkdir($partial, 0700)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
-    @chown($partial, $site->getUser()); @chgrp($partial, $site->getUser());
+    // The snapshot folder belongs to the site user, who creates, fills,
+    // describes and activates it.
+    if (!siteUserRun($site, ['/usr/bin/mkdir', '-m', '0700', '--', $partial])) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
     $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
-    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { deleteTree($partial); respond(['ok' => false, 'code' => 'OPERATION_BUSY']); }
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { removeAsSiteUser($site, $partial); respond(['ok' => false, 'code' => 'OPERATION_BUSY']); }
     try {
         $stopped = executeOperationSteps($site, $compose['stop']);
-        if (!stepsSucceeded($stopped)) { deleteTree($partial); respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The rootless Compose project could not be quiesced safely.']); }
+        if (!stepsSucceeded($stopped)) { removeAsSiteUser($site, $partial); respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The rootless Compose project could not be quiesced safely.']); }
         $archive = $partial . '/tables.tar.gz';
         $entries = array_map(static fn(string $name): string => $name . '.lance', $selected);
         $tar = runSiteCommand($site, array_merge(['/usr/bin/tar', 'czf', $archive, '--'], $entries), 900, false, [], $paths['directory']);
         $started = executeOperationSteps($site, $compose['start']);
         $ready = stepsSucceeded($started) ? lanceReadyCheck($site, $readyPath) : ['code' => 1, 'stderr' => 'Compose restart failed.'];
         if ($tar['code'] !== 0 || !stepsSucceeded($started) || $ready['code'] !== 0) {
-            deleteTree($partial);
+            removeAsSiteUser($site, $partial);
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => $tar['code'] !== 0
                 ? 'The selected LanceDB tables could not be archived; the website restart was still attempted.'
                 : 'The snapshot completed but the website did not pass its restart/readiness gate.']);
         }
-        $sha256 = @hash_file('sha256', $archive);
+        $digest = siteFileDigest($site, $archive);
         $manifest = [
             'version' => 1,
             'snapshotId' => $snapshotId,
@@ -9448,11 +9510,14 @@ function createLanceSnapshot(Site $site, User $user, array $paths, array $operat
             'path' => $paths['relative'],
             'tables' => $selected,
             'createdAt' => gmdate(DATE_ATOM),
-            'bytes' => (int) (@filesize($archive) ?: 0),
-            'sha256' => is_string($sha256) ? $sha256 : '',
+            'bytes' => (int) ($digest['bytes'] ?? 0),
+            'sha256' => (string) ($digest['sha256'] ?? ''),
         ];
-        if (!$manifest['sha256'] || !writeLanceManifest($site, $partial . '/manifest.json', $manifest) || !@rename($partial, $final)) {
-            deleteTree($partial);
+        $encoded = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        if (!$manifest['sha256'] || !is_string($encoded)
+            || !writeFileAsSiteUser($site, $partial . '/manifest.json', $encoded . "\n", 0600)
+            || !siteUserRun($site, ['/usr/bin/mv', '-T', '--', $partial, $final])) {
+            removeAsSiteUser($site, $partial);
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
         }
         return ['snapshot' => $manifest, 'stop' => $stopped, 'start' => $started, 'ready' => true];
@@ -9489,6 +9554,10 @@ function inspectLanceSnapshotArchive(Site $site, string $archive, array $tables)
     }
 }
 
+// Staged tables take the numeric owners of the tables they replace, so the
+// rootless containers keep access. Root works on each staged table only from
+// a working folder pinned to it, on '.', so a link swapped in cannot redirect
+// the walk's starting point.
 function prepareLanceRestoreOwnership(Site $site, string $datastore, string $staging, array $tables): void
 {
     $identity = siteIdentity($site);
@@ -9507,18 +9576,14 @@ function prepareLanceRestoreOwnership(Site $site, string $datastore, string $sta
         if (!$uidAllowed || !$gidAllowed) {
             respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'A selected table has ownership outside this rootless site user mapping. Repair or migrate ownership before restoring it.']);
         }
-        $result = runSiteCommand($site, [
-            '/usr/bin/chown', '-R', '--', $uid . ':' . $gid, $staging . '/' . $name . '.lance',
-        ], 900, true, [], $staging);
-        if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The staged table ownership could not be prepared safely.']);
         $table = $staging . '/' . $name . '.lance';
-        $access = runSiteCommand($site, [
-            $setfacl, '--physical', '--recursive', '--modify', 'u:' . $identity['user'] . ':rwX,m::rwX', $table,
-        ], 900, true, [], $staging);
-        $inheritance = runSiteCommand($site, [
-            '/usr/bin/find', '-P', $table, '-type', 'd', '-exec', $setfacl,
+        $result = runPinnedAsRoot($site, $table, ['/usr/bin/chown', '-R', '--', $uid . ':' . $gid, '.']);
+        if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The staged table ownership could not be prepared safely.']);
+        $access = runPinnedAsRoot($site, $table, [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $identity['user'] . ':rwX,m::rwX', '.']);
+        $inheritance = runPinnedAsRoot($site, $table, [
+            '/usr/bin/find', '-P', '.', '-type', 'd', '-exec', $setfacl,
             '--modify', 'd:u:' . $identity['user'] . ':rwx,d:m::rwx', '{}', '+',
-        ], 900, true, [], $staging);
+        ]);
         if ($access['code'] !== 0 || $inheritance['code'] !== 0) {
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The staged table ACL invariant could not be prepared safely.']);
         }
@@ -9539,45 +9604,60 @@ function restoreLanceSnapshot(Site $site, User $user, array $paths, array $opera
     $manifestTables = (array) ($snapshot['manifest']['tables'] ?? []);
     foreach ($manifestTables as $name) if (!is_string($name) || preg_match('/^[A-Za-z0-9_.-]{1,100}$/', $name) !== 1) invalidBrokerRequest();
     inspectLanceSnapshotArchive($site, $snapshot['archive'], $manifestTables);
-    $staging = dirname($paths['directory']) . '/.panelavo-lancedb-stage-' . bin2hex(random_bytes(6));
-    if (!@mkdir($staging, 0700)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
-    @chown($staging, $site->getUser()); @chgrp($staging, $site->getUser());
+    // Table folders may belong to container users, so root moves and deletes
+    // them, but only by name from a working folder pinned to the datastore (or
+    // to the staging folder inside it, whose '..' is the datastore).
+    $datastore = $paths['directory'];
+    $stagingName = '.panelavo-lancedb-stage-' . bin2hex(random_bytes(6));
+    $staging = $datastore . '/' . $stagingName;
+    $identity = siteIdentity($site);
+    $move = static fn(string $directory, string $from, string $to): bool => runPinnedAsRoot($site, $directory, ['/usr/bin/mv', '-T', '--', $from, $to])['code'] === 0;
+    $remove = static fn(string $name): bool => runPinnedAsRoot($site, $datastore, ['/usr/bin/rm', '-rf', '--', $name])['code'] === 0;
+    if (runPinnedAsRoot($site, $datastore, ['/usr/bin/mkdir', '-m', '0700', '--', $stagingName])['code'] !== 0
+        || runPinnedAsRoot($site, $datastore, ['/usr/bin/chown', '-h', '--', $identity['uid'] . ':' . $identity['gid'], $stagingName])['code'] !== 0) {
+        $remove($stagingName);
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
+    }
     $entries = array_map(static fn(string $name): string => $name . '.lance', $selected);
     $extract = runSiteCommand($site, array_merge([
         '/usr/bin/tar', 'xzf', $snapshot['archive'], '--no-same-owner', '--no-same-permissions', '-C', $staging, '--',
     ], $entries), 900, false, [], $staging);
-    if ($extract['code'] !== 0) { deleteTree($staging); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The validated snapshot could not be staged.']); }
+    if ($extract['code'] !== 0) { $remove($stagingName); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The validated snapshot could not be staged.']); }
     foreach ($selected as $name) if (empty(lanceTableSummary($staging, $name)['valid'])) {
-        deleteTree($staging); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'A staged LanceDB table failed structural validation: ' . $name]);
+        $remove($stagingName); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'A staged LanceDB table failed structural validation: ' . $name]);
     }
-    prepareLanceRestoreOwnership($site, $paths['directory'], $staging, $selected);
+    prepareLanceRestoreOwnership($site, $datastore, $staging, $selected);
     $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
-    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { deleteTree($staging); respond(['ok' => false, 'code' => 'OPERATION_BUSY']); }
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { $remove($stagingName); respond(['ok' => false, 'code' => 'OPERATION_BUSY']); }
     $rollback = [];
+    $undo = static function () use (&$rollback, $move, $remove, $datastore): void {
+        foreach (array_reverse($rollback) as $entry) {
+            $remove($entry['table']);
+            if ($entry['hadPrior']) $move($datastore, $entry['prior'], $entry['table']);
+        }
+    };
     try {
         $stopped = executeOperationSteps($site, $compose['stop']);
-        if (!stepsSucceeded($stopped)) { deleteTree($staging); respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The rootless Compose project could not be quiesced safely.']); }
+        if (!stepsSucceeded($stopped)) { $remove($stagingName); respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The rootless Compose project could not be quiesced safely.']); }
         $swapOk = true;
         foreach ($selected as $name) {
-            $target = $paths['directory'] . '/' . $name . '.lance';
-            $prior = $paths['directory'] . '/.panelavo-prior-' . $snapshotId . '-' . $name . '.lance';
-            if (file_exists($prior) || is_link($prior)) { $swapOk = false; break; }
+            $table = $name . '.lance';
+            $prior = '.panelavo-prior-' . $snapshotId . '-' . $table;
+            $target = $datastore . '/' . $table;
+            if (file_exists($datastore . '/' . $prior) || is_link($datastore . '/' . $prior)) { $swapOk = false; break; }
             $hadPrior = is_dir($target) && !is_link($target);
             if ((file_exists($target) || is_link($target)) && !$hadPrior) { $swapOk = false; break; }
-            if ($hadPrior && !@rename($target, $prior)) { $swapOk = false; break; }
-            if (!@rename($staging . '/' . $name . '.lance', $target)) {
-                if ($hadPrior) @rename($prior, $target);
+            if ($hadPrior && !$move($datastore, $table, $prior)) { $swapOk = false; break; }
+            if (!$move($staging, $table, '../' . $table)) {
+                if ($hadPrior) $move($datastore, $prior, $table);
                 $swapOk = false; break;
             }
-            $rollback[] = ['target' => $target, 'prior' => $prior, 'hadPrior' => $hadPrior];
+            $rollback[] = ['table' => $table, 'prior' => $prior, 'hadPrior' => $hadPrior];
         }
         if (!$swapOk) {
-            foreach (array_reverse($rollback) as $entry) {
-                deleteTree($entry['target']);
-                if ($entry['hadPrior']) @rename($entry['prior'], $entry['target']);
-            }
+            $undo();
             executeOperationSteps($site, $compose['start']);
-            deleteTree($staging);
+            $remove($stagingName);
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The table swap could not be completed; the original tables were restored.']);
         }
         $started = executeOperationSteps($site, $compose['start']);
@@ -9587,19 +9667,16 @@ function restoreLanceSnapshot(Site $site, User $user, array $paths, array $opera
             && count(array_filter($dataChecks, static fn(array $check): bool => empty($check['passed']))) === 0;
         if (!$validated) {
             executeOperationSteps($site, $compose['stop']);
-            foreach (array_reverse($rollback) as $entry) {
-                deleteTree($entry['target']);
-                if ($entry['hadPrior']) @rename($entry['prior'], $entry['target']);
-            }
+            $undo();
             $rollbackStart = executeOperationSteps($site, $compose['start']);
             $rollbackReady = stepsSucceeded($rollbackStart) ? lanceReadyCheck($site, $readyPath) : ['code' => 1];
-            deleteTree($staging);
+            $remove($stagingName);
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => $rollbackReady['code'] === 0
                 ? 'The restored tables failed readiness or data validation, so Panelavo restored the previous tables.'
                 : 'The restored tables failed validation and the previous tables were put back, but the website did not recover its readiness gate.']);
         }
-        foreach ($rollback as $entry) if ($entry['hadPrior']) deleteTree($entry['prior']);
-        deleteTree($staging);
+        foreach ($rollback as $entry) if ($entry['hadPrior']) $remove($entry['prior']);
+        $remove($stagingName);
         return ['snapshotId' => $snapshotId, 'restoredTables' => $selected, 'ready' => true, 'checks' => $dataChecks, 'stop' => $stopped, 'start' => $started];
     } finally {
         flock($lock, LOCK_UN); fclose($lock);
@@ -11982,30 +12059,29 @@ try {
             }
             $signonDir = $managerHome . '/.pma-signon';
             if (is_link($signonDir)) respond(['ok' => false, 'code' => 'BROKER_INTEGRITY_FAILED'], 1);
-            if (!is_dir($signonDir)) {
-                if (!mkdir($signonDir, 0700)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The sign-on directory could not be created.']);
-                chown($signonDir, $managerUser);
-                chgrp($signonDir, $managerUser);
-            }
-            foreach (glob($signonDir . '/*.json') ?: [] as $stale) {
-                if (is_link($stale)) continue;
-                $staleData = json_decode((string) @file_get_contents($stale), true);
-                if (!is_array($staleData) || (int) ($staleData['expires'] ?? 0) < time()) @unlink($stale);
-            }
             $signonToken = bin2hex(random_bytes(32));
-            $tokenFile = $signonDir . '/' . $signonToken . '.json';
             $tokenPayload = json_encode([
                 'user' => (string) $databaseUser->getUserName(),
                 'password' => $databasePassword,
                 'db' => $databaseName,
                 'expires' => time() + 60,
             ]);
-            if (@file_put_contents($tokenFile, $tokenPayload) === false) {
+            // The manager site's user creates its sign-on folder, clears expired
+            // tokens and writes the new one (passed on stdin), so root never
+            // touches that home.
+            $signonScript = 'umask(077); [$d, $f] = [$argv[1], $argv[1] . "/" . $argv[2] . ".json"];'
+                . 'if (is_link($d) || (!is_dir($d) && !@mkdir($d, 0700))) exit(1);'
+                . 'foreach (glob($d . "/*.json") ?: [] as $s) { if (is_link($s)) continue;'
+                . ' $x = json_decode((string) @file_get_contents($s), true);'
+                . ' if (!is_array($x) || (int) ($x["expires"] ?? 0) < time()) @unlink($s); }'
+                . '$o = @fopen($f, "x"); if (!$o) exit(1);'
+                . '$ok = stream_copy_to_stream(STDIN, $o) !== false; fclose($o);'
+                . 'if (!$ok || !@chmod($f, 0600)) { @unlink($f); exit(1); }';
+            $managerRealHome = realSiteDirectory($managerSite);
+            if (!is_string($tokenPayload) || !$managerRealHome
+                || runSiteCommand($managerSite, [PHP_BINARY, '-n', '-r', $signonScript, '--', $signonDir, $signonToken], 30, false, [], $managerRealHome, $tokenPayload)['code'] !== 0) {
                 respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The sign-on token could not be written.']);
             }
-            chmod($tokenFile, 0600);
-            chown($tokenFile, $managerUser);
-            chgrp($tokenFile, $managerUser);
             respond(['ok' => true, 'data' => ['token' => $signonToken, 'db' => $databaseName]]);
 
         case 'clpctl-cert-install':
