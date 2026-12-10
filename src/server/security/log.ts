@@ -675,17 +675,43 @@ function eventWithoutHash(event: AuditEvent): UnsignedAuditEvent {
   return unsigned;
 }
 
-async function inspectLedger(): Promise<{
+type LedgerSnapshot = {
+  files: { file: string; text: string }[];
+  head: AuditHead | null;
+};
+
+// Parsing and verifying a full ledger (up to 12 x 5 MB) takes seconds of CPU.
+// Only the file reads happen under the audit lock; the rest runs afterwards
+// in slices so audited writes and other requests are not held up meanwhile.
+const AUDIT_YIELD_EVERY = 500;
+const yieldToEventLoop = () =>
+  new Promise<void>((resolve) => setImmediate(resolve));
+
+/** Reads every retained ledger file and the head as one consistent view. */
+async function snapshotLedger(): Promise<LedgerSnapshot> {
+  const files: LedgerSnapshot["files"] = [];
+  for (const file of await ledgerFilesOldestFirst()) {
+    try {
+      files.push({ file, text: await readFile(file, "utf8") });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return { files, head: await readHead() };
+}
+
+async function inspectLedger({ files, head }: LedgerSnapshot): Promise<{
   events: AuditEvent[];
   integrity: AuditIntegrity;
 }> {
   const events: AuditEvent[] = [];
   const issues: string[] = [];
-  const files = await ledgerFilesOldestFirst();
   let previous: AuditEvent | undefined;
-  for (const file of files) {
-    const lines = (await readFile(file, "utf8")).split("\n");
+  let processed = 0;
+  for (const { file, text } of files) {
+    const lines = text.split("\n");
     for (let index = 0; index < lines.length; index += 1) {
+      if (++processed % AUDIT_YIELD_EVERY === 0) await yieldToEventLoop();
       const line = lines[index].trim();
       if (!line) continue;
       let parsed: unknown;
@@ -708,7 +734,6 @@ async function inspectLedger(): Promise<{
       previous = parsed;
     }
   }
-  const head = await readHead();
   if (events.length && (!head || head.lastHash !== events.at(-1)?.hash))
     issues.push("The persisted audit head does not match the newest event.");
   if (!events.length && head)
@@ -737,57 +762,57 @@ function time(value?: string) {
 
 /** Reads retained events newest-first with filtering, pagination, and verification. */
 export async function readAuditEvents(query: AuditQuery = {}): Promise<AuditPage> {
-  return serialized(() =>
-    withFileLock(async () => {
-      const { events, integrity } = await inspectLedger();
-      const action = query.action?.trim().toLowerCase();
-      const actor = query.actor?.trim();
-      const target = query.target?.trim();
-      const search = query.search?.trim().toLowerCase();
-      const from = time(query.from);
-      const to = time(query.to);
-      const filtered = events
-        .filter((event) => !action || event.action.toLowerCase().includes(action))
-        .filter((event) => !query.result || event.result === query.result)
-        .filter((event) => contains(event.actor, actor))
-        .filter((event) => contains(event.target, target))
-        .filter((event) => {
-          const timestamp = Date.parse(event.timestamp);
-          return (from === undefined || timestamp >= from) &&
-            (to === undefined || timestamp <= to);
-        })
-        .filter(
-          (event) =>
-            !search ||
-            JSON.stringify({
-              action: event.action,
-              actor: event.actor,
-              target: event.target,
-              details: event.details,
-            })
-              .toLowerCase()
-              .includes(search),
-        )
-        .reverse();
-      const pageSize = Math.min(100, Math.max(1, Math.trunc(query.pageSize ?? 25)));
-      const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-      const page = Math.min(
-        totalPages,
-        Math.max(1, Math.trunc(query.page ?? 1)),
-      );
-      const offset = (page - 1) * pageSize;
-      return {
-        events: filtered.slice(offset, offset + pageSize),
-        pagination: {
-          page,
-          pageSize,
-          total: filtered.length,
-          totalPages,
-        },
-        integrity,
-      };
-    }),
+  const snapshot = await serialized(() => withFileLock(snapshotLedger));
+  const { events, integrity } = await inspectLedger(snapshot);
+  const action = query.action?.trim().toLowerCase();
+  const actor = query.actor?.trim();
+  const target = query.target?.trim();
+  const search = query.search?.trim().toLowerCase();
+  const from = time(query.from);
+  const to = time(query.to);
+  const matches = (event: AuditEvent) => {
+    if (action && !event.action.toLowerCase().includes(action)) return false;
+    if (query.result && event.result !== query.result) return false;
+    if (!contains(event.actor, actor) || !contains(event.target, target))
+      return false;
+    const timestamp = Date.parse(event.timestamp);
+    if (from !== undefined && timestamp < from) return false;
+    if (to !== undefined && timestamp > to) return false;
+    return (
+      !search ||
+      JSON.stringify({
+        action: event.action,
+        actor: event.actor,
+        target: event.target,
+        details: event.details,
+      })
+        .toLowerCase()
+        .includes(search)
+    );
+  };
+  const filtered: AuditEvent[] = [];
+  for (let index = 0; index < events.length; index += 1) {
+    if (matches(events[index])) filtered.push(events[index]);
+    if ((index + 1) % AUDIT_YIELD_EVERY === 0) await yieldToEventLoop();
+  }
+  filtered.reverse();
+  const pageSize = Math.min(100, Math.max(1, Math.trunc(query.pageSize ?? 25)));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const page = Math.min(
+    totalPages,
+    Math.max(1, Math.trunc(query.page ?? 1)),
   );
+  const offset = (page - 1) * pageSize;
+  return {
+    events: filtered.slice(offset, offset + pageSize),
+    pagination: {
+      page,
+      pageSize,
+      total: filtered.length,
+      totalPages,
+    },
+    integrity,
+  };
 }
 
 export function resetAuditQueueForTests() {

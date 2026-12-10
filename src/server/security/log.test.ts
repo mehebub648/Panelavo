@@ -197,3 +197,26 @@ describe("audit ledger", () => {
     expect(page.integrity.issues.join(" ")).toContain("content hash");
   });
 });
+
+describe("audit reads", () => {
+  it("parses and verifies the ledger after releasing the audit lock", async () => {
+    for (let index = 0; index < 20; index += 1)
+      await audit("site.updated", "success", {
+        target: { type: "site", id: `site-${index}.test` },
+      } as never);
+    const { existsSync } = await import("node:fs");
+    const lockHeld = () => existsSync(join(directory, "audit", ".write-lock"));
+    const heldWhileParsing: boolean[] = [];
+    const parse = JSON.parse;
+    const spy = vi.spyOn(JSON, "parse").mockImplementation((text: string, reviver?: never) => {
+      if (typeof text === "string" && text.includes('"previousHash"'))
+        heldWhileParsing.push(lockHeld());
+      return parse(text, reviver);
+    });
+    const page = await readAuditEvents({ pageSize: 5 });
+    spy.mockRestore();
+    expect(page.integrity.valid).toBe(true);
+    expect(heldWhileParsing.length).toBeGreaterThanOrEqual(20);
+    expect(heldWhileParsing.every((held) => !held)).toBe(true);
+  });
+});
