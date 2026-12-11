@@ -691,6 +691,19 @@ export function siteSectionBridgeError(result: BridgeResult) {
   );
 }
 
+const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/i;
+
+// Let's Encrypt failures from clpctl name the address that failed. Only a
+// validated hostname from that output reaches the user, never the raw text.
+export function certificateIssueErrorMessage(detail: string) {
+  const failed = /^\s*([^\s:]+): Domain could not be validated/im.exec(detail)?.[1];
+  if (failed && HOSTNAME.test(failed))
+    return `Let's Encrypt could not validate ${failed.toLowerCase()}: it could not fetch the challenge file there. Make sure that name points to this server and is one of this website's domains, or remove its DNS record, then try again. The current certificate was not changed.`;
+  if (/rateLimited|too many (certificates|failed authorizations)/i.test(detail))
+    return "Let's Encrypt's rate limit was reached for this domain. Wait before trying again. The current certificate was not changed.";
+  return privilegedErrorMessage(detail, "The server could not install the certificate.");
+}
+
 export function privilegedErrorMessage(detail: string, fallback: string) {
   if (/already exists|duplicate|already in use/i.test(detail))
     return "That name is already in use.";
@@ -1511,11 +1524,18 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         },
         90_000,
       );
-      if (!result.ok)
-        throw this.privilegedError(
+      if (!result.ok) {
+        const error = this.privilegedError(
           result,
           "The server could not install the certificate.",
         );
+        if (error.code !== "CLOUDPANEL_UNAVAILABLE") throw error;
+        throw new AppError(
+          "CLOUDPANEL_UNAVAILABLE",
+          certificateIssueErrorMessage(result.message ?? ""),
+          422,
+        );
+      }
     } else {
       // Site actions (npm install, builds, docker compose…) legitimately run
       // for minutes; everything else stays on the short default timeout.
