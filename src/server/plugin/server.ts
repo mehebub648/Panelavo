@@ -14,7 +14,12 @@ import { validateMcpRequestOrigin } from "@/server/mcp/handler";
 import { createPanelavoMcpServer } from "@/server/mcp/server";
 import { pluginUrls } from "./config";
 import { pluginTransaction, requireGroup } from "./store";
-import { serverCredentials, withPanelClient } from "./remote";
+import {
+  cachedPanelTools,
+  serverCredentials,
+  withPanelClient,
+  withPanelSession,
+} from "./remote";
 import { connectedProfile, connectedServers, profileSchema } from "./profile";
 import { getConfiguredPluginOrigin } from "./origin";
 import { publicOperationCatalog } from "./public-operation-catalog";
@@ -101,11 +106,11 @@ export function createPluginMcpServer(auth: AuthInfo) {
     },
     async ({ serverId }) => {
       const remote = await serverCredentials(groupId, serverId);
-      return withPanelClient(remote, async (client) =>
+      return withPanelSession(groupId, remote, async (session) =>
         result({
           serverId,
           label: remote.label,
-          tools: (await client.listTools()).tools.filter((tool) =>
+          tools: (await session.tools({ fresh: true })).filter((tool) =>
             tool.name.startsWith("panelavo_"),
           ),
         }),
@@ -118,26 +123,46 @@ export function createPluginMcpServer(auth: AuthInfo) {
     readOnly: boolean,
   ) {
     const remote = await serverCredentials(groupId, values.serverId);
+    const checked = (tools: Tool[]) => {
+      const tool = tools.find((item) => item.name === values.tool);
+      if (!tool)
+        throw new Error(
+          "This action is not available to the signed-in account. Refresh the available actions.",
+        );
+      if ((tool.annotations?.readOnlyHint === true) !== readOnly)
+        throw new Error(
+          readOnly
+            ? "This action changes server data. Use panelavo_change_server with the user's authorization."
+            : "Use panelavo_read_server for this read-only action.",
+        );
+    };
+    const call = (client: Client) =>
+      client.callTool(
+        { name: values.tool, arguments: values.arguments },
+        { timeout: 30 * 60_000, signal: context.mcpReq.signal },
+      );
+    if (readOnly)
+      return withPanelSession(
+        groupId,
+        remote,
+        async (session) => {
+          checked(await session.tools());
+          return call(session.client);
+        },
+        context.mcpReq.signal,
+      );
+    // Changes use a session of their own: an older server may ask the user
+    // to confirm through it.
     return withPanelClient(
       remote,
       async (client) => {
-        const tool = (await client.listTools()).tools.find(
-          (item) => item.name === values.tool,
+        const cached = cachedPanelTools(groupId, remote);
+        checked(
+          cached?.some((item) => item.name === values.tool)
+            ? cached
+            : (await client.listTools()).tools,
         );
-        if (!tool)
-          throw new Error(
-            "This action is not available to the signed-in account. Refresh the available actions.",
-          );
-        if ((tool.annotations?.readOnlyHint === true) !== readOnly)
-          throw new Error(
-            readOnly
-              ? "This action changes server data. Use panelavo_change_server with the user's authorization."
-              : "Use panelavo_read_server for this read-only action.",
-          );
-        return client.callTool(
-          { name: values.tool, arguments: values.arguments },
-          { timeout: 30 * 60_000, signal: context.mcpReq.signal },
-        );
+        return call(client);
       },
       readOnly
         ? undefined
@@ -336,24 +361,44 @@ export async function createPublicPluginMcpServer(auth: AuthInfo) {
         > & { serverId: string };
         const remote = await serverCredentials(groupId, serverId);
         const invocation = operation.dispatch(argumentsValue);
+        const checked = (tools: Tool[]) => {
+          const live = tools.find(
+            (candidate) => candidate.name === invocation.name,
+          );
+          if (!live)
+            throw new Error(
+              "This action is not available to the signed-in account. Reconnect or start a new conversation after permissions change.",
+            );
+          if (toolSignature(live) !== expected.get(invocation.name))
+            throw new Error(
+              "This connected server exposes a different version of this action. Update it, then start a new conversation.",
+            );
+        };
+        const call = (client: Client) =>
+          client.callTool(
+            { name: invocation.name, arguments: invocation.arguments },
+            { timeout: 30 * 60_000, signal: context.mcpReq.signal },
+          );
+        if (operation.annotations.readOnlyHint)
+          return withPanelSession(
+            groupId,
+            remote,
+            async (session) => {
+              checked(await session.tools());
+              return call(session.client);
+            },
+            context.mcpReq.signal,
+          );
         return withPanelClient(
           remote,
           async (client) => {
-            const live = (await client.listTools()).tools.find(
-              (candidate) => candidate.name === invocation.name,
+            const cached = cachedPanelTools(groupId, remote);
+            checked(
+              cached?.some((candidate) => candidate.name === invocation.name)
+                ? cached
+                : (await client.listTools()).tools,
             );
-            if (!live)
-              throw new Error(
-                "This action is not available to the signed-in account. Reconnect or start a new conversation after permissions change.",
-              );
-            if (toolSignature(live) !== expected.get(invocation.name))
-              throw new Error(
-                "This connected server exposes a different version of this action. Update it, then start a new conversation.",
-              );
-            return client.callTool(
-              { name: invocation.name, arguments: invocation.arguments },
-              { timeout: 30 * 60_000, signal: context.mcpReq.signal },
-            );
+            return call(client);
           },
           operation.annotations.readOnlyHint
             ? undefined

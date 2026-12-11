@@ -45,7 +45,12 @@ import {
   type PluginServer,
 } from "./store";
 import { beginServerLogin, finishServerLogin } from "./login";
-import { disconnectServer, serverCredentials } from "./remote";
+import {
+  cachedPanelTools,
+  disconnectServer,
+  dropPanelSessions,
+  serverCredentials,
+} from "./remote";
 import { createPluginMcpServer, createPublicPluginMcpServer } from "./server";
 import { publicOperationCatalog } from "./public-operation-catalog";
 import { createPanelavoMcpServer } from "@/server/mcp/server";
@@ -109,6 +114,7 @@ function req(
 describe("Panelavo plugin isolation and browser OAuth", () => {
   let dir: string;
   const connections: Array<() => Promise<void>> = [];
+  const groups: string[] = [];
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "panelavo-plugin-"));
     vi.stubEnv("PANEL_DATA_DIR", dir);
@@ -120,6 +126,7 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
   });
   afterEach(async () => {
     for (const close of connections.splice(0)) await close();
+    for (const id of groups.splice(0)) dropPanelSessions(id);
     vi.unstubAllEnvs();
     await rm(dir, { recursive: true, force: true });
   });
@@ -610,6 +617,114 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
       ),
     ).toBe(true);
   });
+  describe("reused read-only sessions", () => {
+    const methods = () =>
+      network.fetch.mock.calls.map(([input, init]) => {
+        const request = new Request(input, init);
+        let method = "";
+        try {
+          method = JSON.parse(String(init?.body ?? "{}")).method ?? "";
+        } catch {
+          method = "";
+        }
+        return {
+          http: request.method,
+          method,
+          token: request.headers.get("authorization"),
+        };
+      });
+    async function connectedSource() {
+      const writes = await upstream();
+      const { group } = await createGroup(authorization);
+      groups.push(group.id);
+      const source = remote();
+      await pluginTransaction((s) => {
+        requireGroup(s, group.id).servers.push(source);
+      });
+      const { client } = await gateway(group.id);
+      const read = () =>
+        client.callTool({
+          name: "panelavo_read_server",
+          arguments: { serverId: source.id, tool: "panelavo_whoami", arguments: {} },
+        });
+      return { client, group, read, source, writes };
+    }
+
+    it("costs a repeated read one request to the server", async () => {
+      const { read } = await connectedSource();
+      network.fetch.mockClear();
+      expect((await read()).isError).not.toBe(true);
+      expect(methods().map((entry) => entry.method)).toEqual(
+        expect.arrayContaining(["initialize", "tools/list", "tools/call"]),
+      );
+      network.fetch.mockClear();
+      expect((await read()).structuredContent).toMatchObject({ id: "42" });
+      expect(methods()).toEqual([
+        expect.objectContaining({ http: "POST", method: "tools/call" }),
+      ]);
+    });
+
+    it("lets a change reuse the tool list but not the session", async () => {
+      const { client, read, source } = await connectedSource();
+      await read();
+      network.fetch.mockClear();
+      await client.callTool({
+        name: "panelavo_change_server",
+        arguments: {
+          serverId: source.id,
+          tool: "panelavo_write",
+          arguments: { filename: "sample.txt" },
+        },
+      });
+      const sent = methods().map((entry) => entry.method);
+      expect(sent).toContain("initialize");
+      expect(sent).toContain("tools/call");
+      expect(sent).not.toContain("tools/list");
+    });
+
+    it("starts a new session when the access token changes", async () => {
+      const { group, read, source } = await connectedSource();
+      await read();
+      await pluginTransaction((s) => {
+        requireGroup(s, group.id).servers[0].accessToken = "rotated-access";
+      });
+      network.fetch.mockClear();
+      expect((await read()).isError).not.toBe(true);
+      const sent = methods();
+      expect(sent.map((entry) => entry.method)).toContain("initialize");
+      expect(
+        sent.filter((entry) => entry.method).every(
+          (entry) => entry.token === "Bearer rotated-access",
+        ),
+      ).toBe(true);
+      expect(cachedPanelTools(group.id, { ...source, accessToken: "rotated-access" })).toBeDefined();
+    });
+
+    it("repeats a read once on a fresh session when the reused one fails", async () => {
+      const { read } = await connectedSource();
+      await read();
+      const working = network.fetch.getMockImplementation()!;
+      network.fetch.mockImplementationOnce(async () => {
+        throw new TypeError("fetch failed");
+      });
+      network.fetch.mockClear();
+      network.fetch.mockImplementation(working);
+      const answer = await read();
+      expect(answer.isError).not.toBe(true);
+      expect(answer.structuredContent).toMatchObject({ id: "42" });
+      expect(methods().map((entry) => entry.method)).toContain("initialize");
+    });
+
+    it("forgets the session and tool list when the server is disconnected", async () => {
+      const { group, read, source } = await connectedSource();
+      await read();
+      expect(cachedPanelTools(group.id, source)).toBeDefined();
+      network.json.mockResolvedValue({});
+      await disconnectServer(group.id, source.id);
+      expect(cachedPanelTools(group.id, source)).toBeUndefined();
+    });
+  });
+
   it("blocks writes through read-only routing and forwards confirmations without accepting them", async () => {
     const writes = await upstream();
     const { group } = await createGroup(authorization);
