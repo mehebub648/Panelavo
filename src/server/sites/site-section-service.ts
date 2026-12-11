@@ -14,6 +14,7 @@ import {
 } from "@/server/auth/site-access";
 import { AppError } from "@/server/cloudpanel/errors";
 import { getDeployHooks } from "@/server/deploy/hooks";
+import { getBackupSchedule } from "@/server/backups/schedule";
 import { audit, auditContext } from "@/server/security/log";
 import { getSiteMeta } from "@/server/sites/site-meta";
 import { assertDiskGrowthAllowed } from "@/server/system/storage-hygiene";
@@ -297,7 +298,11 @@ export async function manageSiteSectionForActor(
   const operation =
     section === "git" && input.action === "pull"
       ? { ...input, deployOperations: "filesOnly" in input && input.filesOnly ? [] : await getDeployHooks(domain) }
-      : securedInput;
+      : section === "backups" && input.action === "create"
+        ? // A manual backup keeps the site's configured retention, so it never
+          // prunes snapshots the schedule promises to keep.
+          { ...input, retention: (await getBackupSchedule(domain)).retention }
+        : securedInput;
   const release = acquireOperation(
     actor,
     domain,

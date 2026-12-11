@@ -1858,6 +1858,25 @@ function stalePartialBackups(array $snapshots, ?int $now = null): array
     return $stale;
 }
 
+/**
+ * Archives the application root as root for container-owned trees the site
+ * user cannot read. Root only reads (pinned, links not followed, one file
+ * system); the site user opens and writes the archive file.
+ */
+function archiveSiteRootAsRoot(Site $site, string $root, string $archive): array
+{
+    $user = (string) $site->getUser();
+    $runuser = is_executable('/usr/sbin/runuser') ? '/usr/sbin/runuser' : '/sbin/runuser';
+    if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user) !== 1 || !is_executable($runuser)) {
+        return ['code' => 2, 'timedOut' => false, 'stdout' => '', 'stderr' => 'The container-owned files could not be archived on this server.'];
+    }
+    return runPinnedAsRoot($site, $root, [
+        '/bin/bash', '-c',
+        'set -o pipefail; /usr/bin/tar --one-file-system -czf - . | "$1" -u "$2" -- /bin/sh -c \'umask 077; exec cat > "$1"\' sh "$3"',
+        'bash', $runuser, $user, $archive,
+    ]);
+}
+
 function createBackup(Site $site, array $operation): array
 {
     $base = backupsBase($site);
@@ -1921,6 +1940,16 @@ function createBackup(Site $site, array $operation): array
         // GNU tar exit 1 means files changed during capture. Retry once, then
         // fail instead of presenting a changing archive as a completed backup.
         if ($result['code'] === 1) $result = runSiteCommand($site, ['tar', 'czf', $archive, '-C', $root, '.'], 900);
+        // Rootless containers create owner-only files under subordinate ids
+        // that the site user's ACL mask cannot open, and Ubuntu's AppArmor
+        // denies capabilities in unprivileged user namespaces. Archive such
+        // trees as root, pinned to the real application root: GNU tar without
+        // -h stores links as links and never follows them, and the archive is
+        // written by a process running as the site user.
+        if ($result['code'] === 2 && str_contains($result['stderr'], 'Permission denied')) {
+            $result = archiveSiteRootAsRoot($site, $root, $archive);
+            if ($result['code'] === 1) $result = archiveSiteRootAsRoot($site, $root, $archive);
+        }
         if ($result['code'] !== 0) $abort('File archive failed: ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'tar error'));
         $sums = backupPayloadSums($site, $partial, ['files.tar.gz'])['files.tar.gz'] ?? null;
         if (!is_array($sums) || !is_int($sums['bytes'] ?? null) || !is_string($sums['sha256'] ?? null)) {
