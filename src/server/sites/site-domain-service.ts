@@ -115,7 +115,34 @@ export async function getSiteDomainsForActor(
   return { meta, serverIp, dns };
 }
 
-export async function manageSiteDomainsForActor(
+// Domain changes read the site's metadata, rewrite the vhost and store the
+// metadata again. Two at once on one site would lose one change, so they run
+// one after another per site. The map lives on globalThis because Next.js
+// loads this module more than once.
+const domainQueues: Map<string, Promise<unknown>> = ((
+  globalThis as { __panelavoDomainQueues?: Map<string, Promise<unknown>> }
+).__panelavoDomainQueues ??= new Map());
+
+export function manageSiteDomainsForActor(
+  actor: PanelActor,
+  requestedDomain: string,
+  submitted: unknown,
+  serverIp: string,
+) {
+  const key = requestedDomain.toLowerCase();
+  const previous = domainQueues.get(key) ?? Promise.resolve();
+  const run = previous
+    .catch(() => undefined)
+    .then(() => manageSiteDomains(actor, requestedDomain, submitted, serverIp));
+  const settled = run.catch(() => undefined);
+  domainQueues.set(key, settled);
+  void settled.then(() => {
+    if (domainQueues.get(key) === settled) domainQueues.delete(key);
+  });
+  return run;
+}
+
+async function manageSiteDomains(
   actor: PanelActor,
   requestedDomain: string,
   submitted: unknown,

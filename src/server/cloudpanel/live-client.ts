@@ -132,6 +132,18 @@ function brokerReply(
       502,
     );
   if (code === 0) return parseBrokerOutput(stdout);
+  // The bridge exits 1 with a structured refusal for some failures (a proxy
+  // it could not restore, VPN conflicts). Keep that reply instead of
+  // replacing it with a generic message.
+  if (signal !== "SIGKILL" && !overflow) {
+    try {
+      const reply = parseBrokerOutput(stdout);
+      if (reply && reply.ok === false && typeof reply.code === "string")
+        return reply;
+    } catch {
+      // Not a structured reply; fall through to the generic error.
+    }
+  }
   throw new AppError(
     signal === "SIGKILL" ? "REQUEST_TIMEOUT" : "CLOUDPANEL_UNAVAILABLE",
     signal === "SIGKILL"
@@ -663,7 +675,9 @@ export function siteSectionBridgeError(result: BridgeResult) {
   if (result.code === "INVALID_REQUEST" || result.code === "INVALID_ACTION")
     return new AppError(
       "INVALID_REQUEST",
-      "The website operation is not valid.",
+      // Bridge refusals often say exactly what to change ("Choose a valid
+      // branch name."); keep that text when it is there.
+      result.message?.trim().slice(0, 500) || "The website operation is not valid.",
       400,
     );
   // The bridge often computes a precise, operator-facing reason (e.g. a failed
@@ -1215,15 +1229,21 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     const { panelAdmin } = await this.requireSiteAccess(session, domain);
     const { applicationRootDirectory, endpointParentDomain, ...settings } =
       input;
-    const result = await this.bridge({
-      action: "update-site",
-      username: this.sessionUser(session),
-      domain,
-      applicationRootDirectory,
-      endpointParentDomain,
-      settings,
-      panelAdmin,
-    });
+    const result = await this.bridge(
+      {
+        action: "update-site",
+        username: this.sessionUser(session),
+        domain,
+        applicationRootDirectory,
+        endpointParentDomain,
+        settings,
+        panelAdmin,
+      },
+      // A runtime change can install a Node.js version first, which takes far
+      // longer than the default limit; a timed-out call would still finish
+      // on the server while the user is told it failed.
+      "runtimeVersion" in settings && settings.runtimeVersion ? 10 * 60_000 : undefined,
+    );
     if (!result.ok)
       throw this.privilegedError(
         result,
