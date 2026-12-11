@@ -316,7 +316,6 @@ export function CreateSiteForm() {
           ? reason.message
           : "The website could not be created.",
       );
-      setValues((current) => ({ ...current, siteUserPassword: "" }));
     } finally {
       setBusy(false);
     }

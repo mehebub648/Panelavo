@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "./button";
 import { useDialogFocus } from "./use-dialog-focus";
 
@@ -32,7 +33,11 @@ export function ConfirmDialog({
   const confirmed =
     confirmationPhrase === undefined || confirmation === confirmationPhrase;
 
-  return (
+  // Rendered into <body>: a blurred or clipped card is a containing block for
+  // fixed children, which would trap the dialog inside the card.
+  // The dialog only opens after a user action, so the document exists.
+  if (typeof document === "undefined") return null;
+  return createPortal(
     <div className="animate-fade-in fixed inset-0 z-[100] grid place-items-center bg-slate-950/40 p-4 duration-200">
       <div
         ref={dialogRef}
@@ -72,6 +77,7 @@ export function ConfirmDialog({
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

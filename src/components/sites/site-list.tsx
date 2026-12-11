@@ -413,7 +413,12 @@ export function SiteList({ user, initialSites }: { user: CloudPanelUser; initial
                           <SiteIcon type={site.type} className="h-9 w-9" />
                           <div>
                             <p className="flex flex-wrap items-center gap-2 font-semibold text-slate-800">
-                              {primaryDomain(site)}
+                              <Link
+                                href={`/sites/${encodeURIComponent(site.domain)}`}
+                                className="hover:text-panel-700 hover:underline"
+                              >
+                                {primaryDomain(site)}
+                              </Link>
                               {site.meta?.parent && (
                                 <span className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-500">
                                   {site.meta?.serviceName || "service"}

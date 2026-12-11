@@ -48,7 +48,11 @@ export function NavigationLoading() {
         destination.search === window.location.search
       )
         return;
-      start();
+      // Handlers added later (unsaved-changes guards) may still cancel this
+      // click; decide once the whole dispatch has finished.
+      setTimeout(() => {
+        if (!event.defaultPrevented) start();
+      }, 0);
     }
     document.addEventListener("click", click, true);
     function popstate() {

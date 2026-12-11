@@ -40,6 +40,8 @@ export function SiteSettings({
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
     message: string;
+    confirmationPhrase?: string;
+    confirmText?: string;
     onConfirm: () => void;
   } | null>(null);
 
@@ -225,7 +227,9 @@ export function SiteSettings({
       message:
         site.type === "docker"
           ? `Permanently delete ${site.domain}, stop and remove every container in its dedicated rootless daemon, remove its images, volumes, migration state, and files, then disable the user service and lingering? This action cannot be undone.`
-          : `Permanently delete ${site.domain} and its files? This action cannot be undone.`,
+          : `Permanently delete ${site.domain}, its databases and its files? This action cannot be undone.`,
+      confirmationPhrase: site.domain,
+      confirmText: "Delete website",
       onConfirm: async () => {
         setConfirmAction(null);
         setBusy(true);
@@ -595,6 +599,8 @@ export function SiteSettings({
         <ConfirmDialog
           title={confirmAction.title}
           message={confirmAction.message}
+          confirmationPhrase={confirmAction.confirmationPhrase}
+          confirmText={confirmAction.confirmText}
           onConfirm={confirmAction.onConfirm}
           onCancel={() => setConfirmAction(null)}
           busy={busy}

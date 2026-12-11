@@ -114,15 +114,21 @@ export function SiteSectionManager({
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
     message: string;
+    confirmationPhrase?: string;
     onConfirm: () => void;
   } | null>(null);
 
   async function act(input: Record<string, unknown>, skipConfirm = false) {
     if (busy) return false;
     if (String(input.action).includes("delete") && !skipConfirm) {
+      const name = String(input.name ?? input.username ?? input.value ?? "").trim();
+      const database = section === "databases";
       setConfirmAction({
-        title: "Remove item",
-        message: "Remove this item? This action cannot be undone.",
+        title: database ? "Delete database" : "Remove item",
+        message: database
+          ? `Permanently delete the database ${name} and all of its data? This action cannot be undone.`
+          : `Remove ${name || "this item"}? This action cannot be undone.`,
+        ...(database && name ? { confirmationPhrase: name } : {}),
         onConfirm: () => {
           setConfirmAction(null);
           void act(input, true);
@@ -150,7 +156,11 @@ export function SiteSectionManager({
       router.refresh();
       return true;
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Operation failed.");
+      const message = reason instanceof Error ? reason.message : "Operation failed.";
+      setError(message);
+      // The inline error is shown only inside the create and certificate
+      // forms; a failed delete or activation must still be visible.
+      toast.error(message);
       return false;
     } finally {
       setBusy(false);
@@ -1073,6 +1083,7 @@ export function SiteSectionManager({
         <ConfirmDialog
           title={confirmAction.title}
           message={confirmAction.message}
+          confirmationPhrase={confirmAction.confirmationPhrase}
           onConfirm={confirmAction.onConfirm}
           onCancel={() => setConfirmAction(null)}
         />
