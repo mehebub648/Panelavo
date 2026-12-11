@@ -278,9 +278,11 @@ export function auditContext(options: AuditContextOptions): AuditContext {
       path = undefined;
     }
   }
+  // Nginx overwrites X-Real-IP; the leftmost X-Forwarded-For entry is
+  // whatever the client sent.
   const address =
-    options.request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     options.request?.headers.get("x-real-ip")?.trim() ||
+    options.request?.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() ||
     undefined;
   const userAgent = options.request?.headers.get("user-agent") || undefined;
   const failure = errorDetails(options.error);

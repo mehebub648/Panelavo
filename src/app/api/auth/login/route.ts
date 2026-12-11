@@ -9,6 +9,7 @@ import {
   TWO_FACTOR_CHALLENGE_SECONDS,
 } from "@/server/auth/session";
 import { getCloudPanelClient } from "@/server/cloudpanel";
+import { AppError } from "@/server/cloudpanel/errors";
 import { audit } from "@/server/security/log";
 import {
   assertWriteRequest,
@@ -21,6 +22,7 @@ import { reportBlockedSignIn } from "@/server/security/sign-in-alerts";
 
 async function handlePOST(request: NextRequest) {
   const requestId = randomUUID();
+  let attemptedUser: string | undefined;
   try {
     assertWriteRequest(request);
     assertSecureAuthenticationRequest(request);
@@ -31,6 +33,10 @@ async function handlePOST(request: NextRequest) {
       throw error;
     }
     const input = loginSchema.parse(await request.json());
+    // The address limit alone does not stop a local process that varies the
+    // forwarded address, so each account also has its own budget.
+    rateLimit(`login-account:${input.username.trim().toLowerCase()}`, 20, 15 * 60_000);
+    attemptedUser = input.username.trim().slice(0, 64);
     await assertCloudInterfaceAuthenticationAllowed();
     await destroySession();
     const result = await getCloudPanelClient().login(input);
@@ -59,7 +65,10 @@ async function handlePOST(request: NextRequest) {
   } catch (error) {
     audit("authentication.login", "failure", {
       requestId,
-      errorCode: error instanceof Error ? error.name : "unknown",
+      ...(attemptedUser ? { user: attemptedUser } : {}),
+      address: clientKey(request),
+      errorCode:
+        error instanceof AppError ? error.code : error instanceof Error ? error.name : "unknown",
     });
     return fail(error);
   }

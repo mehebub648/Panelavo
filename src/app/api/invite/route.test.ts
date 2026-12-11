@@ -38,6 +38,7 @@ vi.mock("@/server/security/log", () => ({ audit: dependencies.audit }));
 vi.mock("@/server/security/request", () => ({
   assertWriteRequest: vi.fn(),
   rateLimit: vi.fn(),
+  clientKey: vi.fn(() => "203.0.113.8"),
 }));
 
 import { POST } from "./route";

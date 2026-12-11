@@ -296,7 +296,10 @@ export async function createSession(
     ...record,
     createdAt: now,
     lastSeenAt: now,
-    address: incoming.get("x-forwarded-for")?.split(",")[0]?.trim(),
+    // Nginx overwrites X-Real-IP; a client can prefill X-Forwarded-For.
+    address:
+      incoming.get("x-real-ip")?.trim() ||
+      incoming.get("x-forwarded-for")?.split(",").at(-1)?.trim(),
     userAgent: incoming.get("user-agent")?.slice(0, 300),
     expiresAt: now + effectiveAge * 1000,
     cloudInterfaceId: context?.id,

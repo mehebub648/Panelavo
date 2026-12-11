@@ -19,6 +19,22 @@ export const SITE_SECTIONS = [
 export type SiteSection = (typeof SITE_SECTIONS)[number];
 
 /**
+ * Sections that expose files, secrets, credentials or snapshots. Only users
+ * with website-write access may read them, from every surface: pages, the
+ * browser API, automation tokens and MCP (enforced in getSiteSectionForActor).
+ */
+export const WRITE_ONLY_SITE_SECTIONS: ReadonlySet<string> = new Set([
+  "env",
+  "terminal",
+  "backups",
+  "users",
+  "cron-jobs",
+  "logs",
+  "file-manager",
+  "databases",
+]);
+
+/**
  * A page in the website workspace: one of the sections above, or the Overview
  * that summarizes them. The Overview reads no CloudPanel section of its own.
  */

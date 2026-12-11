@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { SERVICE_SECTIONS, isSiteSection } from "@/lib/site-sections";
+import {
+  SERVICE_SECTIONS,
+  WRITE_ONLY_SITE_SECTIONS,
+  isSiteSection,
+} from "@/lib/site-sections";
 import {
   backupRequestSchema,
   envRequestSchema,
@@ -209,10 +213,9 @@ export async function getSiteSectionForActor(
   section: string,
 ) {
   assertSection(section);
-  const access =
-    section === "env"
-      ? await writableSiteForActor(actor, domain)
-      : await accessibleSiteForActor(actor, domain);
+  const access = WRITE_ONLY_SITE_SECTIONS.has(section)
+    ? await writableSiteForActor(actor, domain)
+    : await accessibleSiteForActor(actor, domain);
   await assertSectionAvailable(domain, section);
   if (section === "settings") return access.site;
   return access.client.getSiteSection(actor.cloudPanel, domain, section);

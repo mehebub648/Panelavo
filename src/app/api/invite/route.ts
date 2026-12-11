@@ -7,7 +7,7 @@ import { notifySuperAdminAdded } from "@/server/administration/user-service";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
 import { audit } from "@/server/security/log";
-import { assertWriteRequest, rateLimit } from "@/server/security/request";
+import { assertWriteRequest, clientKey, rateLimit } from "@/server/security/request";
 import { fail, ok } from "@/server/http";
 import {
   getSecuritySettings,
@@ -21,9 +21,7 @@ import {
 async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
-    const ip =
-      request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
-    rateLimit(`invite:${ip}`, 5, 10 * 60_000);
+    rateLimit(`invite:${clientKey(request)}`, 5, 10 * 60_000);
     const body = (await request.json()) as Record<string, unknown>;
     const token = String(body.token ?? "");
     const payload = await verifyInviteToken(token);

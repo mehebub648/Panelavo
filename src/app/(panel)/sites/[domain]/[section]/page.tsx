@@ -23,6 +23,7 @@ import { getBackupSchedule } from "@/server/backups/schedule";
 import { getOffsiteDestination, listOffsiteBackups } from "@/server/backups/offsite";
 import { getUptime } from "@/server/monitoring/store";
 import { SERVICE_SECTIONS } from "@/components/sites/site-sections";
+import { WRITE_ONLY_SITE_SECTIONS } from "@/lib/site-sections";
 import type { OperationsData } from "@/types/operations";
 import { PageHeader } from "@/components/ui/page-header";
 
@@ -81,6 +82,15 @@ export default async function SiteSectionPage({
   const cloudPanel = getCloudPanelClient();
   const canWrite =
     session.user.canCreateSites || session.user.panelRole === "admin";
+  if (!canWrite && section !== "env" && WRITE_ONLY_SITE_SECTIONS.has(section))
+    return (
+      <div className="w-full space-y-5">
+        <PageHeader as="h2" title={titles[section]} description={descriptions[section]} />
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-700 shadow-card">
+          This section needs website-write access. Ask a Panelavo administrator if you need it.
+        </div>
+      </div>
+    );
   if (section === "settings") {
     const [uptime, applicationRootDirectory, label] = await Promise.all([
       getUptime(domain),

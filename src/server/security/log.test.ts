@@ -61,7 +61,8 @@ describe("log redaction", () => {
     const request = new Request("https://panel.example.test/api/sites/test", {
       method: "POST",
       headers: {
-        "x-forwarded-for": "203.0.113.8, 127.0.0.1",
+        "x-forwarded-for": "198.51.100.9, 203.0.113.8",
+        "x-real-ip": "203.0.113.8",
         "user-agent": "test-agent",
       },
     });

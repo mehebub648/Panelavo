@@ -39,6 +39,8 @@ async function handlePOST(request: NextRequest) {
         "The verification challenge has expired.",
         401,
       );
+    // Each challenge gets a few guesses whatever address the request claims.
+    rateLimit(`mfa-challenge:${pending.id}`, 5, 10 * 60_000);
     const input = twoFactorSchema.parse(await request.json());
     const result = await getCloudPanelClient().verifyTwoFactor({
       session: pending.record.cloudPanel,

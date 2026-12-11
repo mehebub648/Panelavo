@@ -8,6 +8,8 @@ import { AppError } from "@/server/cloudpanel/errors";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
 import { fail, ok } from "@/server/http";
 import { revokeAllMcpConnections } from "@/server/mcp/oauth";
+import { revokeAllApiTokens } from "@/server/auth/api-tokens";
+import { audit } from "@/server/security/log";
 import {
   getSecuritySettings,
   passwordPolicyError,
@@ -73,6 +75,8 @@ async function handlePOST(request: NextRequest) {
     if (action === "change-password") {
       await revokeOtherUserSessions(session.user.username, session.id);
       await revokeAllMcpConnections(session.user.id, session.user.username);
+      await revokeAllApiTokens(session.user.id, { includeDeployment: false });
+      audit("authentication.password_changed", "success", { user: session.user.username });
     }
     return ok({ user });
   } catch (error) {

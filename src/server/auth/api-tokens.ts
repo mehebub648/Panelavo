@@ -145,6 +145,24 @@ export async function revokeApiToken(ownerUserId: string, id: string) {
   });
 }
 
+/**
+ * Revokes a user's tokens after a credential event. Site-bound deployment
+ * tokens survive the user's own password change (CI keeps deploying) but not
+ * an administrator's reset, disable or deletion.
+ */
+export async function revokeAllApiTokens(
+  ownerUserId: string,
+  options: { includeDeployment: boolean },
+) {
+  await store.mutate((value) => {
+    value.tokens = value.tokens.filter(
+      (item) =>
+        tokenOwnerUserId(item) !== ownerUserId ||
+        (!options.includeDeployment && Boolean(item.deployment)),
+    );
+  });
+}
+
 function tokenOwnerUserId(record: TokenRecord) {
   return record.ownerUserId ?? record.deployment?.ownerUserId;
 }

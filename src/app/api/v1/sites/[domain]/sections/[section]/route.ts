@@ -6,6 +6,7 @@ import { AppError } from "@/server/cloudpanel/errors";
 import { fail, ok } from "@/server/http";
 import { audit, auditContext } from "@/server/security/log";
 import { rateLimit } from "@/server/security/request";
+import { WRITE_ONLY_SITE_SECTIONS } from "@/lib/site-sections";
 import type { PanelActor } from "@/server/auth/site-access";
 import {
   getSiteSectionForActor,
@@ -37,7 +38,7 @@ async function handleGET(
       );
     const actor = await authenticateApiToken(
       request,
-      section === "env" ? "sites:write" : "sites:read",
+      WRITE_ONLY_SITE_SECTIONS.has(section) ? "sites:write" : "sites:read",
     );
     rateLimit(`api-token:${actor.id}`, 120, 60_000);
     return ok(

@@ -15,6 +15,7 @@ import {
   markCloudInterfaceSsoReady,
 } from "@/server/cloud-interface/context";
 import { AppError } from "@/server/cloudpanel/errors";
+import { audit } from "@/server/security/log";
 import { getPanelPublicDomain } from "@/server/sites/panel-self";
 
 function clearTransaction(response: NextResponse) {
@@ -131,10 +132,18 @@ async function handleGET(request: Request) {
       },
       { cookieScope: "normal" },
     );
+    // A Panelavo Cloud sign-in skips the local password, so it is recorded.
+    audit("authentication.panelavo_sso", "success", {
+      user: result.user.username,
+      linkId: result.link.id,
+    });
     return clearTransaction(
       NextResponse.redirect(`${result.transaction.nativeOrigin}/sites`),
     );
   } catch (error) {
+    audit("authentication.panelavo_sso", "failure", {
+      errorCode: error instanceof AppError ? error.code : error instanceof Error ? error.name : "unknown",
+    });
     if (error instanceof PanelavoSsoConnectionError)
       return loginResult(nativeOrigin, "reconnect", error.connectionId);
     const reason = error instanceof AppError && error.message.includes("not linked")
