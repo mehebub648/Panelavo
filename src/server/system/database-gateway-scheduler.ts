@@ -16,7 +16,9 @@ export async function runDatabaseGatewayScheduler() {
     await trackSchedulerCycle("database-gateway", async () => {
       const result = await runDatabaseGatewayReconcile();
       if (
-        (!result.ready || result.degraded > 0) &&
+        // A server without the gateway reports ready: false with nothing
+        // fail-closed; only real fail-closed endpoints affect websites.
+        result.degraded > 0 &&
         (!state.lastAlert || Date.now() - state.lastAlert > 6 * 60 * 60_000)
       ) {
         state.lastAlert = Date.now();

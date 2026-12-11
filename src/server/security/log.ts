@@ -656,8 +656,9 @@ export async function audit(
   } satisfies Omit<UnsignedAuditEvent, "previousHash">;
   await serialized(async () => {
     try {
-      const event = await appendEvent(base);
-      console.info(JSON.stringify(event));
+      // The ledger is the record. Mirroring every event to standard output
+      // doubled it in unrotated PM2 logs (63 MB on one server).
+      await appendEvent(base);
     } catch (error) {
       console.error("Audit ledger persistence failed:",
         error instanceof Error ? error.message : "unknown error");
