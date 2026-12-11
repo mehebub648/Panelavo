@@ -12,7 +12,12 @@
   "dependencies": {
     "@modelcontextprotocol/client": "2.3.0",
     "@modelcontextprotocol/server": "2.3.0",
-    "zod": "4.4.3",
+    "zod": "4.6.7",
     "maxmind": "5.0.7"
+  },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn": "7.1.1"
+    }
   }
 }
