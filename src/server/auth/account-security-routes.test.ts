@@ -21,7 +21,6 @@ const dependencies = vi.hoisted(() => ({
   getMfaEnrollment: vi.fn(),
   setPanelAdmin: vi.fn(),
   revokeAllMcpConnections: vi.fn(),
-  revokeFleetAuthorizationForUser: vi.fn(),
   listInvitations: vi.fn(),
   revokeInvitation: vi.fn(),
   panelActorFromSession: vi.fn(),
@@ -77,9 +76,6 @@ vi.mock("@/server/security/log", () => ({
 }));
 vi.mock("@/server/mcp/oauth", () => ({
   revokeAllMcpConnections: dependencies.revokeAllMcpConnections,
-}));
-vi.mock("@/server/fleet/service", () => ({
-  revokeFleetAuthorizationForUser: dependencies.revokeFleetAuthorizationForUser,
 }));
 vi.mock("@/server/auth/invites", () => ({
   listInvitations: dependencies.listInvitations,
@@ -205,9 +201,6 @@ describe("MFA session revocation", () => {
         "account-1",
         "alice",
       );
-      expect(dependencies.revokeFleetAuthorizationForUser).toHaveBeenCalledWith(
-        user,
-      );
     },
   );
 
@@ -221,7 +214,6 @@ describe("MFA session revocation", () => {
     expect(response.status).toBe(401);
     expect(dependencies.revokeOtherUserSessions).not.toHaveBeenCalled();
     expect(dependencies.revokeAllMcpConnections).not.toHaveBeenCalled();
-    expect(dependencies.revokeFleetAuthorizationForUser).not.toHaveBeenCalled();
   });
 
   it("does not revoke sessions just for starting enrollment", async () => {
@@ -252,9 +244,6 @@ describe("administrator session revocation", () => {
         "account-2",
         "bob",
       );
-      expect(dependencies.revokeFleetAuthorizationForUser).toHaveBeenCalledWith(
-        target,
-      );
     },
   );
 
@@ -272,9 +261,6 @@ describe("administrator session revocation", () => {
       ).status,
     ).toBe(200);
     expect(dependencies.revokeAllUserSessions).not.toHaveBeenCalled();
-    expect(dependencies.revokeFleetAuthorizationForUser).toHaveBeenCalledWith(
-      target,
-    );
   });
 
   it("does not revoke credentials when the account mutation fails", async () => {
@@ -287,7 +273,6 @@ describe("administrator session revocation", () => {
     ).toBe(400);
     expect(dependencies.revokeAllUserSessions).not.toHaveBeenCalled();
     expect(dependencies.revokeAllMcpConnections).not.toHaveBeenCalled();
-    expect(dependencies.revokeFleetAuthorizationForUser).not.toHaveBeenCalled();
     expect(dependencies.audit).toHaveBeenCalledWith(
       "users.mutated",
       "failure",
@@ -392,8 +377,5 @@ it("preserves the existing self-service password-change revocation behavior", as
   expect(dependencies.revokeAllMcpConnections).toHaveBeenCalledWith(
     "account-1",
     "alice",
-  );
-  expect(dependencies.revokeFleetAuthorizationForUser).toHaveBeenCalledWith(
-    user,
   );
 });

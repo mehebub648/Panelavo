@@ -25,9 +25,6 @@ vi.mock("@/server/auth/panel-roles", () => ({
         : "user",
   setPanelAdmin: vi.fn(async () => undefined),
 }));
-vi.mock("@/server/fleet/service", () => ({
-  revokeFleetAuthorizationForUser: vi.fn(async () => undefined),
-}));
 vi.mock("@/server/mcp/oauth", () => ({
   revokeAllMcpConnections: vi.fn(async () => undefined),
 }));

@@ -20,8 +20,8 @@ vi.mock("@/server/cloudpanel/live-client", () => ({
 const actor: PanelActor = {
   user: { id: "owner", username: "owner", canCreateSites: true },
   cloudPanel: { cookies: {} },
-  authentication: "fleet",
-  credentialId: "connection",
+  authentication: "session",
+  credentialId: "session-1",
 };
 let directory = "";
 const input = {

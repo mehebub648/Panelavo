@@ -1,4 +1,3 @@
-import { getFleetState } from "@/server/fleet/store";
 import { getPanelPublicDomain } from "@/server/sites/panel-self";
 import { z } from "zod";
 import {
@@ -286,20 +285,6 @@ export async function startDeployment(
           String(user.id),
           String(site.id),
         );
-      if (
-        actor.authentication === "fleet" &&
-        !(await getFleetState()).nodeLinks.some(
-          (link) =>
-            link.connectionId === actor.credentialId &&
-            String(link.owner.id) === String(user.id) &&
-            ["online", "degraded"].includes(link.status),
-        )
-      )
-        throw new AppError(
-          "FORBIDDEN",
-          "The connected-server authorization is no longer active.",
-          403,
-        );
       await assertDiskGrowthAllowed();
       let failure: string | undefined;
       try {
@@ -360,7 +345,7 @@ export async function manageDeploymentTokens(
   input: unknown = { action: "list" },
 ) {
   const { site } = await deploymentAccess(actor, domain);
-  if (!["session", "fleet"].includes(actor.authentication))
+  if (actor.authentication !== "session")
     throw new AppError(
       "FORBIDDEN",
       "Manage deployment tokens from the browser.",

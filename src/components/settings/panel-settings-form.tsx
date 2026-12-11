@@ -26,7 +26,6 @@ import { MonitoringManager } from "@/components/settings/monitoring-manager";
 import type { MonitoringSettings } from "@/server/monitoring/store";
 import { SecurityPolicyManager } from "@/components/settings/security-policy-manager";
 import type { SecuritySettings } from "@/server/settings/store";
-import { ConnectedServers } from "@/components/settings/connected-servers";
 import { PanelAddress } from "@/components/settings/panel-address";
 import { PanelStateBackup } from "@/components/settings/panel-state-backup";
 import { SchedulerHealth } from "@/components/settings/scheduler-health";
@@ -90,9 +89,6 @@ export function PanelSettingsForm({
       </CollapsibleCard>
       <CollapsibleCard id="recovery" {...settingsSections.recovery}>
         <PanelStateBackup />
-      </CollapsibleCard>
-      <CollapsibleCard id="connected-servers" {...settingsSections.connections}>
-        <ConnectedServers />
       </CollapsibleCard>
       <CollapsibleCard
         id="notifications"

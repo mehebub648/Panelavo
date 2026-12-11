@@ -49,19 +49,13 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
         throw new Error(
           result.error?.message || "The panel address could not be changed.",
         );
-      setPending(result.data.pending);
-      if (result.data.pending)
-        setMessage(
-          `${result.data.remaining} connected server(s) still need to acknowledge the new address. Keep both domains working, ensure every peer runs v0.1.118 or newer, then retry. Your current address remains active.`,
-        );
-      else {
-        setCurrent(result.data.origin);
-        setOrigin("");
-        setConfirmation("");
-        setMessage(
-          "Panel address updated. Connected-server identities and access are preserved. Keep the previous domain available for existing links.",
-        );
-      }
+      setPending(false);
+      setCurrent(result.data.origin);
+      setOrigin("");
+      setConfirmation("");
+      setMessage(
+        "Panel address updated. Keep the previous domain available for existing links.",
+      );
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "Address change failed.",
@@ -76,8 +70,7 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
         {current || "Loading current address…"}
       </p>
       <p className="mt-3 text-sm leading-6 text-slate-500">
-        Use your own domain without reconnecting servers. First point its DNS to
-        this server, add it to this panel’s CloudPanel site, and install a valid
+        Use your own domain. First point its DNS to this server, add it to this panel’s CloudPanel site, and install a valid
         HTTPS certificate. Keep the existing address working during the change.
         This does not rename website domains or move files.
       </p>
@@ -106,15 +99,14 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
         </label>
         <p className="text-xs leading-5 text-slate-500">
           You will sign in once on the new domain. Personal API/OAuth clients
-          may need reconnection; server switching keeps its existing keys and
-          permissions.
+          may need reconnection.
         </p>
         <Button
           disabled={busy || !current || !hostname || confirmation !== hostname}
           type="submit"
         >
           {busy
-            ? "Verifying and notifying servers…"
+            ? "Verifying the new address…"
             : pending
               ? "Retry address change"
               : "Verify and change address"}

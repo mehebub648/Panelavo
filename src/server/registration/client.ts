@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { getServerPublicIp } from "@/server/network/server-ip";
-import { isPublicFleetAddress } from "@/server/fleet/network";
+import { isPublicAddress } from "@/server/network/public-origin";
 import {
   loadRegistrationState,
   newRegistrationState,
@@ -25,7 +25,7 @@ async function currentVersion() {
 
 async function currentServerIp() {
   const value = await getServerPublicIp();
-  if (!isPublicFleetAddress(value))
+  if (!isPublicAddress(value))
     throw new Error("The server's public IP address is unavailable.");
   return value;
 }

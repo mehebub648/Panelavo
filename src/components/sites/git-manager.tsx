@@ -277,12 +277,7 @@ export function GitManager({
   const [confirm, setConfirm] = useState<ConfirmState>(null);
 
   const endpoint = `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/git`;
-  const routePrefix = apiBase
-    ? apiBase
-        .replace(/^\/api\/fleet\/servers\//, "/servers/")
-        .replace(/\/proxy$/, "")
-    : "";
-  const siteRoute = `${routePrefix}/sites/${encodeURIComponent(domain)}`;
+  const siteRoute = `/sites/${encodeURIComponent(domain)}`;
 
   const activateTab = useCallback((next: GitTab, push = true) => {
     setTab(next);

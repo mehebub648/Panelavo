@@ -25,7 +25,7 @@ describe("site URLs", () => {
     expect(localSiteProxyUrl(null)).toBe("");
   });
 
-  it("carries the server-assigned port into local and fleet success routes", () => {
+  it("carries the server-assigned port into the success route", () => {
     expect(
       createdSiteRedirectUrl("/sites", {
         domain: "site-20004.example.test",
@@ -34,15 +34,6 @@ describe("site URLs", () => {
       }),
     ).toBe(
       "/sites?created=site-20004.example.test&createdType=nodejs&createdPort=30004",
-    );
-    expect(
-      createdSiteRedirectUrl("/servers/remote?tab=websites", {
-        domain: "site-21000.example.test",
-        type: "docker",
-        port: 31000,
-      }),
-    ).toBe(
-      "/servers/remote?tab=websites&created=site-21000.example.test&createdType=docker&createdPort=31000",
     );
   });
 });

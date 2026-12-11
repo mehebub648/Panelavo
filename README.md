@@ -98,21 +98,19 @@ panelavo exposes four roles on top of CloudPanel's three native ones:
 
 The "Admin" tier is stored as a CloudPanel `user` plus an entry in `.data/panel-roles.json`, so CloudPanel itself keeps restricting their site list. Sites an Admin creates are automatically assigned to them; other users' sites stay invisible to them. Role changes and deletes made from the Users page keep the overlay in sync.
 
-## Connected servers
+## Switching between servers
 
-**Settings → Connected servers** lists legacy panel-to-panel (Fleet) connections. Connecting new servers with tokens is retired and Fleet will be removed in a later release: the token actions return HTTP 410 and `/api/federation/v1/enroll` no longer accepts new Nodes. Existing connections keep working, and Super Admins can still rename or disconnect them; disconnecting asks for the typed phrase `DISCONNECT SERVER`, and a disconnected server cannot be connected again this way. To manage several servers with one sign-in, connect each server to your Panelavo Cloud account from **Settings → Panelavo Cloud account** and use **Switch server**. Existing connections were created from ten-minute, single-use tokens bound to the submitting Super Admin's live CloudPanel identity, with no fixed Hub/Node roles and no transitive trust.
+Panel-to-panel (Fleet) connections were removed in v0.1.289. To manage several servers with one sign-in, connect each server to your Panelavo Cloud account from **Settings → Panelavo Cloud account** and use **Switch server**. The leftover `.data/fleet-*.enc.json` files are no longer read; delete them once you no longer need to roll back below v0.1.289.
 
-The sidebar's **Switch server** button opens a dropdown inside the panel for every signed-in user. It lists that user's linked Panelavo account servers with IP, optional personal label, and estimated region, with search by IP, label, region, panel address, or local username. Use the pencil beside an IP to edit its label in place, for example `203.0.113.10 (Server 1)`; clearing the label restores IP-only display. Labels belong to your Cloud account and never rename the server or another user's connection. Selecting a server starts its exact connection's Login with Panelavo flow in a new tab, leaving the current panel open. Each server applies its linked local user's live permissions and MFA. Local login remains available. Legacy panel-to-panel connections remain in Settings and no longer supply the account server list.
+The sidebar's **Switch server** button opens a dropdown inside the panel for every signed-in user. It lists that user's linked Panelavo account servers with IP, optional personal label, and estimated region, with search by IP, label, region, panel address, or local username. Use the pencil beside an IP to edit its label in place, for example `203.0.113.10 (Server 1)`; clearing the label restores IP-only display. Labels belong to your Cloud account and never rename the server or another user's connection. Selecting a server starts its exact connection's Login with Panelavo flow in a new tab, leaving the current panel open. Each server applies its linked local user's live permissions and MFA. Local login remains available.
 
 Login with Panelavo gives the linked panel a bounded server-list credential, encrypted in the existing local SSO store and valid no longer than the Cloud session or 12 hours. Cloud stores only its hash. The additional `panelavo:servers:labels` scope permits only personal connection label updates; older read-only credentials keep their original access. The credential can retrieve the account's server metadata and, with that scope, update labels; it cannot sign in, change connection permissions, run commands, or authorize SSH. Browser responses never contain this credential or the Cloud session cookie. Existing links acquire it on their next Panelavo sign-in; the dropdown offers sign-in in a separate tab when it needs renewal. Local-login users with multiple linked Panelavo accounts choose one explicitly in the dropdown.
 
 Panelavo Cloud adds an account-based switcher at `panelavo.cloud` without changing CloudPanel's account database. Add a server by its HTTPS Panelavo address and approve its website-scoped OAuth connection on that server. From the local Profile page, the user can confirm their current local password once to link that exact server account to **Login with Panelavo**. Later logins use the fixed `https://panelavo.cloud` identity issuer, the native panel origin as the client ID, a one-use authorization code with S256 PKCE, and immutable cloud subject, server installation, connection, and local-user identifiers. Each resulting session remains bound to the live MCP grant; local MFA still runs when enabled, and ordinary local login remains available. The cloud never receives the local password or native session cookie, but it is a trusted identity authority for accounts the user explicitly links.
 
+**Settings → Advanced panel settings → Panel address** changes the canonical panel domain. First configure the new domain's DNS, its alias on this panel's CloudPanel site, and valid HTTPS; Panelavo verifies it reaches the same installation before switching. Keep the previous address working for existing links. This does not rename websites, move files, or provision DNS/certificates; personal OAuth clients may need reconnection to the new issuer.
+
 **Open manager** opens the selected server's complete native Panelavo interface in a new tab and starts Login with Panelavo for that exact connection. A successful login creates a normal first-party server session bound to the selected connection and linked local account; stale embedded-interface cookies are cleared before the handoff. The server applies current MFA, grant status, role, and website permissions on every request. If cloud login is unavailable, the server's local login remains available. Panelavo Cloud does not embed or proxy the manager and never receives its native session cookie. Optional **Cloud SSH** is a further per-website authorization: Panelavo Cloud holds an encrypted, purpose-bound key for the dedicated unprivileged `panelavo-cloud` transport account, while the server rechecks live access and executes one prepared command as the exact site Unix user through the existing bounded Terminal service. It never receives a root SSH key or an interactive shell. The cloud owner view remains metadata-only, although the cloud service can issue linked identities and use separately approved Cloud SSH capabilities. Optional passive registration remains metadata-only.
-
-**Settings → Advanced panel settings → Panel address** changes the canonical panel domain without replacing connected-server identities or keys. First configure the new domain's DNS, its alias on this panel's CloudPanel site, and valid HTTPS; Panelavo verifies it reaches the same installation. Keep both addresses working while signed notifications update every connected peer. Offline or older peers leave a persisted, retryable change with the old address active. Address migration requires v0.1.118 or newer on all peers. This does not rename websites, move files, or provision DNS/certificates; personal OAuth clients may need reconnection to the new issuer.
-
-Connections retain separate encrypted Ed25519 keys, exact public HTTPS origins, replay protection, independent revocation, and a finite validated action registry. The managing panel signs each request; the selected server revalidates the connection owner's live CloudPanel identity and Super Admin role before invoking the same actor-aware service used locally. Responses are signed as well. Node passwords, browser cookies, private keys, and unrestricted URLs or commands are never forwarded. Native confirmations, one-time-secret handling, site-user restrictions, locks, and broker protections still apply. Removing a connection never changes websites or services.
 
 ## Stack
 
@@ -167,7 +165,7 @@ Each device gets a unique `/32`, `/128`, keypair, and preshared key. Its complet
 
 ### Authentication and authorization
 
-Browser sessions and API tokens are bound to the original stable CloudPanel account ID, so deleting and recreating a username cannot transfer credentials to the replacement account. Existing authenticated browser sessions retain their stored account binding; pending MFA challenges from before v0.1.177 require a fresh sign-in. Legacy general API tokens without an owner ID are rejected and must be recreated; already site-bound deployment tokens remain valid. MFA enable/disable signs out other browser sessions while keeping the current session. Administrator password reset, account deletion and account disabling revoke all target browser sessions as well as MCP/Fleet access. General API-token lifetime and manual revocation remain unchanged.
+Browser sessions and API tokens are bound to the original stable CloudPanel account ID, so deleting and recreating a username cannot transfer credentials to the replacement account. Existing authenticated browser sessions retain their stored account binding; pending MFA challenges from before v0.1.177 require a fresh sign-in. Legacy general API tokens without an owner ID are rejected and must be recreated; already site-bound deployment tokens remain valid. MFA enable/disable signs out other browser sessions while keeping the current session. Administrator password reset, account deletion and account disabling revoke all target browser sessions as well as MCP access. General API-token lifetime and manual revocation remain unchanged.
 
 After the CLI bridge accepts credentials and MFA when enabled, the browser receives only a random application-session identifier. Every protected route revalidates the account and current role through the bridge. Restricted site lists are selected from the user's CloudPanel assignments before they reach the browser. Profile includes self-service authenticator enrollment and disable controls: unconfirmed secrets are encrypted in `.data`, expire after ten minutes, and are written to CloudPanel only after its own MFA verifier accepts the first code.
 
@@ -414,17 +412,9 @@ Navigation completion observes both pathname and query string so switching remot
 
 Session startup shares one disk load, and atomic saves run in order. Refreshes cannot restore revoked sessions. Persistence failures remain best-effort and are retried on later requests; no session format or deployment migration is required.
 
-### Bounded Fleet health sweeps
-
-The minute-based Fleet scheduler skips ticks while its previous sweep is running, including across module reloads. Failed sweeps release the guard so monitoring resumes on the next tick. Existing per-sweep concurrency remains bounded; deployment requires no broker or data migration.
-
 ### Adaptive update status polling
 
 Visible idle tabs check update status once per minute, switching to every two seconds when an update is detected. Hidden tabs pause checks and refresh when visible again. Requests never overlap and are cancelled on hiding or unmounting; the maintenance lock survives transient failures. This frontend change needs only the normal panel build and reload.
-
-### Lightweight remote health reports
-
-Background Fleet checks request a compact authenticated health report from the shared minute resource sampler, avoiding site lists, software inventory and detailed runtime scans. Samples older than two minutes are omitted. Full summaries remain available on demand, and older peers remain compatible by returning their existing summary. Deploying peers one at a time requires no protocol or broker upgrade.
 
 ### Optional Panelavo Cloud registration
 
@@ -438,16 +428,12 @@ The v0.1.195 Cloud permissions page adds collapsed Advanced controls for individ
 
 The v0.1.194 Cloud interface uses compact summary cards, icons and progressive disclosure across those routes. Servers lead with IP, editable label, estimated region, version and linked local account; search filters the visible cards immediately while retaining the normal GET result, and non-secret IP values can be copied directly. ChatGPT access is organized into focused tabs for connection, permissions, SSH and activity. Permission changes still save explicitly through the existing CSRF-protected forms; changing a visible tab or filter never changes policy or server state.
 
-### Separate Fleet telemetry and replay persistence
-
-Fleet health and replay records now use separate encrypted files, so routine requests do not rewrite connection credentials. Replay identifiers are saved before requests are accepted; missing or corrupt replay state fails closed. Migration merges existing records before marking the split complete, and health cannot reactivate pending or suspended connections. Preserve all three fleet-*.enc.json files in backups. Before downgrading below v0.1.127, stop Panelavo for at least five minutes to expire all previously signed requests; never delete the replay file from a running installation.
-
 ### Bounded concurrent website monitoring
 
 Website uptime and TLS checks run through four workers instead of a sequential queue. A slow or failing site no longer delays every later site, while the existing twelve-second network limits, failure thresholds and recovery alerts remain in place. HTTPS response bodies are cancelled after checking headers to release resources. Only the Panelavo process needs reloading; hosted applications are unchanged.
-### Complete connected-server information
+### Complete server information
 
-The Information page uses the same detailed view for the local panel and connected servers. It shows copyable panel address, IPv4 and IPv6 addresses, hardware capacity, uptime, operating-system maintenance, and detected software versions. Connected servers running an older release remain readable during a rolling update.
+The Information page shows the copyable panel address, IPv4 and IPv6 addresses, hardware capacity, uptime, operating-system maintenance, and detected software versions.
 
 ### PHP website creation ports
 
@@ -459,7 +445,7 @@ Legacy MCP clients use credential- and live-actor-bound in-memory HTTP sessions 
 
 Direct MCP tools are available for common website work: `panelavo_list_files`, `panelavo_read_file`, `panelavo_write_file`, `panelavo_upload_file`, `panelavo_read_site_log`, and `panelavo_restart_site` (PM2 or rootless Compose). `panelavo_read_site_log` returns at most 512 KiB with its byte positions and reads further back with `offset` and `limit`; PM2 logs are named `.pm2/<file>`. They reuse the validated File Manager, Logs and Operations services, including live website-write authorization, contained paths, size limits and restart preflight. Generic section and terminal tools remain available. Reconnect an existing MCP client if it caches the tool list.
 
-The update launcher normalizes shell line endings before execution and records worker startup or early-exit failures. Queued attempts that never enter the worker expire after two minutes on the next status check, releasing maintenance mode without interrupting an active build or reload. This applies equally to local and Fleet-initiated updates.
+The update launcher normalizes shell line endings before execution and records worker startup or early-exit failures. Queued attempts that never enter the worker expire after two minutes on the next status check, releasing maintenance mode without interrupting an active build or reload.
 
 When both a domain and its www alias are attached, the Domains tab offers a preferred-address selector: the domain without www, the www address, or both. Redirects preserve the path and query. Both names still need valid certificates. Application-level redirects may also apply.
 
@@ -531,7 +517,7 @@ When clone preserves an existing root ACME directory, its private Git exclusion 
 
 The bounded Git graph uses topological ordering, so branch tips and children appear before their shared parents even when commit timestamps tie.
 
-Authenticated browser section reads support Git refresh, deployment public keys, scheduled jobs and logs with standard JSON errors. Git reads reuse current website access; keys, jobs and logs require live website-write permission. Log contents are read with the section POST action `read` (a byte `offset`, `limit` and `follow` are optional), and cron start times with the cron-jobs action `history`; neither is audited when it succeeds. Cron jobs also accept `edit`, `pause`, `resume` and `run` (once now, as the site user). Other sections are not exposed through this GET endpoint. Connected-server proxy reads retain the same actor-aware service boundary.
+Authenticated browser section reads support Git refresh, deployment public keys, scheduled jobs and logs with standard JSON errors. Git reads reuse current website access; keys, jobs and logs require live website-write permission. Log contents are read with the section POST action `read` (a byte `offset`, `limit` and `follow` are optional), and cron start times with the cron-jobs action `history`; neither is audited when it succeeds. Cron jobs also accept `edit`, `pause`, `resume` and `run` (once now, as the site user). Other sections are not exposed through this GET endpoint.
 
 Git mutation dialogs display failed-action messages inside the open form. Duplicate or invalid refs link to Branches; protected local files and a missing initial commit link to Changes. Repository refresh after a rejected action keeps the failure visible.
 

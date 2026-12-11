@@ -82,42 +82,18 @@ describe("site section navigation", () => {
   });
 
   it("names a tab after its only page and drops the second row", () => {
-    pathname = "/servers/node-a/sites/example.test/settings";
-    render(
-      <SiteSectionNav
-        domain="example.test"
-        routeBase="/servers/node-a/sites"
-        overview={false}
-      />,
-    );
+    pathname = "/sites/example.test/settings";
+    render(<SiteSectionNav domain="example.test" overview={false} />);
     const settings = screen.getByRole("link", { name: "Settings" });
     expect(settings).toHaveAttribute("aria-current", "page");
     expect(settings).toHaveAttribute(
       "href",
-      "/servers/node-a/sites/example.test/settings",
+      "/sites/example.test/settings",
     );
     expect(screen.queryByRole("link", { name: "Overview" })).toBeNull();
     expect(
       screen.queryByRole("navigation", { name: /sections$/ }),
     ).not.toBeInTheDocument();
-  });
-
-  it("links connected-server sections under their route base", () => {
-    pathname = "/servers/node-a/sites/example.test/cron-jobs";
-    render(
-      <SiteSectionNav
-        domain="example.test"
-        routeBase="/servers/node-a/sites"
-      />,
-    );
-    expect(screen.getByRole("link", { name: "Advanced" })).toHaveAttribute(
-      "aria-current",
-      "true",
-    );
-    expect(screen.getByRole("link", { name: "Cron jobs" })).toHaveAttribute(
-      "href",
-      "/servers/node-a/sites/example.test/cron-jobs",
-    );
   });
 
   it("keeps project endpoints limited to their supported sections", () => {

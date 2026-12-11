@@ -536,7 +536,7 @@ export function ActionsManager({
         : traffic?.conflict
           ? "border-red-200 bg-red-50 text-red-700"
           : "border-amber-200 bg-amber-50 text-amber-800";
-  const siteBase = `${apiBase ? apiBase.replace(/^\/api\/fleet\/servers\//, "/servers/").replace(/\/proxy$/, "") : ""}/sites/${encodeURIComponent(domain)}`;
+  const siteBase = `/sites/${encodeURIComponent(domain)}`;
   const deploymentBlocked = blockingChecks.length
     ? `${blockingChecks.map((check) => check.label).join(", ")} must be resolved in Prepare.`
     : !data.plan
@@ -886,7 +886,7 @@ export function ActionsManager({
                 traffic.inspectionAvailable !== false ? (
                 <a
                   className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                  href={`${apiBase ? apiBase.replace(/^\/api\/fleet\/servers\//, "/servers/").replace(/\/proxy$/, "") : ""}/sites/${encodeURIComponent(domain)}/settings`}
+                  href={`${siteBase}/settings`}
                 >
                   Review port settings
                 </a>

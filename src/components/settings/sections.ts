@@ -4,7 +4,6 @@ import {
   Cloud,
   LifeBuoy,
   Link2,
-  Server,
   ShieldCheck,
   Timer,
 } from "lucide-react";
@@ -12,7 +11,7 @@ import type { CardHeadingProps } from "@/components/ui/card";
 
 /**
  * Headings for the panel settings blocks. The blocks render content only; the
- * Settings page and the Fleet server workspace frame them with these.
+ * Settings page frames them with these.
  */
 export const settingsSections = {
   cloud: {
@@ -31,12 +30,6 @@ export const settingsSections = {
     title: "Panel recovery",
     description:
       "Download an encrypted copy of this panel's settings and keys.",
-  },
-  connections: {
-    icon: Server,
-    title: "Connected servers",
-    description:
-      "Legacy panel-to-panel connections. Super Admins can rename or disconnect them.",
   },
   notifications: {
     icon: BellRing,

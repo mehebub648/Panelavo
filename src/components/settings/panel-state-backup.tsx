@@ -107,7 +107,7 @@ export function PanelStateBackup() {
           installation of the same version using
           scripts/restore-panel-state.mjs. The tool verifies the bundle before
           writing and refuses existing panel state. Keep .env.local with its
-          encrypted settings. Sign in again, reconnect AI/Fleet connections, and
+          encrypted settings. Sign in again, reconnect AI connections, and
           review then enable schedules. Restore CloudPanel and website backups
           separately before using their mappings.
         </p>

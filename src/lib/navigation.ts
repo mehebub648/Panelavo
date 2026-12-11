@@ -12,14 +12,12 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
-import type { FleetSection } from "@/lib/fleet-navigation";
 import type { PanelRole } from "@/types/cloudpanel";
 
 type Audience = "everyone" | "elevated" | "super-admin";
 
 export type NavItem = {
-  /** Also the `?tab=` section on a connected server's pages. */
-  key: FleetSection;
+  key: string;
   href: string;
   label: string;
   icon: LucideIcon;
@@ -155,7 +153,6 @@ const allItems = [...navigation.flatMap((group) => group.items), aboutItem];
 const otherPages = [
   { path: "/profile", label: "My profile" },
   { path: "/switch-server", label: "Switch server" },
-  { path: "/fleet", label: "Fleet" },
 ];
 
 const under = (path: string, href: string) =>
@@ -174,13 +171,9 @@ function trailTo(item: NavItem): Crumb[] {
  * The header trail for a panel path: the sidebar group, then the page. Pages
  * below Websites link back to it. A website workspace stops there because its
  * own header names the website: the path holds only the system domain, not
- * the custom domain people know the site by. Connected-server pages
- * (`/servers/<id>...`) share the local trails; their root page picks its
- * section from the `?tab=` value.
+ * the custom domain people know the site by.
  */
-export function breadcrumbs(pathname: string, tab?: FleetSection): Crumb[] {
-  const remote = pathname.match(/^\/servers\/[^/]+/);
-  const path = remote ? pathname.slice(remote[0].length) || "/" : pathname;
+export function breadcrumbs(path: string): Crumb[] {
   if (/^\/sites\/new\/?$/.test(path))
     return [
       { label: websites.label, item: websites },
@@ -188,12 +181,6 @@ export function breadcrumbs(pathname: string, tab?: FleetSection): Crumb[] {
     ];
   if (/^\/sites\/[^/]+/.test(path))
     return [{ label: websites.label, item: websites }];
-  if (remote && path === "/" && tab) {
-    const item = allItems.find((candidate) => candidate.key === tab);
-    return item
-      ? trailTo(item)
-      : [{ label: tab[0].toUpperCase() + tab.slice(1) }];
-  }
   const item = allItems.find((candidate) => under(path, candidate.href));
   if (item) return trailTo(item);
   const other = otherPages.find((page) => under(path, page.path));

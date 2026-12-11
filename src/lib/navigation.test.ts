@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { breadcrumbs, visibleNavigation } from "./navigation";
 
-const trail = (pathname: string, tab?: Parameters<typeof breadcrumbs>[1]) =>
-  breadcrumbs(pathname, tab).map((crumb) =>
+const trail = (pathname: string) =>
+  breadcrumbs(pathname).map((crumb) =>
     crumb.item ? `${crumb.label} →` : crumb.label,
   );
 
@@ -23,19 +23,6 @@ describe("panel navigation", () => {
     // The workspace names its website itself; the path has only the
     // system domain.
     expect(trail("/sites/shop.example.com/backups")).toEqual(["Websites →"]);
-  });
-
-  it("gives connected-server pages the local trails", () => {
-    expect(trail("/servers/node-a", "settings")).toEqual([
-      "Administration",
-      "Settings",
-    ]);
-    expect(trail("/servers/node-a", "domains")).toEqual(["Cloudflare DNS"]);
-    expect(trail("/servers/node-a", "updates")).toEqual(["Updates"]);
-    expect(trail("/servers/node-a/sites/new")).toEqual([
-      "Websites →",
-      "Add website",
-    ]);
   });
 
   it("drops groups a role cannot use", () => {

@@ -170,32 +170,19 @@ Broker protocol 23 adds the production database gateway, host maintenance invent
 
 Broker protocol 24 adds the Super Admin-only WireGuard host gateway and its non-mutating broker self-test. Existing installations must run trusted `sudo bash setup.sh` from this release before the in-panel updater can deploy the protocol-24 application. VPN installation itself remains explicit and on demand from `/vpn`; trusted setup installs only the updated root-owned broker and does not alter routes, forwarding, firewall state, or install WireGuard packages.
 
-Connected servers use application peer protocol 1 and broker protocol 24; this redesign requires no installer, broker, port, or firewall changes. Run Panelavo 0.1.121 or newer on both panels for native-interface switching through signed peer actions. Each panel requires a publicly resolvable hostname with a valid certificate on HTTPS port 443. Private-only addresses, custom ports, self-signed certificates, and redirects remain unsupported. Normal pages prohibit framing; connected-server switching does not require third-party cookies, cross-origin frames, or proxy-header changes.
+To change a panel address, first add the new domain's DNS and a CloudPanel alias on the existing panel site, then issue its certificate. Do not move the app directory or remove the old vhost. Use Settings → Advanced panel settings → Panel address to verify the new endpoint. Preserve `.data/panel-address.json`, including pending migration progress, with the rest of runtime state. Keep the old domain routed to this installation for existing links. Personal OAuth clients can require reconnection after the issuer changes; unrelated websites are untouched.
 
-To change a panel address, first add the new domain's DNS and a CloudPanel alias on the existing panel site, then issue its certificate. Do not move the app directory or remove the old vhost. Use Settings → Advanced panel settings → Panel address to verify the new endpoint and notify all direct peers. Preserve `.data/panel-address.json`, including pending migration progress, with the rest of runtime state. If any peer is unavailable or outdated, keep both domains routed to this installation and retry the pending change after recovery. The current canonical origin stays unchanged until all peers acknowledge. Personal OAuth clients can require reconnection after the issuer changes; unrelated websites and server trust keys are untouched.
+Preserve all of `.data` and `.env.local` on deployment. Fleet (panel-to-panel connections) was removed in v0.1.289 and needs no broker change: its `.data/fleet-*.enc.json` files are no longer read. Keep them until a rollback below v0.1.289 is no longer needed, then delete them.
 
-Preserve all of `.data` and `.env.local` on deployment. Existing `.data/fleet-state.enc.json` identities and pinned connections migrate from a single incoming grant to multiple independent incoming grants without changing keys. Legacy wire identifiers and protocol 1 are retained for compatibility, but installations no longer have exclusive Hub/Node roles. Back up state before upgrading; an older binary does not understand multiple incoming grants, so rolling back this migration requires deliberate state recovery rather than silently dropping connections.
-
-A token is created in one click by a signed-in Super Admin and submitted by a signed-in Super Admin on the server granting access. Tokens expire after ten minutes and are single-use. Generate a separate token for each direction and each server. Deployment never creates or expands grants, and disconnecting never changes hosted apps. No Node password, browser session, or private signing key is forwarded to the managing panel. Existing `.data/delegated-tickets.enc.json` files from v0.1.119-v0.1.120 are unused and may be retained harmlessly during upgrade; do not delete `.data` during deployment.
-
-Remote panel controls (v0.1.122): full-scope Super Admin connections expose panel address changes, server sharing and user invitations on the selected server. Both panels must run this release; older limited links require reauthorization. Address changes retain the existing same-panel HTTPS proof and peer acknowledgement flow. Remote pages request only their section; account/site reads are deduplicated only within a server render, and host software inventory is cached for 30 seconds after checking live authority. Deployment needs no broker or hosted-application restart.
 Navigation completion observes both pathname and query string so switching remote tabs does not leave the loading overlay blocking an already rendered page.
 
 ### Concurrent session persistence
 
 Session startup shares one disk load, and atomic saves run in order. Refreshes cannot restore revoked sessions. Persistence failures remain best-effort and are retried on later requests; no session format or deployment migration is required.
 
-### Bounded Fleet health sweeps
-
-The minute-based Fleet scheduler skips ticks while its previous sweep is running, including across module reloads. Failed sweeps release the guard so monitoring resumes on the next tick. Existing per-sweep concurrency remains bounded; deployment requires no broker or data migration.
-
 ### Adaptive update status polling
 
 Visible idle tabs check update status once per minute, switching to every two seconds when an update is detected. Hidden tabs pause checks and refresh when visible again. Requests never overlap and are cancelled on hiding or unmounting; the maintenance lock survives transient failures. This frontend change needs only the normal panel build and reload.
-
-### Lightweight remote health reports
-
-Background Fleet checks request a compact authenticated health report from the shared minute resource sampler, avoiding site lists, software inventory and detailed runtime scans. Samples older than two minutes are omitted. Full summaries remain available on demand, and older peers remain compatible by returning their existing summary. Deploying peers one at a time requires no protocol or broker upgrade.
 
 ### Optional installation registry
 
@@ -223,17 +210,9 @@ Deploy `apps/registry` as its own service and reload only its PM2 process. Its a
 
 Version 0.1.194 is a registry-only interface release. Deploy the updated `apps/registry` assets and reload only the registry PM2 process; do not roll this version to native panels, whose current release remains 0.1.193. The redesigned pages add client-side tabs, visible-list filtering and copy buttons for non-secret values only. Tabs and filters are transient UI state; permission, connection, profile and SSH changes continue to require their existing explicit CSRF-protected form submissions. No data migration, broker change, host package, firewall rule or Nginx change is required.
 
-### Separate Fleet telemetry and replay persistence
-
-Fleet health and replay records now use separate encrypted files, so routine requests do not rewrite connection credentials. Replay identifiers are saved before requests are accepted; missing or corrupt replay state fails closed. Migration merges existing records before marking the split complete, and health cannot reactivate pending or suspended connections. Preserve all three fleet-*.enc.json files in backups. Before downgrading below v0.1.127, stop Panelavo for at least five minutes to expire all previously signed requests; never delete the replay file from a running installation.
-
 ### Bounded concurrent website monitoring
 
 Website uptime and TLS checks run through four workers instead of a sequential queue. A slow or failing site no longer delays every later site, while the existing twelve-second network limits, failure thresholds and recovery alerts remain in place. HTTPS response bodies are cancelled after checking headers to release resources. Only the Panelavo process needs reloading; hosted applications are unchanged.
-### Connected-server information
-
-Panelavo v0.1.129 enriches the existing authenticated `system.info` Fleet action with the configured panel origin and public address families. No Fleet protocol or broker upgrade is required. Deploy connected nodes before the host for the complete response during rollout; the host UI falls back to the earlier response shape until each node is upgraded.
-
 ### PHP website creation ports
 
 PHP creation checks the selected runtime's next CloudPanel pool port against reserved ports and live listeners. A conflict blocks only that PHP version and asks the user to choose another; unrelated legacy application ports no longer block all PHP creation. Panelavo creation requests are serialized. Deploy the updated root-owned bridge with v0.1.131; existing sites and Admin assignment boundaries remain unchanged.
@@ -244,7 +223,7 @@ Legacy MCP clients use credential- and live-actor-bound in-memory HTTP sessions 
 
 Direct MCP tools are available for common website work: `panelavo_list_files`, `panelavo_read_file`, `panelavo_write_file`, `panelavo_upload_file`, `panelavo_read_site_log`, and `panelavo_restart_site` (PM2 or rootless Compose). `panelavo_read_site_log` returns at most 512 KiB with its byte positions and reads further back with `offset` and `limit`; PM2 logs are named `.pm2/<file>`. They reuse the validated File Manager, Logs and Operations services, including live website-write authorization, contained paths, size limits and restart preflight. Generic section and terminal tools remain available. Reconnect an existing MCP client if it caches the tool list.
 
-The update launcher normalizes shell line endings before execution and records worker startup or early-exit failures. Queued attempts that never enter the worker expire after two minutes on the next status check, releasing maintenance mode without interrupting an active build or reload. This applies equally to local and Fleet-initiated updates.
+The update launcher normalizes shell line endings before execution and records worker startup or early-exit failures. Queued attempts that never enter the worker expire after two minutes on the next status check, releasing maintenance mode without interrupting an active build or reload.
 
 Broker protocol 25 adds paired bare-domain to www redirects. Run trusted setup.sh from this release to install the root-owned broker before updating the application; the ordinary updater refuses an incompatible broker. Existing domain pairs default to serving both addresses.
 
@@ -286,7 +265,7 @@ Save automatic deployment settings before generating a CI workflow or token. Pen
 
 A successful website/domain creation can include a DNS or HTTPS warning. Use Check DNS status for a read-only lookup; use Configure DNS & HTTPS when missing provider records or certificate setup should be changed. A saved DNS record remains pending until verified by a fresh lookup. The attached website remains available through its system domain. New sites show the same numeric site id and default application port, while existing/custom sites show their actual configured CloudPanel upstream without reassignment. This UI update requires only the panel build and reload, preserves `.data` and `.env.local`, and does not change the broker protocol or hosted website configuration.
 
-Use website Domains to attach an address; use Cloudflare DNS for provider record administration. Both local and connected-server navigation use these names.
+Use website Domains to attach an address; use Cloudflare DNS for provider record administration.
 
 If a covering certificate is installed but inactive, Configure DNS & HTTPS activates it without another issuance. Activation failures are shown for recovery.
 
@@ -304,7 +283,7 @@ A rejected port change now reports its specific ownership, reservation or health
 
 Certificate coverage and activation shown beneath Domains refresh after successful changes, so users do not need to reload the page manually.
 
-Operations uses separate Deployment, Runtime and Advanced tools tabs on local and connected-server routes. Tab and step URL parameters survive refresh and browser history. Cron jobs and Logs are their own workspace sections; deployment verification links to Logs. Logs lists the files in `~/logs` (one folder deep) and the PM2 logs in `~/.pm2/logs` with their size and age, with rotated copies folded away. The viewer loads the newest 512 KiB, loads earlier parts on request, searches the loaded lines, follows new entries every 3 seconds (starting again from the newest part after a rotation), strips terminal colour codes and downloads what is loaded. Successful log reads are not written to the audit log, because following polls; clearing is. Cron jobs lists each job with a plain-language schedule (in the server's time zone) and when cron last started it, read from the system journal for the past eight days after the list shows. Jobs can be added, edited, paused, resumed, run once now and deleted. CloudPanel has no paused flag, so pausing comments out the job's command in its crontab line: cron still starts `/bin/sh`, which does nothing. Run now executes the command once as the site user from its home folder with cron's `PATH` and `%` handling, waits up to five minutes and shows the exit code and up to 64 KiB of output.
+Operations uses separate Deployment, Runtime and Advanced tools tabs. Tab and step URL parameters survive refresh and browser history. Cron jobs and Logs are their own workspace sections; deployment verification links to Logs. Logs lists the files in `~/logs` (one folder deep) and the PM2 logs in `~/.pm2/logs` with their size and age, with rotated copies folded away. The viewer loads the newest 512 KiB, loads earlier parts on request, searches the loaded lines, follows new entries every 3 seconds (starting again from the newest part after a rotation), strips terminal colour codes and downloads what is loaded. Successful log reads are not written to the audit log, because following polls; clearing is. Cron jobs lists each job with a plain-language schedule (in the server's time zone) and when cron last started it, read from the system journal for the past eight days after the list shows. Jobs can be added, edited, paused, resumed, run once now and deleted. CloudPanel has no paused flag, so pausing comments out the job's command in its crontab line: cron still starts `/bin/sh`, which does nothing. Run now executes the command once as the site user from its home folder with cron's `PATH` and `%` handling, waits up to five minutes and shows the exit code and up to 64 KiB of output.
 
 Git failures distinguish authentication, dirty working trees, diverged history, missing upstreams, missing identity, empty history, SSH host identity, and network failures. Recovery messages identify the relevant repository view without exposing raw command output or recommending deletion of existing application files.
 
@@ -318,7 +297,7 @@ When clone preserves an existing root ACME directory, its private Git exclusion 
 
 The bounded Git graph uses topological ordering, so branch tips and children appear before their shared parents even when commit timestamps tie.
 
-Authenticated browser section reads support Git refresh, deployment public keys, scheduled jobs and logs with standard JSON errors. Git reads reuse current website access; keys, jobs and logs require live website-write permission. Other sections are not exposed through this GET endpoint. Connected-server proxy reads retain the same actor-aware service boundary.
+Authenticated browser section reads support Git refresh, deployment public keys, scheduled jobs and logs with standard JSON errors. Git reads reuse current website access; keys, jobs and logs require live website-write permission. Other sections are not exposed through this GET endpoint.
 
 Git mutation dialogs display failed-action messages inside the open form. Duplicate or invalid refs link to Branches; protected local files and a missing initial commit link to Changes. Repository refresh after a rejected action keeps the failure visible.
 

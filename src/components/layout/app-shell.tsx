@@ -20,11 +20,6 @@ import { CommandPalette } from "./command-palette";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
-  fleetSection,
-  fleetSectionHref,
-  selectedFleetServer,
-} from "@/lib/fleet-navigation";
-import {
   aboutItem,
   breadcrumbs,
   visibleNavigation,
@@ -42,31 +37,6 @@ export function AppShell({
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const superAdmin = user.panelRole === "super-admin";
-  const serverId = superAdmin ? selectedFleetServer(pathname) : "local";
-  const remote = serverId !== "local";
-  const section = pathname.includes("/sites")
-    ? "websites"
-    : fleetSection(searchParams.get("tab"));
-  const [servers, setServers] = useState<Array<{ id: string; label: string }>>(
-    [],
-  );
-  useEffect(() => {
-    if (!remote) return;
-    const controller = new AbortController();
-    void fetch("/api/connections", {
-      signal: controller.signal,
-      cache: "no-store",
-    })
-      .then((response) => response.json())
-      .then((result) => {
-        if (result.success) setServers(result.data.outgoing);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-    // The connected-server list does not change between pages; load it once
-    // on entering a remote server's pages, not on every navigation.
-  }, [remote]);
   const [open, setOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -107,24 +77,17 @@ export function AppShell({
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [open]);
-  const trail = breadcrumbs(
-    pathname,
-    remote ? fleetSection(searchParams.get("tab")) : undefined,
-  );
+  const trail = breadcrumbs(pathname);
   const groups = visibleNavigation(user.panelRole);
-  const hrefFor = (item: NavItem) =>
-    remote ? fleetSectionHref(serverId, item.key) : item.href;
   const isActive = (item: NavItem) =>
-    remote
-      ? item.key === section
-      : pathname === item.href || pathname.startsWith(`${item.href}/`);
+    pathname === item.href || pathname.startsWith(`${item.href}/`);
   const navLink = (item: NavItem, compact = false) => {
     const active = isActive(item);
     const Icon = item.icon;
     return (
       <Link
         key={item.key}
-        href={hrefFor(item)}
+        href={item.href}
         aria-current={active ? "page" : undefined}
         onClick={() => setOpen(false)}
         className={cn(
@@ -253,7 +216,7 @@ export function AppShell({
                       )}
                       {crumb.item ? (
                         <Link
-                          href={hrefFor(crumb.item)}
+                          href={crumb.item.href}
                           className="truncate font-medium text-slate-500 hover:text-slate-900"
                         >
                           {crumb.label}
@@ -273,12 +236,6 @@ export function AppShell({
                   );
                 })}
               </ol>
-              {remote && (
-                <p className="mt-0.5 max-w-56 truncate text-xs font-medium text-panel-700">
-                  {servers.find((server) => server.id === serverId)?.label ||
-                    "Connected server"}
-                </p>
-              )}
             </nav>
           </div>
           <div className="flex items-center gap-1 sm:gap-2">
@@ -322,7 +279,6 @@ export function AppShell({
                 >
                   <DropdownMenu.Label className="px-2.5 py-2 text-xs text-slate-400">
                     Signed in as {user.username}
-                    {remote ? " on this panel" : ""}
                   </DropdownMenu.Label>
                   <DropdownMenu.Separator className="my-1 h-px bg-slate-100" />
                   <DropdownMenu.Item
@@ -330,7 +286,7 @@ export function AppShell({
                     className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-slate-700 outline-none hover:bg-slate-50"
                   >
                     <UserRound className="h-4 w-4" />
-                    {remote ? "My profile on this panel" : "My profile"}
+                    My profile
                   </DropdownMenu.Item>
                   <DropdownMenu.Item
                     onSelect={logout}
@@ -350,7 +306,7 @@ export function AppShell({
           onClose={() => setPaletteOpen(false)}
           pages={palettePages}
           actions={paletteActions}
-          currentDomain={remote ? undefined : siteFromPath(pathname)}
+          currentDomain={siteFromPath(pathname)}
         />
         <main className="min-w-0 overflow-x-clip px-4 py-6 sm:px-8 sm:py-9">
           {children}

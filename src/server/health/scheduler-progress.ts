@@ -9,7 +9,6 @@ export const schedulerDefinitions = {
   monitoring: { label: "Website monitoring", intervalMs: 60_000 },
   "database-gateway": { label: "Database gateway", intervalMs: 5 * 60_000 },
   "storage-hygiene": { label: "Storage protection", intervalMs: 15 * 60_000 },
-  fleet: { label: "Connected servers", intervalMs: 60_000 },
 } as const;
 
 export type SchedulerName = keyof typeof schedulerDefinitions;

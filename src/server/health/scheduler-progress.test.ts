@@ -79,16 +79,16 @@ describe("scheduler progress", () => {
       await readFile(join(directory, "scheduler-progress.json"), "utf8"),
     ).not.toContain("secret host detail");
 
-    await trackSchedulerCycle("fleet", async () => undefined);
+    await trackSchedulerCycle("backups", async () => undefined);
     const state = (await getSchedulerProgress()).find(
-      (item) => item.name === "fleet",
+      (item) => item.name === "backups",
     )!;
     const staleAt = new Date(
       new Date(state.lastSuccessAt!).getTime() + 5 * 60_000 + 1,
     );
     expect(
       (await getSchedulerProgress(staleAt)).find(
-        (item) => item.name === "fleet",
+        (item) => item.name === "backups",
       ),
     ).toMatchObject({ status: "stale" });
   });

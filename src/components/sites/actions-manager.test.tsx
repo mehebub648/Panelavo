@@ -479,7 +479,7 @@ describe("ActionsManager", () => {
     pushState.mockRestore();
   });
 
-  it("uses the fleet website path for suggested repairs", () => {
+  it("links suggested repairs to the website section", () => {
     const data = dockerData(true);
     data.guidance = {
       summary: "Detected Compose",
@@ -495,14 +495,13 @@ describe("ActionsManager", () => {
     render(
       <ActionsManager
         domain="example.test"
-        apiBase="/api/fleet/servers/server-1/proxy"
         initialData={data}
       />,
     );
     chooseStep("Prepare");
     expect(screen.getByRole("link", { name: "Open Files" })).toHaveAttribute(
       "href",
-      "/servers/server-1/sites/example.test/file-manager",
+      "/sites/example.test/file-manager",
     );
   });
 });

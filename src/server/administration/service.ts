@@ -1,9 +1,8 @@
 import type { PanelActor } from "@/server/auth/site-access";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
-import { changePanelAddress } from "@/server/fleet/address";
-import { listServerConnections, manageServerConnections } from "@/server/fleet/connections";
-import { parseFleetOrigin } from "@/server/fleet/network";
+import { parsePublicOrigin } from "@/server/network/public-origin";
+import { changePanelAddress } from "@/server/settings/panel-address";
 import { getMonitoringSettings, monitoringSettingsSchema, saveMonitoringSettings, type MonitoringSettings } from "@/server/monitoring/store";
 import { sendNotification } from "@/server/notifications/send";
 import { getNotificationSettings, saveNotificationSettings } from "@/server/notifications/store";
@@ -30,8 +29,8 @@ function panelOrigin() {
 
 export async function getAdministrationSettings(actor: PanelActor) {
   requireSuperAdmin(actor);
-  const [panel, security, monitoring, notificationSettings, connections] = await Promise.all([
-    getPanelSettings(), getSecuritySettings(), getMonitoringSettings(), getNotificationSettings(), listServerConnections(),
+  const [panel, security, monitoring, notificationSettings] = await Promise.all([
+    getPanelSettings(), getSecuritySettings(), getMonitoringSettings(), getNotificationSettings(),
   ]);
   const webhookUrl = notificationSettings?.webhook.url;
   const webhookOrigin = webhookUrl ? new URL(webhookUrl).origin : null;
@@ -55,10 +54,8 @@ export async function getAdministrationSettings(actor: PanelActor) {
       webhook: { enabled: notificationSettings.webhook.enabled, hasWebhook: Boolean(webhookUrl), origin: webhookOrigin },
     } : null,
     panelAddress: { origin: panelOrigin(), pendingOrigin: address.pending?.origin },
-    connections,
     browserOnly: {
       notificationSecrets: "/settings",
-      connectServer: "/connections",
     },
   };
 }
@@ -68,17 +65,12 @@ type PublicNotificationUpdate = {
   webhook: { enabled: boolean };
 };
 
-type ConnectionUpdate =
-  | { action: "rename"; id: string; nickname: string }
-  | { action: "disconnect"; id: string; direction: "outgoing" | "incoming"; confirmation: "DISCONNECT SERVER" };
-
 export async function updateAdministrationSettings(actor: PanelActor, input: {
   security?: SecuritySettings;
   updateRepository?: string;
   monitoring?: MonitoringSettings;
   notifications?: PublicNotificationUpdate;
   panelAddress?: { origin: string; confirmation: string };
-  connection?: ConnectionUpdate;
 }) {
   requireSuperAdmin(actor);
   if (input.security) await setSecuritySettings(input.security);
@@ -95,13 +87,11 @@ export async function updateAdministrationSettings(actor: PanelActor, input: {
     });
   }
   if (input.panelAddress) {
-    const origin = parseFleetOrigin(input.panelAddress.origin);
+    const origin = parsePublicOrigin(input.panelAddress.origin);
     if (input.panelAddress.confirmation !== new URL(origin).hostname)
       throw new AppError("INVALID_REQUEST", "Type the new hostname exactly to confirm.", 400);
     await changePanelAddress(origin, panelOrigin(), actor);
   }
-  if (input.connection)
-    await manageServerConnections(actor, input.connection);
   return getAdministrationSettings(actor);
 }
 

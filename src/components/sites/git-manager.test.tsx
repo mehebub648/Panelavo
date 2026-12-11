@@ -387,18 +387,16 @@ describe("GitManager", () => {
     vi.mocked(fetch).mockResolvedValue(
       response({ success: true, data: conflicted }),
     );
-    renderManager(conflicted, {
-      apiBase: "/api/fleet/servers/server-1/proxy",
-    });
+    renderManager(conflicted);
     fireEvent.click(screen.getByRole("tab", { name: "Connection & Recovery" }));
 
     expect(screen.getByRole("link", { name: "Open Files" })).toHaveAttribute(
       "href",
-      "/servers/server-1/sites/site.test/file-manager?path=src%2Fapp.ts",
+      "/sites/site.test/file-manager?path=src%2Fapp.ts",
     );
     expect(screen.getByRole("link", { name: "Open Terminal" })).toHaveAttribute(
       "href",
-      "/servers/server-1/sites/site.test/terminal",
+      "/sites/site.test/terminal",
     );
     expect(
       screen.getByRole("button", { name: "Continue merge" }),

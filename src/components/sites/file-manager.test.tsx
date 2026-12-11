@@ -229,26 +229,6 @@ describe("File Manager safety", () => {
     ).toBeGreaterThan(1);
   });
 
-  it("uses the connected server API base for remote file operations", async () => {
-    const fetchMock = vi.fn(async () => response({ content: "remote" }));
-    vi.stubGlobal("fetch", fetchMock);
-    render(
-      <FileManager
-        domain="example.test"
-        initialData={initialData}
-        canWrite
-        apiBase="/api/fleet/servers/server-1/proxy"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
-    await screen.findByRole("dialog", { name: "Edit settings.txt" });
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/fleet/servers/server-1/proxy/api/sites/example.test/sections/file-manager",
-      expect.any(Object),
-    );
-  });
-
   it("confirms a dirty same-origin route change and continues the original link after discard", async () => {
     vi.stubGlobal(
       "fetch",

@@ -34,7 +34,7 @@ Ordinary in-place / Compose deployment does not roll back automatically. Its ret
 
 ## Panel-state recovery
 
-In **Settings → Panel recovery**, verify the current Super Admin password and enter a separate recovery passphrase (at least 16 characters). Store the encrypted download off the host and retain the passphrase separately. The bundle couples configuration with `.env.local` encryption keys; keep them together. Website content/databases, CloudPanel accounts, host services, active browser/API/MCP/Fleet/plugin authorizations, jobs and transient update state are not a host backup.
+In **Settings → Panel recovery**, verify the current Super Admin password and enter a separate recovery passphrase (at least 16 characters). Store the encrypted download off the host and retain the passphrase separately. The bundle couples configuration with `.env.local` encryption keys; keep them together. Website content/databases, CloudPanel accounts, host services, active browser/API/MCP/plugin authorizations, jobs and transient update state are not a host backup.
 
 Validate without changing anything:
 
@@ -48,7 +48,7 @@ Restore only as the panel site user into a **fresh, stopped installation of the 
 node scripts/restore-panel-state.mjs restore /safe/panelavo-recovery.enc /safe/passphrase.txt /fresh/panel-root
 ```
 
-The passphrase file must be a private regular file (mode 600 on Linux); never put the passphrase in command-line arguments. Existing `.data` or `.env.local` makes restore refuse before writing. Preserve any existing installation separately. Restore checks format, authenticated encryption, allowed names, checksums and release version before activation. New files use private permissions. Re-sign in, review host/address/site-root mappings and integration credentials, reconnect AI/Fleet links, then review and re-enable schedules. Encryption keys are retained so included encrypted integration settings can still decrypt. No stale login or machine grant is restored.
+The passphrase file must be a private regular file (mode 600 on Linux); never put the passphrase in command-line arguments. Existing `.data` or `.env.local` makes restore refuse before writing. Preserve any existing installation separately. Restore checks format, authenticated encryption, allowed names, checksums and release version before activation. New files use private permissions. Re-sign in, review host/address/site-root mappings and integration credentials, reconnect AI links, then review and re-enable schedules. Encryption keys are retained so included encrypted integration settings can still decrypt. No stale login or machine grant is restored.
 
 ## Simple core and advanced tools
 
@@ -64,4 +64,4 @@ The transport and authorization contract follows the [official OpenAI MCP guidan
 
 The v1.1.2 public-review package uses `connect.panelavo.cloud` through the same panel process while retaining original panel-host connections. Listing and review preparation are tracked in [PLUGIN-PUBLIC-REVIEW.md](PLUGIN-PUBLIC-REVIEW.md). A prepared portable ZIP, hosted walkthrough, or successful direct transport test does not make the private install link public; the saved public draft still needs its own connection checks, scans, attestations, review, and publication.
 
-A plugin ZIP or successful MCP test alone does not prove a new ChatGPT installation, app-directory acceptance or publication. The private fresh installation and OAuth acceptance are verified above; public review remains separate. No plugin is published or submitted by this release. VPN, Fleet brokerage, public database exposure, rootful migration and selective datastores remain advanced capabilities with their own acceptance requirements.
+A plugin ZIP or successful MCP test alone does not prove a new ChatGPT installation, app-directory acceptance or publication. The private fresh installation and OAuth acceptance are verified above; public review remains separate. No plugin is published or submitted by this release. VPN, public database exposure, rootful migration and selective datastores remain advanced capabilities with their own acceptance requirements.

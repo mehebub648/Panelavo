@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isPublicFleetAddress, parseFleetOrigin } from "./network";
+import { isPublicAddress, parsePublicOrigin } from "./public-origin";
 
-describe("Fleet outbound address policy", () => {
+describe("public origin policy", () => {
   it("accepts only canonical public HTTPS origins on port 443", () => {
-    expect(parseFleetOrigin("https://panel.example.com/")).toBe(
+    expect(parsePublicOrigin("https://panel.example.com/")).toBe(
       "https://panel.example.com",
     );
     for (const value of [
@@ -14,7 +14,7 @@ describe("Fleet outbound address policy", () => {
       "https://127.0.0.1",
       "https://panel.example.com/?next=x",
     ])
-      expect(() => parseFleetOrigin(value)).toThrow(/public HTTPS|port 443/);
+      expect(() => parsePublicOrigin(value)).toThrow(/public HTTPS|port 443/);
   });
 
   it("blocks IPv4 and IPv6 loopback, private, metadata, link-local, multicast, and documentation ranges", () => {
@@ -34,8 +34,8 @@ describe("Fleet outbound address policy", () => {
       "2001:db8::1",
       "::ffff:127.0.0.1",
     ])
-      expect(isPublicFleetAddress(address), address).toBe(false);
-    expect(isPublicFleetAddress("1.1.1.1")).toBe(true);
-    expect(isPublicFleetAddress("2606:4700:4700::1111")).toBe(true);
+      expect(isPublicAddress(address), address).toBe(false);
+    expect(isPublicAddress("1.1.1.1")).toBe(true);
+    expect(isPublicAddress("2606:4700:4700::1111")).toBe(true);
   });
 });

@@ -18,10 +18,6 @@ const notifications = z.object({
   smtp: z.object({ enabled: z.boolean(), host: z.string().trim().max(253), port: z.number().int().min(1).max(65_535), secure: z.boolean(), username: z.string().max(256), from: z.union([z.string().email().max(254), z.literal("")]), to: z.union([z.string().email().max(254), z.literal("")]) }).strict(),
   webhook: z.object({ enabled: z.boolean() }).strict(),
 }).strict();
-const connection = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("rename"), id: z.string().uuid(), nickname: z.string().trim().max(100) }).strict(),
-  z.object({ action: z.literal("disconnect"), id: z.string().uuid(), direction: z.enum(["outgoing", "incoming"]), confirmation: z.literal("DISCONNECT SERVER") }).strict(),
-]);
 const userMutation = z.discriminatedUnion("action", [
   z.object({ action: z.literal("update"), username: z.string().min(1).max(160), role: z.enum(["super-admin", "manager", "admin", "user"]), status: z.boolean(), sites: z.array(z.string().min(1).max(253)).max(500) }).strict(),
   z.object({ action: z.literal("delete"), username: z.string().min(1).max(160) }).strict(),
@@ -39,14 +35,13 @@ const safeVpn = z.discriminatedUnion("action", [
 export const administrationToolDefinitions = [
   { name: "panelavo_list_users", title: "List server users", description: "List non-secret local user identities, roles, status, MFA state and assigned websites. Password, recovery and invitation material is never returned.", schema: z.object({}).strict(), readOnly: true, run: (actor: PanelActor) => getAdministrationUsers(actor) },
   { name: "panelavo_manage_user", title: "Manage a server user", description: "Change a user's role, status or website assignments, or delete the account. Password reset, MFA, recovery and invitations remain browser-only.", schema: userMutation, readOnly: false, destructive: true, run: (actor: PanelActor, input: z.infer<typeof userMutation>) => updateAdministrationUser(actor, input) },
-  { name: "panelavo_get_panel_settings", title: "Read server settings", description: "Read non-secret Panelavo settings, security and monitoring policy, redacted notification status, panel address, and connected panels.", schema: z.object({}).strict(), readOnly: true, run: (actor: PanelActor) => getAdministrationSettings(actor) },
-  { name: "panelavo_update_panel_settings", title: "Update server settings", description: "Change security, monitoring, public update repository, non-secret notification fields, panel address, or rename/disconnect a connected panel. Existing notification secrets are preserved; adding or changing them and connecting a server remain browser-only.", schema: z.object({
+  { name: "panelavo_get_panel_settings", title: "Read server settings", description: "Read non-secret Panelavo settings, security and monitoring policy, redacted notification status and panel address.", schema: z.object({}).strict(), readOnly: true, run: (actor: PanelActor) => getAdministrationSettings(actor) },
+  { name: "panelavo_update_panel_settings", title: "Update server settings", description: "Change security, monitoring, public update repository, non-secret notification fields or panel address. Existing notification secrets are preserved; adding or changing them remains browser-only.", schema: z.object({
     security: security.optional(),
     updateRepository: z.string().max(2048).optional(),
     monitoring: monitoring.optional(),
     notifications: notifications.optional(),
     panelAddress: z.object({ origin: z.string().max(300), confirmation: z.string().max(253) }).strict().optional(),
-    connection: connection.optional(),
   }).strict().refine((value) => Object.values(value).some((item) => item !== undefined), "Choose a setting to update."), readOnly: false, run: (actor: PanelActor, input: Parameters<typeof updateAdministrationSettings>[1]) => updateAdministrationSettings(actor, input) },
   { name: "panelavo_test_notifications", title: "Test server notifications", description: "Send one test through the already configured notification channels without returning or changing their credentials.", schema: z.object({}).strict(), readOnly: false, run: (actor: PanelActor) => testAdministrationNotifications(actor) },
   { name: "panelavo_get_update_status", title: "Check Panelavo updates", description: "Read installed and available Panelavo release status. Set checkRemote to refresh the configured public update channel.", schema: z.object({ checkRemote: z.boolean().default(false) }).strict(), readOnly: true, run: (actor: PanelActor, input: { checkRemote: boolean }) => getAdministrationUpdate(actor, input.checkRemote) },

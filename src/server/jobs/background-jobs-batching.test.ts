@@ -32,8 +32,8 @@ import { listSiteJobs, startBackgroundJob } from "./background-jobs";
 const actor: PanelActor = {
   user: { id: "owner", username: "owner", canCreateSites: true },
   cloudPanel: { cookies: {} },
-  authentication: "fleet",
-  credentialId: "connection",
+  authentication: "session",
+  credentialId: "session-1",
 };
 const input = {
   domain: "site.test",

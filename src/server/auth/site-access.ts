@@ -10,7 +10,7 @@ type UserSession = Awaited<ReturnType<typeof requireUser>>;
 export type PanelActor = {
   user: CloudPanelUser;
   cloudPanel: CloudPanelSession;
-  authentication: "session" | "api-token" | "mcp" | "fleet";
+  authentication: "session" | "api-token" | "mcp";
   credentialId?: string;
 };
 

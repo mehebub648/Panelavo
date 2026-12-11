@@ -69,7 +69,7 @@ function user(panelRole: PanelRole): CloudPanelUser {
   };
 }
 
-describe("Fleet navigation visibility", () => {
+describe("sidebar navigation", () => {
   it("renders the complete local navigation for a Super Admin", () => {
     render(
       <AppShell user={user("super-admin")}>
@@ -113,7 +113,7 @@ describe("Fleet navigation visibility", () => {
     ).toHaveAttribute("aria-haspopup", "menu");
   });
   it.each(["manager", "admin", "user"] as const)(
-    "offers account switching without disclosing Fleet to %s",
+    "offers account switching to %s",
     (role) => {
       render(
         <AppShell user={user(role)}>
@@ -121,24 +121,18 @@ describe("Fleet navigation visibility", () => {
         </AppShell>,
       );
       expect(
-        screen.queryByRole("link", { name: "Fleet" }),
-      ).not.toBeInTheDocument();
-      expect(
         screen.getByRole("button", { name: "Switch server" }),
       ).toHaveAttribute("aria-haspopup", "menu");
       expect(fetch).not.toHaveBeenCalled();
     },
   );
 
-  it("replaces the sidebar profile with switching, without a Fleet page", async () => {
+  it("replaces the sidebar profile with switching", async () => {
     render(
       <AppShell user={user("super-admin")}>
         <p>Content</p>
       </AppShell>,
     );
-    expect(
-      screen.queryByRole("link", { name: "Fleet" }),
-    ).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Switch server" }),
     ).toHaveAttribute("aria-haspopup", "menu");
@@ -147,62 +141,11 @@ describe("Fleet navigation visibility", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("switches servers and points all server navigation at the selected Node", async () => {
-    navigation.pathname = "/servers/node-a";
-    navigation.tab = "resources";
-    render(
-      <AppShell user={user("super-admin")}>
-        <p>Content</p>
-      </AppShell>,
-    );
-    expect(
-      screen.getByRole("button", { name: "Switch server" }),
-    ).toHaveAttribute("aria-haspopup", "menu");
-    expect(screen.getByRole("link", { name: "Websites" })).toHaveAttribute(
-      "href",
-      "/servers/node-a?tab=websites",
-    );
-    expect(screen.getByRole("link", { name: "Users" })).toHaveAttribute(
-      "href",
-      "/servers/node-a?tab=users",
-    );
-    for (const label of [
-      "Websites",
-      "Cloudflare DNS",
-      "AI access",
-      "Resources",
-      "Information",
-      "VPN",
-      "About",
-      "Users",
-      "Audit",
-      "Settings",
-    ])
-      expect(screen.getByRole("link", { name: label })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute(
-      "href",
-      "/servers/node-a?tab=settings",
-    );
-    expect(
-      screen.getByRole("link", { name: "Cloudflare DNS" }),
-    ).toHaveAttribute("href", "/servers/node-a?tab=domains");
-  });
-
-  it("names Cloudflare DNS in the trail locally and on connected servers", () => {
+  it("names Cloudflare DNS in the trail", () => {
     navigation.pathname = "/domains";
-    const local = render(
+    render(
       <AppShell user={user("super-admin")}>
         <p>DNS content</p>
-      </AppShell>,
-    );
-    expect(current()).toHaveTextContent("Cloudflare DNS");
-    local.unmount();
-
-    navigation.pathname = "/servers/node-a";
-    navigation.tab = "domains";
-    render(
-      <AppShell user={user("super-admin")}>
-        <p>Remote DNS content</p>
       </AppShell>,
     );
     expect(current()).toHaveTextContent("Cloudflare DNS");

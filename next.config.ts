@@ -14,6 +14,13 @@ const patchedDomPurify = join(dirname(domPurifyEntry), "purify.es.mjs");
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Fleet's pages were removed; old bookmarks open the dashboard.
+  async redirects() {
+    return [
+      { source: "/fleet/:path*", destination: "/", permanent: false },
+      { source: "/servers/:path*", destination: "/", permanent: false },
+    ];
+  },
   experimental: { serverActions: { bodySizeLimit: "64kb" } },
   webpack(config, { isServer }) {
     if (!isServer) {

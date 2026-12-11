@@ -3,7 +3,6 @@ import { revokeAllUserSessions } from "@/server/auth/session";
 import { cloudRoleFor, setPanelAdmin } from "@/server/auth/panel-roles";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
-import { revokeFleetAuthorizationForUser } from "@/server/fleet/service";
 import { revokeAllMcpConnections } from "@/server/mcp/oauth";
 import { sendNotification } from "@/server/notifications/send";
 import type { CloudPanelUser, PanelRole } from "@/types/cloudpanel";
@@ -38,7 +37,6 @@ export async function managePanelUser(actor: PanelActor, submitted: Record<strin
     await revokeAllUserSessions(target.username);
     await revokeAllMcpConnections(target.id, target.username);
   }
-  if (target) await revokeFleetAuthorizationForUser(target);
   if (panelRole) await setPanelAdmin(username, panelRole === "admin");
   if (action === "delete") await setPanelAdmin(username, false);
   const wasSuperAdmin =

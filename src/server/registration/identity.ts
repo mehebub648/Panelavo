@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AppError } from "@/server/cloudpanel/errors";
-import { isPublicFleetAddress } from "@/server/fleet/network";
+import { isPublicAddress } from "@/server/network/public-origin";
 import { getServerPublicIp } from "@/server/network/server-ip";
 import { getPanelPublicDomain } from "@/server/sites/panel-self";
 import { getOrCreateInstallationId } from "./store";
@@ -32,7 +32,7 @@ export async function getInstallationIdentity() {
     getServerPublicIp(),
     currentVersion(),
   ]);
-  if (!isPublicFleetAddress(publicIp))
+  if (!isPublicAddress(publicIp))
     throw new AppError(
       "INTERNAL_ERROR",
       "This server has no public IP address.",

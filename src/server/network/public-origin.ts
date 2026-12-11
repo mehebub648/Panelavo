@@ -1,34 +1,11 @@
 import { resolve4, resolve6 } from "node:dns/promises";
-import { Agent, request as httpsRequest } from "node:https";
+import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { AppError } from "@/server/cloudpanel/errors";
 
-const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
-const AGENT_IDLE_MS = 5 * 60_000;
-const agents = new Map<string, { agent: Agent; lastUsedAt: number }>();
-
-function pooledAgent(hostname: string, address: string, family: 4 | 6) {
-  const now = Date.now();
-  for (const [key, entry] of agents) {
-    if (now - entry.lastUsedAt <= AGENT_IDLE_MS) continue;
-    entry.agent.destroy();
-    agents.delete(key);
-  }
-  const key = `${hostname}|${family}|${address}`;
-  const existing = agents.get(key);
-  if (existing) {
-    existing.lastUsedAt = now;
-    return existing.agent;
-  }
-  const agent = new Agent({
-    keepAlive: true,
-    maxSockets: 5,
-    maxFreeSockets: 2,
-    timeout: 30_000,
-  });
-  agents.set(key, { agent, lastUsedAt: now });
-  return agent;
-}
+const MAX_RESPONSE_BYTES = 64 * 1024;
+// The panel-address proof is the only request posted to a public origin.
+const POST_PATHS = new Set(["/api/panel-address/proof"]);
 
 function publicIpv4(address: string) {
   const octets = address.split(".").map(Number);
@@ -70,7 +47,8 @@ function publicIpv6(address: string) {
   );
 }
 
-export function isPublicFleetAddress(address: string) {
+/** Globally routable unicast only: no private, loopback, link-local, CGNAT, multicast or documentation ranges. */
+export function isPublicAddress(address: string) {
   const family = isIP(address);
   return family === 4
     ? publicIpv4(address)
@@ -79,7 +57,8 @@ export function isPublicFleetAddress(address: string) {
       : false;
 }
 
-export function parseFleetOrigin(input: string) {
+/** A canonical `https://<dns name>` origin on port 443, or an error. */
+export function parsePublicOrigin(input: string) {
   let url: URL;
   try {
     url = new URL(input.trim());
@@ -103,18 +82,18 @@ export function parseFleetOrigin(input: string) {
   )
     throw new AppError(
       "INVALID_REQUEST",
-      "Fleet panels must use a public HTTPS address on port 443.",
+      "Use a public HTTPS address on port 443.",
       400,
     );
   return `https://${url.hostname.toLowerCase()}`;
 }
 
-export async function resolveFleetOrigin(origin: string) {
-  const url = new URL(parseFleetOrigin(origin));
+export async function resolvePublicOrigin(origin: string) {
+  const url = new URL(parsePublicOrigin(origin));
   if (isIP(url.hostname))
     throw new AppError(
       "INVALID_REQUEST",
-      "Fleet panels must use a DNS hostname with a valid TLS certificate.",
+      "The address must use a DNS hostname with a valid TLS certificate.",
       400,
     );
   let dnsTimer: ReturnType<typeof setTimeout> | undefined;
@@ -143,35 +122,35 @@ export async function resolveFleetOrigin(origin: string) {
   ];
   if (
     !addresses.length ||
-    addresses.some((entry) => !isPublicFleetAddress(entry.address))
+    addresses.some((entry) => !isPublicAddress(entry.address))
   )
     throw new AppError(
       "FORBIDDEN",
-      "The Fleet panel address does not resolve exclusively to public internet addresses.",
+      "The address does not resolve exclusively to public internet addresses.",
       403,
     );
   return { url, addresses };
 }
 
-export async function postFleetJson<T>(
+export async function postPublicJson<T>(
   origin: string,
   path: string,
   body: unknown,
   timeoutMs = 15_000,
 ): Promise<T> {
-  if (!/^\/api\/federation\/v1\/[a-z-]+$/.test(path))
+  if (!POST_PATHS.has(path))
     throw new AppError(
       "INVALID_REQUEST",
-      "The federation endpoint is invalid.",
+      "The endpoint is not allowed.",
       400,
     );
-  const { url, addresses } = await resolveFleetOrigin(origin);
+  const { url, addresses } = await resolvePublicOrigin(origin);
   const selected = addresses[0];
   const payload = Buffer.from(JSON.stringify(body), "utf8");
   if (payload.length > 8 * 1024 * 1024)
     throw new AppError(
       "INVALID_REQUEST",
-      "The federation request is too large.",
+      "The request is too large.",
       413,
     );
   return new Promise<T>((resolve, reject) => {
@@ -184,11 +163,11 @@ export async function postFleetJson<T>(
         method: "POST",
         servername: url.hostname,
         family: selected.family,
-        agent: pooledAgent(url.hostname, selected.address, selected.family),
+        agent: false,
         headers: {
           "content-type": "application/json",
           "content-length": String(payload.length),
-          "user-agent": "Panelavo-Fleet/1",
+          "user-agent": "Panelavo/1",
         },
         lookup: (_hostname, options, callback) => {
           // Node 20+ can request all answers during family auto-selection.
@@ -205,7 +184,7 @@ export async function postFleetJson<T>(
           size += chunk.length;
           if (size > MAX_RESPONSE_BYTES) {
             request.destroy(
-              new Error("The federation response was too large."),
+              new Error("The response was too large."),
             );
             return;
           }

@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   getSecuritySettings: vi.fn(),
   getMonitoringSettings: vi.fn(),
   getNotificationSettings: vi.fn(),
-  listServerConnections: vi.fn(),
   saveNotificationSettings: vi.fn(),
   saveMonitoringSettings: vi.fn(),
   setSecuritySettings: vi.fn(),
@@ -13,15 +12,13 @@ const mocks = vi.hoisted(() => ({
   validateUpdateRepository: vi.fn((value: string) => value),
   getPanelAddressState: vi.fn(),
   changePanelAddress: vi.fn(),
-  manageServerConnections: vi.fn(),
-  parseFleetOrigin: vi.fn((value: string) => value),
+  parsePublicOrigin: vi.fn((value: string) => value),
   sendNotification: vi.fn(),
 }));
 
 vi.mock("@/server/cloudpanel", () => ({ getCloudPanelClient: vi.fn(() => ({ getVpnState: vi.fn(), manageVpn: vi.fn() })) }));
-vi.mock("@/server/fleet/address", () => ({ changePanelAddress: mocks.changePanelAddress }));
-vi.mock("@/server/fleet/connections", () => ({ listServerConnections: mocks.listServerConnections, manageServerConnections: mocks.manageServerConnections }));
-vi.mock("@/server/fleet/network", () => ({ parseFleetOrigin: mocks.parseFleetOrigin }));
+vi.mock("@/server/settings/panel-address", () => ({ changePanelAddress: mocks.changePanelAddress }));
+vi.mock("@/server/network/public-origin", () => ({ parsePublicOrigin: mocks.parsePublicOrigin }));
 vi.mock("@/server/monitoring/store", () => ({
   getMonitoringSettings: mocks.getMonitoringSettings,
   monitoringSettingsSchema: { parse: (value: unknown) => value },
@@ -62,7 +59,6 @@ beforeEach(() => {
   mocks.getSecuritySettings.mockResolvedValue({ sessionLifetimeMinutes: 60, passwordMinLength: 12, requireUppercase: false, requireLowercase: false, requireNumber: false, requireSymbol: false });
   mocks.getMonitoringSettings.mockResolvedValue({ resources: { enabled: true, cpu: 90, memory: 90, disk: 75, consecutiveSamples: 3 }, uptimeFailureSamples: 2, sslEnabled: true, sslDays: 14, updatesEnabled: true });
   mocks.getNotificationSettings.mockResolvedValue(notificationSettings);
-  mocks.listServerConnections.mockResolvedValue({ outgoing: [], incoming: [] });
   mocks.getPanelAddressState.mockReturnValue({ origin: "https://panel.example.test", revision: 1 });
 });
 
@@ -92,12 +88,10 @@ describe("native administration settings", () => {
     });
   });
 
-  it("routes panel-address and connected-panel mutations through their existing validated services", async () => {
+  it("routes panel-address changes through the validated address service", async () => {
     await updateAdministrationSettings(actor, {
       panelAddress: { origin: "https://new-panel.example.test", confirmation: "new-panel.example.test" },
-      connection: { action: "rename", id: "43ac18c4-e183-4e0b-9fcb-e333bb71e171", nickname: "Primary" },
     });
     expect(mocks.changePanelAddress).toHaveBeenCalledWith("https://new-panel.example.test", "https://panel.example.test", actor);
-    expect(mocks.manageServerConnections).toHaveBeenCalledWith(actor, expect.objectContaining({ action: "rename" }));
   });
 });

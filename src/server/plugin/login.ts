@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { parseFleetOrigin } from "@/server/fleet/network";
+import { parsePublicOrigin } from "@/server/network/public-origin";
 import { GROUP_LIFETIME, LOGIN_LIFETIME } from "./config";
 import {
   digest,
@@ -25,7 +25,7 @@ export async function beginServerLogin(
       label: z.string().trim().min(1).max(80),
     })
     .parse(input);
-  const origin = parseFleetOrigin(values.origin);
+  const origin = parsePublicOrigin(values.origin);
   const redirectUri = `${gatewayOrigin}/connect/callback`;
   await pluginTransaction((s) => {
     const group = requireGroup(s, groupId);
