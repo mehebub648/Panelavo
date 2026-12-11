@@ -2,6 +2,8 @@
 declare(strict_types=1);
 
 // Exercise the real site-home path helpers against links a site user could
+// Log reads moved to the site user in v0.1.276 (SITE_LOGS_SCRIPT), so root
+// opens no log file and the log helpers this file once checked are gone.
 // plant in their own home. Needs Linux: it creates symlinks and a FIFO.
 $source = file_get_contents(__DIR__ . '/cloudpanel-bridge.php');
 $start = strpos($source, '// --- Paths inside site homes');
@@ -27,10 +29,7 @@ try {
     file_put_contents("$outside/secret", "root only\n");
     file_put_contents("$home/logs/app.log", "app line\n");
     file_put_contents("$home/logs/nginx/access.log", "GET /\n");
-    symlink("$outside/secret", "$home/logs/link.log");
-    symlink($outside, "$home/logs/escape");
     symlink($outside, "$home/backups/datastores");
-    $fifo = function_exists('posix_mkfifo') && posix_mkfifo("$home/logs/pipe.log", 0600);
 
     // Folders below the home count only when no part of the path is a link.
     check(realDirectoryBelow($home) === $home, 'The home itself is real');
@@ -42,32 +41,6 @@ try {
     check(realDirectoryBelow($home, 'htdocs') === null, 'An htdocs swapped for a link is refused');
     unlink("$home/htdocs");
     rename("$home/htdocs-real", "$home/htdocs");
-
-    // Log files open only as regular files reached without links.
-    $logs = realDirectoryBelow($home, 'logs');
-    check($logs === "$home/logs", 'A real logs folder is accepted');
-    foreach (['app.log', 'nginx/access.log'] as $name) {
-        $handle = openRegularFileBelow($logs, $name, 'rn');
-        check(is_resource($handle), "Regular log $name opens");
-        fclose($handle);
-    }
-    $refused = ['link.log', 'escape/secret', '../outside/secret', 'nginx', 'nginx/../app.log', 'a/b/c', '', '/app.log', "app.log\0"];
-    if ($fifo) $refused[] = 'pipe.log';
-    foreach ($refused as $name) {
-        $handle = openRegularFileBelow($logs, $name, 'r+n');
-        check($handle === null, 'Refused log name: ' . json_encode($name));
-    }
-    check(file_get_contents("$outside/secret") === "root only\n", 'Nothing outside the home was changed');
-
-    // Clearing truncates the opened log and nothing else.
-    $handle = openRegularFileBelow($logs, 'app.log', 'r+n');
-    ftruncate($handle, 0);
-    fclose($handle);
-    clearstatcache();
-    check(filesize("$home/logs/app.log") === 0, 'Clearing truncates the log');
-
-    // The listing shows regular files only, never through links.
-    check(logFileNames($logs) === ['app.log', 'nginx/access.log'], 'Log listing: ' . json_encode(logFileNames($logs)));
 
     // A pinned command runs only in the folder it was meant for.
     $run = static function (array $command, string $cwd): array {

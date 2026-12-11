@@ -81,6 +81,10 @@ jobs:
           php scripts/test-site-sections.php
           php scripts/test-site-home-links.php
           php scripts/test-file-manager.php
+          php scripts/test-operation-structure.php
+          php scripts/test-deployment-verification.php
+          php scripts/test-domain-config.php
+          php scripts/test-vpn-firewall.php
           php scripts/cloudpanel-bridge.php --self-test-ports
           php scripts/cloudpanel-bridge.php --self-test-scaffold
           php scripts/cloudpanel-bridge.php --self-test-env
@@ -89,6 +93,13 @@ jobs:
           php scripts/cloudpanel-bridge.php --self-test-backups
           php scripts/cloudpanel-bridge.php --self-test-operations
           php scripts/cloudpanel-bridge.php --self-test-daemon
+          php scripts/cloudpanel-bridge.php --self-test-logs
+          php scripts/cloudpanel-bridge.php --self-test-cron
+          php scripts/cloudpanel-bridge.php --self-test-dump-signing
+          php scripts/cloudpanel-bridge.php --self-test-rootless
+          php scripts/cloudpanel-bridge.php --self-test-vpn
+          php scripts/cloudpanel-bridge.php --self-test-account-ssh
+          php scripts/cloudpanel-bridge.php --self-test-php-port
 
       - name: Validate shell syntax
         run: bash -n setup.sh scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-self-update.sh scripts/test-self-update-recovery.sh scripts/verify-broker-contract.sh
