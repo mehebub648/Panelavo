@@ -1611,6 +1611,12 @@ function exportDatabaseIntoSnapshot(Site $site, string $snapshot, string $name):
 function importSnapshotDatabase(Site $site, string $snapshot, array $payload, string $label): void
 {
     $name = (string) $payload['name'];
+    // Recovery reapplies every database in the journal, so the ownership check
+    // that restore does up front must hold here as well: a database deleted
+    // since the backup may now belong to another site.
+    if (!in_array($name, siteDatabaseNames($site), true)) {
+        throw new RuntimeException($label . ' skipped "' . $name . '": the website no longer owns that database.');
+    }
     $folder = privateDumpFolder();
     try {
         $file = $folder . '/' . $name . '.sql.gz';
@@ -2226,9 +2232,13 @@ function recoverBackupRestore(Site $site, array $operation): array
     } elseif (!$rootExisted && $scope !== 'databases') {
         $stages['files'] = static fn() => exactRestoreFiles($site, $root, false, null);
     }
+    // Like restore, recovery skips databases the website no longer owns; the
+    // import itself refuses them too (importSnapshotDatabase).
+    $ownedDatabases = siteDatabaseNames($site);
     foreach ($payloads as $payload) {
         if (($payload['kind'] ?? null) !== 'database') continue;
         $name = (string) ($payload['name'] ?? '');
+        if (!in_array($name, $ownedDatabases, true)) continue;
         $stages['database:' . $name] = static fn() => importSnapshotDatabase($site, $id, $payload, 'Database recovery');
     }
 
@@ -7170,9 +7180,68 @@ function rotateDatabaseUserPassword($manager, Site $site, array $operation): arr
     $previous = (string) $account->getDecryptedPassword();
     // Mixed case, a digit and a symbol, so a password-strength policy on the
     // database server accepts it.
+    $password = strongRandomPassword();
+    setDatabaseUserPassword($manager, $database, $account, $password, $previous);
+    return ['user' => $userName, 'password' => $password];
+}
+
+/** A random password with mixed case, a digit and a symbol, so strength policies accept it. */
+function strongRandomPassword(): string
+{
     do {
         $password = databaseGatewayRandomPassword();
     } while (preg_match('/^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)(?=.*[-_])/', $password) !== 1);
+    return $password;
+}
+
+/**
+ * Stores a CloudPanel user's password hash directly, with the same hashing
+ * algorithm as the account's current hash, so the password never appears on a
+ * command line.
+ */
+function setPanelUserPassword($manager, string $username, string $password): void
+{
+    $target = $manager->getRepository(User::class)->findOneBy(['userName' => $username]);
+    if (!$target) respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'That user does not exist.']);
+    $current = (string) $target->getPassword();
+    $info = password_get_info($current);
+    $algorithm = in_array($info['algo'] ?? null, [PASSWORD_BCRYPT, PASSWORD_ARGON2I, PASSWORD_ARGON2ID], true) ? $info['algo'] : PASSWORD_BCRYPT;
+    $hash = password_hash($password, $algorithm, is_array($info['options'] ?? null) ? $info['options'] : []);
+    if (!is_string($hash) || !password_verify($password, $hash)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The password could not be hashed.']);
+    }
+    $target->setPassword($hash);
+    $manager->flush();
+}
+
+/** Sets a Unix account's password through chpasswd on standard input. */
+function setUnixPassword(string $username, string $password): bool
+{
+    $identity = function_exists('posix_getpwnam') ? posix_getpwnam($username) : false;
+    if (preg_match('/^[A-Za-z_][A-Za-z0-9._-]{0,63}$/', $username) !== 1 || !is_array($identity) || (int) $identity['uid'] < 1000
+        || preg_match('/[\x00-\x1f\x7f]/', $password)) {
+        return false;
+    }
+    $chpasswd = is_executable('/usr/sbin/chpasswd') ? '/usr/sbin/chpasswd' : '/sbin/chpasswd';
+    $process = proc_open([$chpasswd], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) return false;
+    fwrite($pipes[0], $username . ':' . $password . "\n");
+    fclose($pipes[0]);
+    stream_get_contents($pipes[1]);
+    stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    return proc_close($process) === 0;
+}
+
+/**
+ * Sets a database user's password with ALTER USER over the server
+ * connection, never on a command line, and stores it in CloudPanel. $previous
+ * is put back on the server when CloudPanel cannot store the new one.
+ */
+function setDatabaseUserPassword($manager, $database, $account, string $password, string $previous): void
+{
+    $userName = (string) $account->getUserName();
     try {
         $connection = (new DatabaseConnection($database->getDatabaseServer()))->connect(10);
         $plugin = (string) $connection->fetchOne("SELECT plugin FROM mysql.user WHERE user = ? AND host = '%'", [$userName]);
@@ -7205,7 +7274,6 @@ function rotateDatabaseUserPassword($manager, Site $site, array $operation): arr
         } catch (Throwable) {}
         throw new RuntimeException('The new password could not be saved in CloudPanel, so the previous password was put back.', 0, $error);
     }
-    return ['user' => $userName, 'password' => $password];
 }
 
 /** A dump path relative to the site home: a .sql or .sql.gz file with no empty, "." or ".." parts. */
@@ -7234,7 +7302,7 @@ function importDatabaseDump(Site $site, array $operation): array
     if (!in_array($name, siteDatabaseNames($site), true)) respond(['ok' => false, 'code' => 'FORBIDDEN']);
     $home = realSiteDirectory($site);
     if ($home === null) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
     // Root never opens the file: the site user checks it here and the mysql
     // client, also running as the site user, reads it.
@@ -9274,7 +9342,7 @@ function deploymentEvent(array $event): void
 
 function deploymentSiteLock(Site $site)
 {
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
     return $lock;
 }
@@ -9818,7 +9886,7 @@ function manageArtifactRelease(Site $site, User $user, array $operation): array
         || realDirectoryBelow($paths['base'], substr($paths['releases'], strlen($paths['base']) + 1)) !== $paths['releases']) {
         respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
     }
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
     try {
         if ($action === 'deploy') {
@@ -9945,7 +10013,7 @@ function manageSiteRecovery(Site $site, User $user, array $operation): array
     if ($action === 'recover-rootless-migration' && $user->getRole() !== User::ROLE_ADMIN) {
         respond(['ok' => false, 'code' => 'FORBIDDEN']);
     }
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
     $startedAt = gmdate(DATE_ATOM);
     try {
@@ -10205,7 +10273,7 @@ function createLanceSnapshot(Site $site, User $user, array $paths, array $operat
     // The snapshot folder belongs to the site user, who creates, fills,
     // describes and activates it.
     if (!siteUserRun($site, ['/usr/bin/mkdir', '-m', '0700', '--', $partial])) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { removeAsSiteUser($site, $partial); respond(['ok' => false, 'code' => 'OPERATION_BUSY']); }
     try {
         $stopped = executeOperationSteps($site, $compose['stop']);
@@ -10346,7 +10414,7 @@ function restoreLanceSnapshot(Site $site, User $user, array $paths, array $opera
         $remove($stagingName); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'A staged LanceDB table failed structural validation: ' . $name]);
     }
     prepareLanceRestoreOwnership($site, $datastore, $staging, $selected);
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { $remove($stagingName); respond(['ok' => false, 'code' => 'OPERATION_BUSY']); }
     $rollback = [];
     $undo = static function () use (&$rollback, $move, $remove, $datastore): void {
@@ -12226,7 +12294,7 @@ function vpnStatus(): array
 
 function vpnManage(array $operation): array
 {
-    $lock = @fopen('/var/lock/panelavo-vpn.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-vpn.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) throw new VpnOperationException('OPERATION_BUSY', 'Another VPN change is already running.');
     try {
         $action = (string) ($operation['action'] ?? '');
@@ -12704,7 +12772,7 @@ try {
         $site = $manager->getRepository(Site::class)->findOneBy(['domainName' => $domain]);
         if (!$site instanceof Site) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
         ensureSiteProjectAccess($site);
-        $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+        $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
         if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
         $id = (string) ($input['id'] ?? '');
         if (($input['action'] ?? '') === 'stage-backup') {
@@ -12722,7 +12790,7 @@ try {
         $slot = (string) ($input['slot'] ?? '');
         if (preg_match('/^\d{4}-\d{2}-\d{2}(?:-w[0-6])?$/', $slot) !== 1) invalidBrokerRequest();
         ensureSiteProjectAccess($site);
-        $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+        $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
         if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
         $note = 'Scheduled backup ' . $slot;
         $existing = reusableScheduledBackup(
@@ -12872,18 +12940,23 @@ try {
             $siteDomains = [];
             foreach ($sites as $domain) $siteDomains[] = brokerDomainValue($domain);
             if ($role === 'user' && !$siteDomains) invalidBrokerRequest();
-            finishClpctl(runClpctl([
+            // Command lines are readable by every local user, so clpctl gets a
+            // random throwaway password and the real one is stored afterwards.
+            $addResult = runClpctl([
                 'user:add',
                 '--userName=' . $targetUsername,
                 '--email=' . $email,
                 '--firstName=' . $firstName,
                 '--lastName=' . $lastName,
-                '--password=' . $password,
+                '--password=' . strongRandomPassword(),
                 '--role=' . $role,
                 '--sites=' . implode(',', array_values(array_unique($siteDomains))),
                 '--timezone=' . $timezone,
                 '--status=1',
-            ]));
+            ]);
+            if ($addResult['code'] !== 0) finishClpctl($addResult);
+            setPanelUserPassword($manager, $targetUsername, $password);
+            finishClpctl($addResult);
 
         case 'clpctl-user-reset-password':
             $targetUsername = strtolower(brokerString($input, 'targetUsername', 2, 64, '/^[A-Za-z0-9._-]+$/'));
@@ -12892,11 +12965,8 @@ try {
                 && !($selfService && strtolower((string) $user->getUserName()) === $targetUsername)) {
                 respond(['ok' => false, 'code' => 'FORBIDDEN']);
             }
-            finishClpctl(runClpctl([
-                'user:reset:password',
-                '--userName=' . $targetUsername,
-                '--password=' . brokerPassword($input['password'] ?? null),
-            ]));
+            setPanelUserPassword($manager, $targetUsername, brokerPassword($input['password'] ?? null));
+            respond(['ok' => true]);
 
         case 'clpctl-user-delete':
             if ($user->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);
@@ -12923,7 +12993,7 @@ try {
             if (!in_array($user->getRole(), [User::ROLE_ADMIN, User::ROLE_SITE_MANAGER], true) && !$panelAdmin) {
                 respond(['ok' => false, 'code' => 'FORBIDDEN']);
             }
-            $creationLock = fopen('/var/lock/panelavo-site-create.lock', 'c');
+            $creationLock = fopen(panelavoRuntimeDir() . '/panelavo-site-create.lock', 'c');
             if (!$creationLock || !flock($creationLock, LOCK_EX | LOCK_NB)) {
                 respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
             }
@@ -12965,8 +13035,11 @@ try {
                 'site:add:' . $type,
                 '--domainName=' . $domain,
                 '--siteUser=' . $siteUser,
-                '--siteUserPassword=' . brokerPassword($siteInput['siteUserPassword'] ?? null),
+                // A throwaway on the command line; the real password is set
+                // with chpasswd on standard input once the user exists.
+                '--siteUserPassword=' . strongRandomPassword(),
             ];
+            $siteUserPassword = brokerPassword($siteInput['siteUserPassword'] ?? null);
             if ($type === 'php') {
                 $template = $siteInput['vhostTemplate'] ?? null;
                 if (!is_string($template) || preg_match('/^[A-Za-z0-9 ._-]{1,100}$/', $template) !== 1) invalidBrokerRequest();
@@ -12997,8 +13070,11 @@ try {
             if (!$createdSite instanceof Site) {
                 respond(['ok' => false, 'code' => 'CLPCTL_FAILED', 'message' => 'The created website record could not be loaded.']);
             }
+            $passwordSet = setUnixPassword((string) $createdSite->getUser(), $siteUserPassword);
             captureFreshSiteScaffold($createdSite);
-            respond(['ok' => true, 'site' => publicSite($createdSite)]);
+            respond(['ok' => true, 'site' => publicSite($createdSite)] + ($passwordSet ? [] : [
+                'warning' => 'The website was created, but its site user password could not be set. Set a new one from SSH/FTP.',
+            ]));
 
         case 'clpctl-site-delete':
             $domain = brokerDomainValue($input['domain'] ?? null);
@@ -13022,13 +13098,32 @@ try {
             requireSiteWriter($manager, $user, $domain, ($input['panelAdmin'] ?? false) === true);
             $databaseName = brokerString($input, 'databaseName', 2, 50, '/^[A-Za-z][A-Za-z0-9-]+$/');
             $databaseUsername = brokerString($input, 'databaseUsername', 2, 50, '/^[A-Za-z][A-Za-z0-9-]+$/');
-            finishClpctl(runClpctl([
+            $databasePassword = brokerPassword($input['password'] ?? null);
+            $throwaway = strongRandomPassword();
+            $dbResult = runClpctl([
                 'db:add',
                 '--domainName=' . $domain,
                 '--databaseName=' . $databaseName,
                 '--databaseUserName=' . $databaseUsername,
-                '--databaseUserPassword=' . brokerPassword($input['password'] ?? null),
-            ]));
+                '--databaseUserPassword=' . $throwaway,
+            ]);
+            if ($dbResult['code'] !== 0) finishClpctl($dbResult);
+            // The real password never appears on a command line.
+            $manager->clear();
+            $createdDatabase = databaseGatewayDatabase(requireSiteWriter($manager, $user, $domain, ($input['panelAdmin'] ?? false) === true), $databaseName);
+            $databaseAccount = null;
+            foreach ($createdDatabase ? $createdDatabase->getUsers()->toArray() : [] as $candidate) {
+                if ((string) $candidate->getUserName() === $databaseUsername) $databaseAccount = $candidate;
+            }
+            if (!$createdDatabase || !$databaseAccount) {
+                respond(['ok' => false, 'code' => 'CLPCTL_FAILED', 'message' => 'The database was created, but its user could not be loaded to set the password. Rotate the password from Databases.']);
+            }
+            try {
+                setDatabaseUserPassword($manager, $createdDatabase, $databaseAccount, $databasePassword, $throwaway);
+            } catch (Throwable $error) {
+                respond(['ok' => false, 'code' => 'CLPCTL_FAILED', 'message' => 'The database was created, but its password could not be set: ' . $error->getMessage() . ' Rotate the password from Databases.']);
+            }
+            finishClpctl($dbResult);
 
         case 'clpctl-db-delete':
             $domain = brokerDomainValue($input['domain'] ?? null);
@@ -13611,8 +13706,8 @@ try {
                     $selfService = $socketFix || in_array($fix, ['initialize-rootless-runtime', 'align-application-port'], true);
                     if (!$selfService && $user->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);
                     $lockPath = $selfService
-                        ? '/var/lock/panelavo-operations-' . $site->getUser() . '.lock'
-                        : '/var/lock/panelavo-host-fix.lock';
+                        ? panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock'
+                        : panelavoRuntimeDir() . '/panelavo-host-fix.lock';
                     $runner = static function () use ($site, $user, $fix, $socketFix, $operation, &$results): void {
                         if ($socketFix) changeRootlessSocketAccess($site, $user, $fix, (string) ($operation['socketRequest'] ?? ''), $results);
                         else executeFix($site, $fix, $results);
@@ -13642,7 +13737,7 @@ try {
                 $migrationCommands = ['prepare-rootless-migration', 'cutover-rootless-migration', 'recover-rootless-migration'];
                 if ($action === 'run' && in_array((string) ($operation['command'] ?? ''), $migrationCommands, true)) {
                     if ($user->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);
-                    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+                    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
                     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
                     $startedAt = gmdate(DATE_ATOM);
                     try {
@@ -13747,7 +13842,7 @@ try {
                 // to keep two heavy jobs from overlapping on one site. respond()
                 // exits, so the advisory lock is released when the bridge process
                 // ends — a crashed run can never wedge the site.
-                $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+                $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
                 if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
                 if ($action === 'create') respond(['ok' => true, 'data' => createBackup($site, $operation)]);
                 if ($action === 'delete') {
