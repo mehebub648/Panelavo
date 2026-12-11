@@ -11,7 +11,7 @@ Panelavo is a Next.js 15 companion UI for a local CloudPanel installation. Cloud
 - `src/server/auth`: authentication, authorization, and sessions.
 - `src/server/mcp`: personal bearer tokens, same-origin OAuth, remote Streamable HTTP MCP, and role-aware website tools.
 - `src/server/updates` and `scripts/self-update.sh`: staged, non-root panel updates.
-- `scripts/cloudpanel-bridge.php`: allow-listed local Symfony/Doctrine bridge for CloudPanel reads and narrowly mapped site-management actions.
+- `scripts/cloudpanel-bridge.php`: allow-listed local Symfony/Doctrine bridge for CloudPanel reads and narrowly mapped site-management actions. `--daemon` runs it as the long-lived broker (`panelavo-broker.service`, fork per request on `/run/panelavo-broker/broker.sock`); `src/server/cloudpanel/broker-socket.ts` is its client, with the one-shot `sudo` broker as fallback. Both run one request path: never add daemon-only actions or let anyone but root and the panel user open the socket.
 - `setup.sh`: root provisioning for supported Debian/Ubuntu servers.
 - `.data`: runtime state and secrets; never commit or delete during deployment.
 

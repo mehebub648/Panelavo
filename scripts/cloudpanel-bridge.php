@@ -35,6 +35,14 @@ use Symfony\Component\Dotenv\Dotenv;
 const CLOUDPANEL_ROOT = '/home/clp/htdocs/app/files';
 const PANELAVO_BROKER_PROTOCOL_VERSION = 39;
 const PANELAVO_BROKER_MAX_INPUT_BYTES = 100663296;
+const PANELAVO_BROKER_INSTALLED_PATH = '/usr/local/libexec/panelavo/cloudpanel-bridge.php';
+const PANELAVO_BROKER_SOCKET = '/run/panelavo-broker/broker.sock';
+// The long-lived broker runs at most this many requests at once (later ones
+// wait in the socket backlog) and ends a worker after this many seconds, above
+// the panel's 120-second limit for the calls it sends there.
+const PANELAVO_BROKER_WORKERS = 8;
+const PANELAVO_BROKER_WORKER_SECONDS = 150;
+const PANELAVO_BROKER_READ_SECONDS = 10;
 const PANELAVO_OPERATION_ROOT = '/var/lib/panelavo/operations';
 const PANELAVO_OPERATION_MAX_RESULT_BYTES = 1048576;
 const PANELAVO_CLOUD_SSH_KEYS = '/etc/ssh/panelavo-cloud-keys/authorized_keys';
@@ -75,6 +83,8 @@ function respond(array $value, int $status = 0): never
     // Command output (terminal, cron runs, logs) may hold invalid UTF-8;
     // replace those bytes rather than fail the whole response.
     echo json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), PHP_EOL;
+    // The caller of a long-lived broker worker cannot see its exit status.
+    if (defined('PANELAVO_BROKER_WORKER')) echo 'PANELAVO_EXIT ', $status, PHP_EOL;
     exit($status);
 }
 
@@ -12337,6 +12347,248 @@ function brokerDirectWrapperDenied(): bool
     return $result['code'] !== 0;
 }
 
+/**
+ * The installed bridge and its folder, checked as the sudo wrapper checks them:
+ * root-owned, not writable by group or others, no links. Returns an identity
+ * that changes when a new bridge is installed, or null when either is invalid.
+ */
+function brokerInstallationIdentity(string $bridge): ?string
+{
+    clearstatcache();
+    $folder = @lstat(dirname($bridge));
+    $file = @lstat($bridge);
+    if (!is_array($folder) || !is_array($file)
+        || ($folder['mode'] & 0170000) !== 0040000 || (int) $folder['uid'] !== 0 || (int) $folder['gid'] !== 0
+        || !in_array($folder['mode'] & 07777, [0755, 0555], true)
+        || ($file['mode'] & 0170000) !== 0100000 || (int) $file['uid'] !== 0 || (int) $file['gid'] !== 0
+        || !in_array($file['mode'] & 07777, [0644, 0444], true)) return null;
+    return implode(':', [$file['dev'], $file['ino'], $file['size'], $file['mtime'], $file['ctime']]);
+}
+
+/**
+ * Long-lived broker (panelavo-broker.service). Boots CloudPanel once, then
+ * forks one worker per connection, so every request starts from the same
+ * freshly booted state and nothing carries over between requests. Only root
+ * and the panel user can open its socket: the callers the sudo rule admits.
+ * It stops (and systemd starts it again) when the bridge or CloudPanel changes.
+ * Returns only in a worker, with the raw request and the booted kernel, for
+ * the normal broker path; the parent never returns.
+ */
+function runBrokerDaemon(): array
+{
+    if (!function_exists('pcntl_fork') || !function_exists('posix_geteuid') || posix_geteuid() !== 0
+        || getenv('PANELAVO_BROKER') !== '1' || __FILE__ !== PANELAVO_BROKER_INSTALLED_PATH) exit(77);
+    $identity = brokerInstallationIdentity(PANELAVO_BROKER_INSTALLED_PATH);
+    $user = (string) getenv('PANELAVO_PANEL_USER');
+    $account = preg_match('/^[a-z_][a-z0-9_-]{0,31}$/', $user) === 1 ? posix_getpwnam($user) : false;
+    if ($identity === null || !is_array($account) || (int) $account['uid'] < 1) exit(78);
+    // The sudo wrapper passes its caller's identity; here it is the panel user.
+    putenv('PANELAVO_CALLER_UID=' . (int) $account['uid']);
+    putenv('PANELAVO_CALLER_GID=' . (int) $account['gid']);
+    require CLOUDPANEL_ROOT . '/vendor/autoload.php';
+    (new Dotenv())->bootEnv(CLOUDPANEL_ROOT . '/.env');
+    $kernel = new Kernel($_SERVER['APP_ENV'] ?? 'prod', false);
+    $kernel->boot();
+    $doctrine = $kernel->getContainer()->get('doctrine');
+    try {
+        $doctrine->getManager()->getMetadataFactory()->getAllMetadata();
+    } catch (Throwable) {
+        // Workers then load entity metadata on demand.
+    }
+    // Workers open their own database connections: never share one across fork().
+    foreach ($doctrine->getConnections() as $connection) $connection->close();
+    $setfacl = findSiteTool('/root', 'setfacl', true);
+    $server = $setfacl === null ? null
+        : brokerDaemonListen(PANELAVO_BROKER_SOCKET, [$setfacl, '-m', 'u:' . (int) $account['uid'] . ':rw']);
+    if ($server === null) exit(71);
+    // Restart after a CloudPanel update too, so workers never mix the loaded
+    // code with newly installed files.
+    $cloudPanel = static function (): string {
+        $stat = @stat(CLOUDPANEL_ROOT . '/vendor/composer/installed.json');
+        return is_array($stat) ? implode(':', [$stat['ino'], $stat['size'], $stat['mtime']]) : '-';
+    };
+    $cloudPanelVersion = $cloudPanel();
+    return brokerDaemonServe($server, PANELAVO_BROKER_SOCKET, PANELAVO_BROKER_WORKERS,
+        static fn(): bool => brokerInstallationIdentity(PANELAVO_BROKER_INSTALLED_PATH) === $identity
+            && $cloudPanel() === $cloudPanelVersion, $kernel);
+}
+
+/**
+ * Listens on a socket created private to its owner (mode 0600) in a folder
+ * that owner holds and nobody else can write, then runs $grant (an ACL
+ * command) on it.
+ */
+function brokerDaemonListen(string $socket, ?array $grant)
+{
+    $folder = @lstat(dirname($socket));
+    if (!is_array($folder) || ($folder['mode'] & 0170000) !== 0040000 || (int) $folder['uid'] !== posix_geteuid()
+        || ($folder['mode'] & 0022) !== 0) return null;
+    if (file_exists($socket) || is_link($socket)) @unlink($socket);
+    $previous = umask(0177);
+    $server = @stream_socket_server('unix://' . $socket, $errorCode, $errorMessage);
+    umask($previous);
+    if ($server === false) return null;
+    if ($grant !== null && resourceCommand(array_merge($grant, [$socket]), 5)['code'] !== 0) {
+        fclose($server);
+        @unlink($socket);
+        return null;
+    }
+    return $server;
+}
+
+/**
+ * Accepts connections and forks a worker for each, at most $limit at a time.
+ * Returns in a worker: [request, kernel]. The parent stops on SIGTERM, SIGINT
+ * or SIGHUP, or once $current() reports a new installation, then removes its
+ * socket and exits; running workers finish their requests.
+ */
+function brokerDaemonServe($server, string $socket, int $limit, callable $current, $kernel): array
+{
+    $stop = false;
+    foreach ([SIGTERM, SIGINT, SIGHUP] as $signal) {
+        pcntl_signal($signal, static function () use (&$stop): void { $stop = true; });
+    }
+    $listening = @stat($socket);
+    $workers = [];
+    while (true) {
+        pcntl_signal_dispatch();
+        while (($pid = pcntl_waitpid(-1, $status, WNOHANG)) > 0) unset($workers[$pid]);
+        if ($stop || !$current()) break;
+        if (count($workers) >= $limit) {
+            usleep(20000);
+            continue;
+        }
+        $connection = @stream_socket_accept($server, 1.0);
+        if ($connection === false) continue;
+        $pid = pcntl_fork();
+        if ($pid === 0) return brokerDaemonWorker($server, $connection, $kernel);
+        fclose($connection);
+        if ($pid > 0) $workers[$pid] = true;
+    }
+    fclose($server);
+    $now = @stat($socket);
+    if (is_array($listening) && is_array($now) && $now['ino'] === $listening['ino']) @unlink($socket);
+    exit(0);
+}
+
+/** A forked worker: reads its request and sends everything it prints to the connection. */
+function brokerDaemonWorker($server, $connection, $kernel): array
+{
+    fclose($server);
+    foreach ([SIGTERM, SIGINT, SIGHUP] as $signal) pcntl_signal($signal, SIG_DFL);
+    // A worker holds a slot until it exits: end one that runs too long.
+    pcntl_alarm(PANELAVO_BROKER_WORKER_SECONDS);
+    // Workers must not share the parent's random state.
+    mt_srand(random_int(0, PHP_INT_MAX));
+    stream_set_timeout($connection, PANELAVO_BROKER_READ_SECONDS);
+    $request = '';
+    while (strlen($request) <= PANELAVO_BROKER_MAX_INPUT_BYTES && !feof($connection)) {
+        $chunk = fread($connection, 1048576);
+        if (!is_string($chunk) || ($chunk === '' && (stream_get_meta_data($connection)['timed_out'] ?? false))) break;
+        $request .= $chunk;
+    }
+    define('PANELAVO_BROKER_WORKER', true);
+    ob_start(static function (string $buffer) use ($connection): string {
+        while ($buffer !== '') {
+            $written = @fwrite($connection, $buffer);
+            if (!is_int($written) || $written < 1) break;
+            $buffer = substr($buffer, $written);
+        }
+        return '';
+    }, 65536);
+    return [$request, $kernel];
+}
+
+/** Runs the long-lived broker loop on a private temporary socket. */
+function runBrokerDaemonSelfTest(): never
+{
+    if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
+        echo "Long-lived broker self-test skipped: pcntl and posix are not available.\n";
+        exit(0);
+    }
+    pcntl_alarm(60);
+    $folder = sys_get_temp_dir() . '/panelavo-broker-test-' . bin2hex(random_bytes(6));
+    $socket = $folder . '/broker.sock';
+    $flag = $folder . '/installed';
+    // A daemon left behind exits within a second once this process is gone.
+    $fail = static function (string $step) use ($folder, $socket, $flag): never {
+        @unlink($socket);
+        @unlink($flag);
+        @rmdir($folder);
+        fwrite(STDERR, 'Long-lived broker self-test failed: ' . $step . PHP_EOL);
+        exit(1);
+    };
+    if (!@mkdir($folder, 0700)) $fail('temporary folder');
+    $start = static function () use ($socket, $flag, $fail): int {
+        $server = brokerDaemonListen($socket, null);
+        if ($server === null || (fileperms($socket) & 0777) !== 0600) $fail('listen');
+        $tester = getmypid();
+        $daemon = pcntl_fork();
+        if ($daemon === -1) $fail('fork');
+        if ($daemon === 0) {
+            [$request] = brokerDaemonServe($server, $socket, 2,
+                static fn(): bool => !file_exists($flag) && posix_getppid() === $tester, null);
+            // A worker: answer as the broker path would.
+            $input = json_decode((string) $request, true);
+            if (!is_array($input)) respond(['ok' => false, 'code' => 'INVALID_REQUEST'], 2);
+            usleep((int) ($input['sleepMs'] ?? 0) * 1000);
+            respond(['ok' => true, 'data' => ['echo' => $input['echo'] ?? null, 'pid' => getmypid()]], (int) ($input['status'] ?? 0));
+        }
+        fclose($server);
+        return $daemon;
+    };
+    $send = static function (string $payload) use ($socket, $fail) {
+        $client = @stream_socket_client('unix://' . $socket, $errorCode, $errorMessage, 5);
+        if ($client === false) $fail('connect');
+        stream_set_timeout($client, 20);
+        fwrite($client, $payload);
+        stream_socket_shutdown($client, STREAM_SHUT_WR);
+        return $client;
+    };
+    $reply = static function ($client) use ($fail): array {
+        $output = (string) stream_get_contents($client);
+        fclose($client);
+        if (preg_match('/\A(\{.*\})\nPANELAVO_EXIT (\d+)\n\z/s', $output, $match) !== 1) $fail('reply framing');
+        return [json_decode($match[1], true), (int) $match[2]];
+    };
+    $daemon = $start();
+    [$value, $status] = $reply($send('{"echo":"hello"}'));
+    if ($status !== 0 || ($value['data']['echo'] ?? null) !== 'hello') $fail('plain request');
+    [$value, $status] = $reply($send('{"status":2}'));
+    if ($status !== 2 || ($value['ok'] ?? null) !== true) $fail('exit status');
+    [$value, $status] = $reply($send('not json'));
+    if ($status !== 2 || ($value['code'] ?? null) !== 'INVALID_REQUEST') $fail('invalid request');
+    $large = str_repeat('panelavo', 40000);
+    [$value, $status] = $reply($send((string) json_encode(['echo' => $large])));
+    if ($status !== 0 || ($value['data']['echo'] ?? null) !== $large) $fail('large reply');
+    // Three slow requests on two workers: the third waits for a free worker.
+    $began = microtime(true);
+    $clients = [];
+    for ($index = 0; $index < 3; $index++) $clients[] = $send('{"sleepMs":300}');
+    $pids = [];
+    foreach ($clients as $client) {
+        [$value, $status] = $reply($client);
+        if ($status !== 0) $fail('concurrent request');
+        $pids[] = $value['data']['pid'] ?? 0;
+    }
+    if (count(array_unique($pids)) !== 3 || microtime(true) - $began < 0.55) $fail('worker limit');
+    // A new installation stops the daemon, which removes its socket.
+    touch($flag);
+    pcntl_waitpid($daemon, $exit);
+    if (!pcntl_wifexited($exit) || pcntl_wexitstatus($exit) !== 0 || file_exists($socket)) $fail('stop on a new installation');
+    unlink($flag);
+    $daemon = $start();
+    // One answered request shows the daemon is serving, with its handlers set.
+    [$value] = $reply($send('{"echo":"ready"}'));
+    if (($value['data']['echo'] ?? null) !== 'ready') $fail('restart');
+    posix_kill($daemon, SIGTERM);
+    pcntl_waitpid($daemon, $exit);
+    if (!pcntl_wifexited($exit) || pcntl_wexitstatus($exit) !== 0 || file_exists($socket)) $fail('stop on SIGTERM');
+    rmdir($folder);
+    echo "Long-lived broker self-test passed.\n";
+    exit(0);
+}
+
 // Fixed root-only systemd lifecycle hook. Never accepts a command or host path.
 if (($argv[1] ?? '') === '--vpn-docker-firewall') {
     if (!function_exists('posix_geteuid') || posix_geteuid() !== 0 || count($argv) !== 3
@@ -12360,6 +12612,7 @@ if (($argv[1] ?? '') === '--self-test-endpoints') runEndpointSelfTest();
 if (($argv[1] ?? '') === '--self-test-vpn') runVpnSelfTest();
 if (($argv[1] ?? '') === '--self-test-account-ssh') runAccountSshSelfTest();
 if (($argv[1] ?? '') === '--self-test-operations') runDurableOperationSelfTest();
+if (($argv[1] ?? '') === '--self-test-daemon') runBrokerDaemonSelfTest();
 if (($argv[1] ?? '') === '--self-test-php-port') {
     foreach ([[[19001, 19000], 19002], [[20000, 20001], 20002], [[], null], [[65535], null], [['20000'], null]] as [$ports, $expected]) {
         if (nextPhpCreationPort($ports) !== $expected) throw new RuntimeException('PHP port allocation self-test failed.');
@@ -12368,8 +12621,11 @@ if (($argv[1] ?? '') === '--self-test-php-port') {
     exit(0);
 }
 
+// The long-lived broker returns here only in a forked worker, with its request.
+[$brokerWorkerRequest, $brokerWorkerKernel] = ($argv[1] ?? '') === '--daemon' ? runBrokerDaemon() : [null, null];
+
 try {
-    $encodedInput = stream_get_contents(STDIN, PANELAVO_BROKER_MAX_INPUT_BYTES + 1);
+    $encodedInput = $brokerWorkerRequest ?? stream_get_contents(STDIN, PANELAVO_BROKER_MAX_INPUT_BYTES + 1);
     if (!is_string($encodedInput) || strlen($encodedInput) > PANELAVO_BROKER_MAX_INPUT_BYTES) {
         respond(['ok' => false, 'code' => 'INVALID_REQUEST'], 2);
     }
@@ -12387,6 +12643,7 @@ try {
             'broker' => 'panelavo',
             'protocolVersion' => PANELAVO_BROKER_PROTOCOL_VERSION,
             'privileged' => true,
+            'longLived' => defined('PANELAVO_BROKER_WORKER'),
             'directClpctlDenied' => brokerDirectWrapperDenied(),
             'cloudPanelAvailable' => is_readable(CLOUDPANEL_ROOT . '/vendor/autoload.php')
                 && is_executable('/usr/bin/clpctl'),
@@ -12400,11 +12657,14 @@ try {
     respond(['ok' => false, 'code' => 'INVALID_REQUEST'], 2);
 }
 
-require CLOUDPANEL_ROOT . '/vendor/autoload.php';
-(new Dotenv())->bootEnv(CLOUDPANEL_ROOT . '/.env');
+if ($brokerWorkerKernel === null) {
+    require CLOUDPANEL_ROOT . '/vendor/autoload.php';
+    (new Dotenv())->bootEnv(CLOUDPANEL_ROOT . '/.env');
+}
 
 try {
-    $kernel = new Kernel($_SERVER['APP_ENV'] ?? 'prod', false);
+    // A long-lived broker worker reuses the kernel booted before fork().
+    $kernel = $brokerWorkerKernel ?? new Kernel($_SERVER['APP_ENV'] ?? 'prod', false);
     $kernel->boot();
     $manager = $kernel->getContainer()->get('doctrine')->getManager();
     if (($input['action'] ?? '') === 'backup-staging') {

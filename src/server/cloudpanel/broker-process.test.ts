@@ -13,6 +13,21 @@ type FakeChild = EventEmitter & {
 };
 
 const mocks = vi.hoisted(() => ({ children: [] as unknown[] }));
+// No long-lived broker unless a test sets its socket path.
+const socket = vi.hoisted(() => ({
+  path: null as string | null,
+  reply: { kind: "unavailable" } as unknown,
+  calls: 0,
+}));
+
+vi.mock("./broker-socket", () => ({
+  BROKER_SOCKET_MAX_TIMEOUT_MS: 120_000,
+  brokerSocketPath: () => socket.path,
+  callBrokerSocket: async () => {
+    socket.calls++;
+    return socket.reply;
+  },
+}));
 
 vi.mock("node:child_process", () => ({
   spawn: vi.fn(() => {
@@ -46,7 +61,11 @@ vi.mock("node:child_process", () => ({
   }),
 }));
 
-import { getDurableOperationStatus } from "./live-client";
+import {
+  CLOUDPANEL_BROKER_PROTOCOL_VERSION,
+  getDurableOperationStatus,
+  runStorageHygiene,
+} from "./live-client";
 
 const request = {
   username: "owner",
@@ -71,7 +90,11 @@ describe("privileged broker process handling", () => {
     child.stdout.write(
       JSON.stringify({
         ok: true,
-        data: { operationId: request.operationId, siteId: "site-1", status: "running" },
+        data: {
+          operationId: request.operationId,
+          siteId: "site-1",
+          status: "running",
+        },
       }),
     );
     // The broker exits, but its pipes stay open (held by an escaped child).
@@ -91,5 +114,108 @@ describe("privileged broker process handling", () => {
     await expect(pending).rejects.toMatchObject({
       message: expect.stringContaining("exceeded the 5 MB limit"),
     });
+  });
+});
+
+describe("long-lived broker routing", () => {
+  const running = JSON.stringify({
+    ok: true,
+    data: {
+      operationId: request.operationId,
+      siteId: "site-1",
+      status: "running",
+    },
+  });
+  const answer = (output: string) => {
+    const child = lastChild();
+    child.stdout.end(output);
+    child.stderr.end();
+    child.emit("exit", 0, null);
+  };
+
+  afterEach(() => {
+    socket.path = null;
+    socket.reply = { kind: "unavailable" };
+    socket.calls = 0;
+    mocks.children.length = 0;
+  });
+
+  it("answers from the long-lived broker when its socket is there", async () => {
+    socket.path = "/run/panelavo-broker/broker.sock";
+    socket.reply = { kind: "reply", code: 0, output: running, overflow: false };
+    await expect(getDurableOperationStatus(request)).resolves.toMatchObject({
+      status: "running",
+    });
+    expect(socket.calls).toBe(1);
+    expect(mocks.children).toHaveLength(0);
+  });
+
+  it("falls back to the one-shot broker when nothing reached the socket", async () => {
+    socket.path = "/run/panelavo-broker/broker.sock";
+    const pending = getDurableOperationStatus(request);
+    await vi.waitFor(() => expect(mocks.children).toHaveLength(1));
+    answer(running);
+    await expect(pending).resolves.toMatchObject({ status: "running" });
+  });
+
+  it("falls back when an older long-lived broker refuses the protocol", async () => {
+    socket.path = "/run/panelavo-broker/broker.sock";
+    socket.reply = {
+      kind: "reply",
+      code: 2,
+      output: '{"ok":false,"code":"BROKER_PROTOCOL_MISMATCH"}',
+      overflow: false,
+    };
+    const pending = getDurableOperationStatus(request);
+    await vi.waitFor(() => expect(mocks.children).toHaveLength(1));
+    answer(running);
+    await expect(pending).resolves.toMatchObject({ status: "running" });
+  });
+
+  it("never repeats a call the long-lived broker failed or timed out", async () => {
+    socket.path = "/run/panelavo-broker/broker.sock";
+    socket.reply = { kind: "reply", code: 1, output: "", overflow: false };
+    await expect(getDurableOperationStatus(request)).rejects.toMatchObject({
+      code: "CLOUDPANEL_UNAVAILABLE",
+    });
+    socket.reply = { kind: "timeout" };
+    await expect(getDurableOperationStatus(request)).rejects.toMatchObject({
+      code: "REQUEST_TIMEOUT",
+    });
+    expect(mocks.children).toHaveLength(0);
+  });
+
+  it("keeps calls longer than two minutes on the one-shot broker", async () => {
+    socket.path = "/run/panelavo-broker/broker.sock";
+    socket.reply = {
+      kind: "reply",
+      code: 0,
+      output: JSON.stringify({
+        ok: true,
+        data: {
+          protocolVersion: CLOUDPANEL_BROKER_PROTOCOL_VERSION,
+          privileged: true,
+          cloudPanelAvailable: true,
+          directClpctlDenied: true,
+        },
+      }),
+      overflow: false,
+    };
+    const pending = runStorageHygiene();
+    await vi.waitFor(() => expect(mocks.children).toHaveLength(1));
+    // Only the health check used the socket.
+    expect(socket.calls).toBe(1);
+    answer(
+      JSON.stringify({
+        ok: true,
+        data: {
+          checkedAt: "now",
+          availableBytes: 1,
+          requiredAvailableBytes: 1,
+          blocked: false,
+        },
+      }),
+    );
+    await expect(pending).resolves.toMatchObject({ blocked: false });
   });
 });

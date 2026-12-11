@@ -955,6 +955,8 @@ php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-vpn >/dev/null \
   || die "The CloudPanel broker failed its non-mutating VPN self-test."
 php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-account-ssh >/dev/null \
   || die "The CloudPanel broker failed its non-mutating Unix account SSH self-test."
+php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-daemon >/dev/null \
+  || die "The CloudPanel broker failed its long-lived broker self-test."
 install -d -o root -g root -m 0755 "${BROKER_ROOT}"
 install -d -o root -g root -m 0700 /var/lib/panelavo/rootless-migrations
 install -d -o root -g root -m 0700 /var/lib/panelavo/operations
@@ -1080,6 +1082,70 @@ const result = JSON.parse(process.env.BROKER_HEALTH || '{}');
 const data = result.data || {};
 if (!result.ok || data.protocolVersion !== Number(process.env.BROKER_PROTOCOL_VERSION) || data.privileged !== true || data.cloudPanelAvailable !== true || data.directClpctlDenied !== true || data.databaseGatewayReady !== true) process.exit(1);
 NODE
+
+# Long-lived broker: boots CloudPanel once and forks a worker per request on a
+# root-owned socket that only root and the panel user may open (ACL), the same
+# callers the sudo rule admits. The panel falls back to the one-shot broker
+# above whenever the socket is missing. It restarts itself when a new bridge is
+# installed; workers finish their requests across restarts (KillMode=process).
+BROKER_SOCKET="/run/panelavo-broker/broker.sock"
+BROKER_SOCKET_CLIENT='$c = @stream_socket_client("unix:///run/panelavo-broker/broker.sock", $code, $message, 5);
+if (!$c) exit(3);
+fwrite($c, stream_get_contents(STDIN));
+stream_socket_shutdown($c, STREAM_SHUT_WR);
+stream_set_timeout($c, 30);
+echo stream_get_contents($c);'
+cat > /etc/systemd/system/panelavo-broker.service <<EOF
+[Unit]
+Description=Panelavo long-lived privileged broker
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/php ${BROKER_ROOT}/cloudpanel-bridge.php --daemon
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 PANELAVO_BROKER=1 PANELAVO_PANEL_USER=${SITE_USER}
+RuntimeDirectory=panelavo-broker
+RuntimeDirectoryMode=0711
+UMask=0077
+KillMode=process
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 0644 /etc/systemd/system/panelavo-broker.service
+systemctl daemon-reload
+systemctl enable panelavo-broker.service >/dev/null 2>&1 || die "Could not enable the long-lived broker service."
+systemctl restart panelavo-broker.service
+LONG_LIVED_HEALTH=""
+for _ in $(seq 1 30); do
+  [ -S "${BROKER_SOCKET}" ] && break
+  sleep 0.5
+done
+if [ -S "${BROKER_SOCKET}" ]; then
+  LONG_LIVED_HEALTH="$(printf '{"protocolVersion":%s,"action":"broker-health"}' "${BROKER_PROTOCOL_VERSION}" \
+    | sudo -u "${SITE_USER}" php -r "${BROKER_SOCKET_CLIENT}")" || LONG_LIVED_HEALTH=""
+fi
+if [ -n "${LONG_LIVED_HEALTH}" ] \
+  && LONG_LIVED_HEALTH="${LONG_LIVED_HEALTH}" BROKER_PROTOCOL_VERSION="${BROKER_PROTOCOL_VERSION}" node <<'NODE'
+// $(...) drops the final newline.
+const match = /^(\{.*\})\nPANELAVO_EXIT 0\n?$/s.exec(process.env.LONG_LIVED_HEALTH || '');
+const result = match ? JSON.parse(match[1]) : {};
+const data = result.data || {};
+if (!result.ok || data.longLived !== true || data.privileged !== true || data.protocolVersion !== Number(process.env.BROKER_PROTOCOL_VERSION)) process.exit(1);
+NODE
+then
+  # Any other local account must be refused at the socket.
+  if printf '{}' | sudo -u nobody php -r "${BROKER_SOCKET_CLIENT}" >/dev/null 2>&1; then
+    systemctl disable --now panelavo-broker.service >/dev/null 2>&1 || true
+    die "The long-lived broker socket accepted a connection from the nobody account."
+  fi
+  log "Long-lived broker running on ${BROKER_SOCKET}."
+else
+  systemctl disable --now panelavo-broker.service >/dev/null 2>&1 || true
+  warn "The long-lived broker failed its health check and was disabled; the panel keeps using the one-shot broker. See: journalctl -u panelavo-broker"
+fi
 
 [ "${LEGACY_SUDOERS_FILE}" = "${SUDOERS_FILE}" ] || rm -f "${LEGACY_SUDOERS_FILE}"
 if grep -Eq 'NOPASSWD:.*(/usr/bin/php|/usr/bin/clpctl)([ ,]|$)' "${SUDOERS_FILE}"; then

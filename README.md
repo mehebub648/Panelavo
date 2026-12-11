@@ -131,7 +131,7 @@ Open `http://localhost:10443`. The app always talks to a real local CloudPanel i
 
 ## Environment
 
-Copy `.env.example` to `.env.local`. Panelavo sends validated JSON to the fixed root-owned broker at `/usr/local/libexec/panelavo/panelavo-broker`. `setup.sh` installs the broker, its immutable bridge, and one exact non-interactive sudoers command for the panel service user.
+Copy `.env.example` to `.env.local`. Panelavo sends validated JSON to the fixed root-owned broker at `/usr/local/libexec/panelavo/panelavo-broker`. `setup.sh` installs the broker, its immutable bridge, and one exact non-interactive sudoers command for the panel service user. It also starts `panelavo-broker.service`, a long-lived copy of the same broker that boots CloudPanel once; short calls go to its socket and fall back to the one-shot `sudo` broker whenever the service is not running.
 
 The application cookie is opaque, `HttpOnly`, `SameSite=Strict`, scoped to `/`, and `Secure` on the public HTTPS route. Super Admins configure session lifetime and password rules in Settings; `SESSION_MAX_AGE_SECONDS` seeds the lifetime until it is saved there. Sessions are mirrored to the protected `.data` directory so normal process reloads do not sign users out. Profile lists active devices and can revoke individual or all other sessions, while a password change automatically revokes every other session. Login and mutation throttling is also persisted there (flushed asynchronously at most once per second, capped at 50,000 tracked keys), so a restart does not clear abuse counters. Production still runs one Next.js process because session and mutation serialization are single-process concerns.
 

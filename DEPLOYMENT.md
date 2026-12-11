@@ -245,6 +245,31 @@ Super Admins can perform normal application updates from Settings. The update ch
 
 From v0.1.178, updates retain one complete working code/build/dependency copy under `.data/previous-release` (allow disk space for that copy plus staging). The worker survives PM2 reload and marks success only after a changed running PID and private-port readiness. A failed activation or readiness probe restores and rechecks the previous release automatically; Settings reports recovery through the failed-update message. `.data` and `.env.local` are preserved in both directions. If recovery fails or the worker is abruptly lost, preserve `.data/previous-release`, inspect `.data/update-recovery.json` and `.data/update.log`, and recover manually before retrying; unfinished journals intentionally block overwriting the copy. This is code recovery, not a rollback of runtime data or an atomic cutover. Trusted setup now exits unsuccessfully when its final readiness check fails.
 
+## Long-lived broker
+
+`setup.sh` also runs the root broker as a service, `panelavo-broker`, so panel
+calls skip the PHP start-up and CloudPanel boot that the one-shot `sudo` broker
+repeats on every call. The service boots CloudPanel once and forks a fresh
+worker for each request on `/run/panelavo-broker/broker.sock`. The socket is
+root-owned with an ACL for the panel site user only, the same callers the sudo
+rule admits; `setup.sh` checks that another account is refused.
+
+- The panel sends a call there only when the socket exists and the call is
+  short (two minutes or less) with no progress events or cancellation.
+  Operations, backups, imports and deployments keep the one-shot broker. A
+  worker that runs longer than 150 seconds is killed.
+- If the socket is missing, or a stale service refuses the protocol, the panel
+  uses the one-shot broker, so stopping the service never breaks the panel:
+  `systemctl disable --now panelavo-broker`.
+- Installing a new bridge or updating CloudPanel restarts the service on its own; running workers
+  finish their requests. Check it with `systemctl status panelavo-broker` and
+  `journalctl -u panelavo-broker`.
+- The service needs PHP's `pcntl` and `posix` extensions and `setfacl`. If
+  its health check fails, `setup.sh` disables it with a warning and the panel
+  keeps the one-shot broker.
+
+---
+
 ## Managed website Operations
 
 The Operations tab manages applications hosted by CloudPanel; it is separate from updating Panelavo itself. CloudPanel's [configured site type](https://www.cloudpanel.io/docs/v2/frontend-area/add-site/), runtime, serving/document root, app port, and reverse-proxy upstream remain authoritative for web traffic. Panelavo stores an optional application-root override in `.data/site-roots.json` for Git, File Manager, Terminal defaults, Environment, Operations, cron working-directory guidance, and backups. Both paths stay within `/home/<site-user>/htdocs`; when no override exists, the CloudPanel serving root is also the application root. Panelavo inspects only that application root and reports architecture evidence separately from runtime/tool availability, permission, configuration validity, and safety checks. A root-level Compose file always wins, but when none exists Panelavo also discovers a Compose file kept in a subfolder (for example `docker/`) via a bounded, deterministic scan that skips dependency and VCS trees. Apart from locating that single Compose file, it does not recursively search a repository for deployable apps.

@@ -87,6 +87,7 @@ jobs:
           php scripts/cloudpanel-bridge.php --self-test-endpoints
           php scripts/cloudpanel-bridge.php --self-test-backups
           php scripts/cloudpanel-bridge.php --self-test-operations
+          php scripts/cloudpanel-bridge.php --self-test-daemon
 
       - name: Validate shell syntax
         run: bash -n setup.sh scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-self-update.sh scripts/test-self-update-recovery.sh scripts/verify-broker-contract.sh
