@@ -136,7 +136,7 @@ rule admits; `setup.sh` checks that another account is refused.
 
 ## Broker-only refresh for servers with live websites
 
-A full `setup.sh` run upgrades packages, restarts MySQL and may upgrade Docker
+A full `setup.sh` run upgrades packages, restarts MySQL when its listener configuration changed (always before v0.1.300) and may upgrade Docker
 and ProxySQL. When a release raises the broker protocol on a server that already
 hosts websites, refresh only the root broker from a root-owned checkout of that
 release, then update the panel:

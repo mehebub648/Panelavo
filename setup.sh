@@ -81,7 +81,7 @@ if [ "${BROKER_ONLY}" = "true" ]; then
   id "${SITE_USER}" >/dev/null 2>&1 \
     || die "PANELAVO_BROKER_ONLY needs an existing installation; site user ${SITE_USER} was not found."
   command -v node >/dev/null 2>&1 && command -v php >/dev/null 2>&1 \
-    || die "PANELAVO_BROKER_ONLY needs node and php on PATH; run the full setup instead."
+    || die "PANELAVO_BROKER_ONLY needs node and php on root's PATH. On servers that run the panel's Node from a custom folder, prefix PATH with that folder (see /proc/\$(pm2 pid panelavo)/environ). Do not fall back to a full setup on a server with live websites."
 fi
 
 # Protect the connection running this installer. Mobile/carrier NAT addresses
@@ -128,7 +128,10 @@ remove_ssh_guard() {
     warn "Setup did not finish; generated credentials remain in ${SETUP_CREDENTIALS_FILE} (root-only). Rerun setup to continue."
   fi
 }
-trap remove_ssh_guard EXIT INT TERM
+trap remove_ssh_guard EXIT
+# A returning INT/TERM handler would let setup continue; stop instead.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client status sshd >/dev/null 2>&1; then
   if [ "${KEEP_FAIL2BAN_SSHD_RUNNING:-false}" = "true" ]; then
@@ -682,7 +685,15 @@ if command -v mysqld >/dev/null 2>&1 && mysqld --help --verbose 2>&1 | grep -c -
     die "The database server rejected Panelavo's private-listener configuration."
   fi
 fi
-if ! systemctl restart "${MYSQL_SERVICE}" \
+# Restart only when the listener configuration changed or the service is down:
+# a restart drops every website's database connections.
+MYSQL_NEEDS_RESTART=true
+if [ -n "${MYSQL_PRIVATE_BACKUP}" ] && cmp -s "${MYSQL_PRIVATE_BACKUP}" "${MYSQL_PRIVATE_CONFIG}" \
+  && systemctl is-active --quiet "${MYSQL_SERVICE}"; then
+  MYSQL_NEEDS_RESTART=false
+  log "The database listener configuration is unchanged; MySQL was not restarted."
+fi
+if { [ "${MYSQL_NEEDS_RESTART}" = true ] && ! systemctl restart "${MYSQL_SERVICE}"; } \
   || ! MYSQL_PWD="${MYSQL_ADMIN_PASSWORD}" mysqladmin --protocol=tcp -h 127.0.0.1 -u "${MYSQL_ADMIN_USER}" ping >/dev/null 2>&1; then
   [ -z "${MYSQL_PRIVATE_BACKUP}" ] && rm -f "${MYSQL_PRIVATE_CONFIG}" || cp "${MYSQL_PRIVATE_BACKUP}" "${MYSQL_PRIVATE_CONFIG}"
   systemctl restart "${MYSQL_SERVICE}" >/dev/null 2>&1 || true

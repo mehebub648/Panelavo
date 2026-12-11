@@ -162,8 +162,33 @@ export function isQueuedUpdateExpired(
   );
 }
 
+/**
+ * A worker that was killed (reboot, OOM, power loss) never records an end.
+ * Clone, build and activation finish well within an hour, so an older
+ * running state is reported as failed instead of blocking the panel forever.
+ */
+export function isStalledUpdate(state: Partial<UpdateState>, now = Date.now()) {
+  return (
+    (state.status === "updating" || state.status === "reloading") &&
+    (!state.startedAt ||
+      !Number.isFinite(Date.parse(state.startedAt)) ||
+      now - Date.parse(state.startedAt) > 60 * 60_000)
+  );
+}
+
 async function effectiveState() {
   const state = await loadState();
+  if (isStalledUpdate(state)) {
+    const failed = {
+      ...state,
+      status: "failed" as const,
+      completedAt: new Date().toISOString(),
+      error:
+        "The update worker stopped without finishing within an hour. Check the update log and retry.",
+    };
+    await saveStoredState(failed);
+    return failed;
+  }
   if (isQueuedUpdateExpired(state)) {
     const failed = {
       ...state,
@@ -470,10 +495,13 @@ export async function getUpdateState(
   if (!checkRemote || ["queued", "updating", "reloading"].includes(base.status))
     return base;
   try {
-    const [remote, broker] = await Promise.all([
-      gitRemoteRelease(repository),
-      probeInstalledBrokerProtocol(installedRelease.brokerProtocol),
-    ]);
+    // Probe with the release's protocol, as self-update.sh does: after a
+    // broker-only refresh the broker already speaks the new protocol and
+    // refuses the installed app's older number.
+    const remote = await gitRemoteRelease(repository);
+    const broker = await probeInstalledBrokerProtocol(
+      remote.brokerProtocol ?? installedRelease.brokerProtocol,
+    );
     const classification = classifyUpdate({
       currentVersion: installedRelease.version,
       installedCommit: base.installedCommit,

@@ -38,7 +38,22 @@ fs.writeFileSync(process.env.STATE_FILE + '.tmp', JSON.stringify(next), { mode: 
 fs.renameSync(process.env.STATE_FILE + '.tmp', process.env.STATE_FILE);
 NODE
 }
-cleanup() { [ -n "${TEMP_DIR}" ] && rm -rf "${TEMP_DIR}"; [ "${LOCK_ACQUIRED}" = true ] && rmdir "${LOCK_DIR}" 2>/dev/null || true; }
+cleanup() { [ -n "${TEMP_DIR}" ] && rm -rf "${TEMP_DIR}"; [ "${LOCK_ACQUIRED}" = true ] && { rm -f "${LOCK_DIR}/owner"; rmdir "${LOCK_DIR}" 2>/dev/null; } || true; }
+# The lock records its worker's PID and boot. A worker killed by a reboot, an
+# OOM kill or a power loss leaves the folder behind; it is reclaimed only when
+# that worker is provably gone, never while it may still run.
+lock_owner_gone() {
+  local owner pid boot
+  owner="$(cat "${LOCK_DIR}/owner" 2>/dev/null || true)"
+  pid="${owner%% *}"; boot="${owner#* }"
+  if [ -z "${owner}" ]; then
+    # Older workers wrote no owner file: treat the lock as stale after an hour.
+    [ -n "$(find "${LOCK_DIR}" -maxdepth 0 -mmin +60 2>/dev/null)" ]
+    return
+  fi
+  [ "${boot}" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] && return 0
+  [[ "${pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${pid}" 2>/dev/null
+}
 write_recovery_state() {
   STATUS="$1" ERROR_TEXT="$2" RECOVERY_STATUS="$3" RECOVERY_ERROR="${4:-}" INSTALLED_COMMIT="${5:-}" STATE_FILE="${STATE_FILE}" APP_ROOT="${APP_ROOT}" node <<'NODE'
 const fs = require('node:fs');
@@ -141,12 +156,19 @@ trap 'FAILURE_MESSAGE="The update worker was interrupted."; false' TERM INT
 [[ "${BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]] || abort "The configured update branch is invalid."
 [ -d "${APP_ROOT}/.data" ] && [ -f "${APP_ROOT}/package.json" ] || abort "The Panelavo application root is invalid."
 if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
-  # Another worker owns both the lock and the shared state. Do not replace its
-  # status with a failure from this redundant worker.
-  echo "An update is already running."
-  exit 1
+  if lock_owner_gone; then
+    echo "[$(date -Is)] Reclaiming the lock of an update worker that no longer runs."
+    rm -f "${LOCK_DIR}/owner"; rmdir "${LOCK_DIR}" 2>/dev/null || true
+  fi
+  if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
+    # Another worker owns both the lock and the shared state. Do not replace its
+    # status with a failure from this redundant worker.
+    echo "An update is already running."
+    exit 1
+  fi
 fi
 LOCK_ACQUIRED=true
+echo "$ $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" > "${LOCK_DIR}/owner"
 write_state updating
 PM2_BIN="$(command -v pm2)" \
   || abort "PM2 is unavailable to the panel site user. Run 'sudo bash setup.sh' from a trusted checkout before updating."
@@ -236,7 +258,9 @@ echo "[$(date -Is)] Installing and building ${COMMIT}"
 echo "[$(date -Is)] Saving the previous working release"
 rm -rf "${RECOVERY_NEXT_DIR}"
 mkdir -m 700 "${RECOVERY_NEXT_DIR}"
-/usr/bin/rsync -a --no-owner --no-group --delete --exclude .git --exclude .data --exclude .env.local "${APP_ROOT}/" "${RECOVERY_NEXT_DIR}/"
+# Next's build cache (.next/cache, about 1.5 GB) is not needed to run or roll
+# back a release, so neither the rollback copy nor the live tree keeps it.
+/usr/bin/rsync -a --no-owner --no-group --delete --exclude .git --exclude .data --exclude .env.local --exclude .next/cache "${APP_ROOT}/" "${RECOVERY_NEXT_DIR}/"
 rm -rf "${RECOVERY_DIR}"
 mv "${RECOVERY_NEXT_DIR}" "${RECOVERY_DIR}"
 chmod 700 "${RECOVERY_DIR}"
@@ -246,6 +270,7 @@ OLD_PID="$(panel_pid)"
 echo "[$(date -Is)] Deploying staged build"
 write_journal activating
 ACTIVATED=true
+rm -rf "${SOURCE}/.next/cache"
 /usr/bin/rsync -a --no-owner --no-group --delete --exclude .git --exclude .data --exclude .env.local "${SOURCE}/" "${APP_ROOT}/"
 STATE_FILE="${STATE_FILE}" APP_ROOT="${APP_ROOT}" node <<'NODE'
 const fs = require('node:fs'); const state = JSON.parse(fs.readFileSync(process.env.STATE_FILE, 'utf8'));
@@ -259,9 +284,23 @@ echo "[$(date -Is)] Reloading Panelavo"
 "${PM2_BIN}" startOrReload "${APP_ROOT}/ecosystem.config.js" --only panelavo
 FAILURE_MESSAGE="Release v${RELEASE_VERSION} did not become ready after reload."
 wait_for_panel "${RELEASE_VERSION}" "${OLD_PID}"
-"${PM2_BIN}" save
-mark_update_complete "${COMMIT}"
-write_journal complete
+# The new release is serving. Bookkeeping below must not roll it back.
 ACTIVATED=false
 FAILURE_MESSAGE=""
+"${PM2_BIN}" save || echo "[$(date -Is)] pm2 save failed; the release is running but may not survive a reboot."
+mark_update_complete "${COMMIT}"
+write_journal complete
+# Servers installed before log rotation existed, or refreshed only with the
+# broker-only setup, never got it; PM2 logs then grow without bound.
+if ! "${PM2_BIN}" describe pm2-logrotate >/dev/null 2>&1; then
+  echo "[$(date -Is)] Installing PM2 log rotation"
+  if "${PM2_BIN}" install pm2-logrotate >/dev/null 2>&1; then
+    "${PM2_BIN}" set pm2-logrotate:max_size 20M >/dev/null 2>&1 || true
+    "${PM2_BIN}" set pm2-logrotate:retain 14 >/dev/null 2>&1 || true
+    "${PM2_BIN}" set pm2-logrotate:compress true >/dev/null 2>&1 || true
+    "${PM2_BIN}" save >/dev/null 2>&1 || true
+  else
+    echo "[$(date -Is)] PM2 log rotation could not be installed; continuing."
+  fi
+fi
 echo "[$(date -Is)] Panelavo v${RELEASE_VERSION} is ready"
