@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "codex/**"]
+  workflow_dispatch:
   pull_request:
 
 permissions:
@@ -48,6 +49,21 @@ jobs:
       - name: Run unit tests
         run: pnpm test
 
+      - name: Install locked Cloud dependencies
+        working-directory: apps/registry
+        run: pnpm install --frozen-lockfile
+
+      - name: Audit Cloud production dependencies
+        working-directory: apps/registry
+        run: pnpm audit --prod --audit-level moderate
+
+      - name: Run Cloud tests with the Node test runner
+        working-directory: apps/registry
+        run: pnpm test
+
+      - name: Verify encrypted panel-state recovery in isolation
+        run: node --test scripts/test-panel-state.mjs
+
       - name: Type-check
         run: pnpm typecheck
 
@@ -61,16 +77,38 @@ jobs:
         run: |
           php -l scripts/cloudpanel-bridge.php
           php scripts/test-deployment.php
+          php scripts/test-site-roots.php
+          php scripts/test-site-sections.php
+          php scripts/test-site-home-links.php
+          php scripts/test-file-manager.php
+          php scripts/test-operation-structure.php
+          php scripts/test-deployment-verification.php
+          php scripts/test-domain-config.php
+          php scripts/test-vpn-firewall.php
           php scripts/cloudpanel-bridge.php --self-test-ports
+          php scripts/cloudpanel-bridge.php --self-test-scaffold
           php scripts/cloudpanel-bridge.php --self-test-env
           php scripts/cloudpanel-bridge.php --self-test-datastore
           php scripts/cloudpanel-bridge.php --self-test-endpoints
+          php scripts/cloudpanel-bridge.php --self-test-backups
+          php scripts/cloudpanel-bridge.php --self-test-operations
+          php scripts/cloudpanel-bridge.php --self-test-daemon
+          php scripts/cloudpanel-bridge.php --self-test-logs
+          php scripts/cloudpanel-bridge.php --self-test-cron
+          php scripts/cloudpanel-bridge.php --self-test-dump-signing
+          php scripts/cloudpanel-bridge.php --self-test-rootless
+          php scripts/cloudpanel-bridge.php --self-test-vpn
+          php scripts/cloudpanel-bridge.php --self-test-account-ssh
+          php scripts/cloudpanel-bridge.php --self-test-php-port
 
       - name: Validate shell syntax
-        run: bash -n setup.sh scripts/self-update.sh scripts/verify-broker-contract.sh
+        run: bash -n setup.sh scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-self-update.sh scripts/test-self-update-recovery.sh scripts/verify-broker-contract.sh
+
+      - name: Verify panel update recovery
+        run: bash scripts/verify-self-update.sh
 
       - name: Verify privilege-broker contract
         run: bash scripts/verify-broker-contract.sh
 
       - name: Run ShellCheck
-        run: shellcheck --severity=warning setup.sh scripts/self-update.sh scripts/verify-broker-contract.sh
+        run: shellcheck --severity=warning setup.sh scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-broker-contract.sh

@@ -26,12 +26,18 @@ import {
 import { toast } from "sonner";
 import type { SiteCreationOptions, SiteType } from "@/types/cloudpanel";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { normalizeDomain } from "@/schemas/sites";
 import { cn } from "@/lib/utils";
-import { localSiteProxyUrl, managedApplicationPort } from "@/lib/site-url";
+import { isApexDomain } from "@/lib/domains";
+import {
+  createdSiteRedirectUrl,
+  localSiteProxyUrl,
+  managedApplicationPort,
+} from "@/lib/site-url";
 import { defaultPhpVhostTemplate } from "@/lib/php-vhost-template";
 
 const types = [
@@ -112,10 +118,7 @@ const initial: Values = {
   reverseProxyUrl: "",
 };
 
-export function CreateSiteForm({
-  apiBase = "",
-  routeBase = "/sites",
-}: { apiBase?: string; routeBase?: string } = {}) {
+export function CreateSiteForm() {
   const router = useRouter();
   const [options, setOptions] = useState<SiteCreationOptions | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -127,6 +130,9 @@ export function CreateSiteForm({
   const [category, setCategory] = useState<Category | null>(null);
   const [aliases, setAliases] = useState<string[]>([]);
   const [aliasDraft, setAliasDraft] = useState("");
+  const [includeWwwChoice, setIncludeWwwChoice] = useState<boolean | null>(
+    null,
+  );
   const [values, setValues] = useState(initial);
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -136,7 +142,7 @@ export function CreateSiteForm({
   useEffect(() => {
     (async () => {
       try {
-        const result = await fetch(`${apiBase}/api/sites/options`, {
+        const result = await fetch("/api/sites/options", {
           cache: "no-store",
         }).then((r) => r.json());
         if (!result.success)
@@ -146,10 +152,20 @@ export function CreateSiteForm({
         const next = result.data.options as SiteCreationOptions;
         setOptions(next);
         setCategories(result.data.categories as Category[]);
+        setCategory(
+          (result.data.categories as Category[]).find(
+            (item) => item.id === "reserved" && item.nextId !== null,
+          ) ??
+            (result.data.categories as Category[]).find(
+              (item) => item.nextId !== null,
+            ) ??
+            null,
+        );
         setBaseDomain(result.data.baseDomain as string);
         setServerIp(result.data.serverIp as string);
         setValues((current) => ({
           ...current,
+          siteUserPassword: current.siteUserPassword || makePassword(),
           phpVersion: next.phpVersions[0] || "",
           nodeVersion: next.nodeVersions[0] || "",
           pythonVersion: next.pythonVersions[0] || "",
@@ -165,7 +181,7 @@ export function CreateSiteForm({
         setLoading(false);
       }
     })();
-  }, [apiBase]);
+  }, []);
   const selected = useMemo(
     () => types.find((item) => item.id === type),
     [type],
@@ -178,6 +194,16 @@ export function CreateSiteForm({
       : null;
   const suggestedProxyUrl = localSiteProxyUrl(previewId);
   const previewPort = managedApplicationPort(previewId);
+  const hasApplicationPort =
+    type !== null &&
+    ["nodejs", "python", "docker", "reverse-proxy"].includes(type);
+  const normalizedAliasDraft = normalizeDomain(aliasDraft);
+  const canOfferAliasWww =
+    normalizedAliasDraft.includes(".") &&
+    !normalizedAliasDraft.startsWith("www.");
+  const includeAliasWww =
+    canOfferAliasWww &&
+    (includeWwwChoice ?? isApexDomain(normalizedAliasDraft));
   function change(key: keyof Values, value: string) {
     setValues((current) => ({ ...current, [key]: value }));
   }
@@ -201,21 +227,39 @@ export function CreateSiteForm({
       toast.error("Enter a valid domain, such as example.com.");
       return;
     }
-    setAliases((current) =>
-      current.includes(alias) ? current : [...current, alias],
-    );
+    const requestedAliases = [
+      alias,
+      ...(includeAliasWww ? [`www.${alias}`] : []),
+    ];
+    setAliases((current) => [...new Set([...current, ...requestedAliases])]);
     setAliasDraft("");
+    setIncludeWwwChoice(null);
   }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (!type || !category) return;
+    const draftAlias = normalizeDomain(aliasDraft);
+    if (
+      draftAlias &&
+      !/^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/.test(
+        draftAlias,
+      )
+    ) {
+      setError("Enter a valid domain, such as example.com.");
+      return;
+    }
+    const submittedAliases = [
+      ...aliases,
+      ...(draftAlias ? [draftAlias] : []),
+      ...(draftAlias && includeAliasWww ? [`www.${draftAlias}`] : []),
+    ];
     setBusy(true);
     setError("");
     const shared = {
       type,
       category: category.id,
-      aliases,
+      aliases: [...new Set(submittedAliases)],
       siteUserPassword: values.siteUserPassword,
       label: values.label,
     };
@@ -239,7 +283,7 @@ export function CreateSiteForm({
                 }
               : shared;
     try {
-      const response = await fetch(`${apiBase}/api/sites`, {
+      const response = await fetch("/api/sites", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -253,8 +297,17 @@ export function CreateSiteForm({
         [])
         toast.warning(warning, { duration: 12000 });
       setValues(initial);
+      const createdSite = result.data.site as {
+        domain: string;
+        type?: string;
+        appPort?: number;
+      };
       router.push(
-        `${routeBase}?created=${encodeURIComponent(result.data.site.domain)}`,
+        createdSiteRedirectUrl("/sites", {
+          domain: createdSite.domain,
+          type: createdSite.type ?? type,
+          port: createdSite.appPort,
+        }),
       );
       router.refresh();
     } catch (reason) {
@@ -263,7 +316,6 @@ export function CreateSiteForm({
           ? reason.message
           : "The website could not be created.",
       );
-      setValues((current) => ({ ...current, siteUserPassword: "" }));
     } finally {
       setBusy(false);
     }
@@ -282,7 +334,7 @@ export function CreateSiteForm({
         <h2 className="text-xl font-bold">Site options unavailable</h2>
         <p className="mt-2 text-sm text-slate-500">{loadError}</p>
         <Button asChild variant="outline" className="mt-6">
-          <Link href={routeBase}>Back to websites</Link>
+          <Link href="/sites">Back to websites</Link>
         </Button>
       </div>
     );
@@ -290,53 +342,49 @@ export function CreateSiteForm({
   return (
     <div className="mx-auto max-w-5xl">
       <Link
-        href={routeBase}
+        href="/sites"
         className="mb-5 inline-flex items-center gap-2 text-sm font-semibold text-slate-500 hover:text-slate-800"
       >
         <ArrowLeft className="h-4 w-4" />
         Back to websites
       </Link>
-      <div className="mb-7 flex items-start justify-between">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">
-            Create a website
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Choose a site type, pick a project category, and optionally attach
-            your own domains.
-          </p>
-        </div>
-        <div className="hidden items-center gap-3 text-xs font-semibold sm:flex">
-          <span
-            className={cn(
-              "grid h-7 w-7 place-items-center rounded-full",
-              type ? "bg-emerald-500 text-white" : "bg-panel-600 text-white",
-            )}
-          >
-            {type ? <Check className="h-4 w-4" /> : "1"}
-          </span>
-          <span className="text-slate-500">Site type</span>
-          <span className="h-px w-10 bg-slate-200" />
-          <span
-            className={cn(
-              "grid h-7 w-7 place-items-center rounded-full",
-              type ? "bg-panel-600 text-white" : "bg-slate-100 text-slate-400",
-            )}
-          >
-            2
-          </span>
-          <span className={type ? "text-slate-700" : "text-slate-400"}>
-            Configuration
-          </span>
-        </div>
-      </div>
+      <PageHeader
+        className="mb-7"
+        title="Add website"
+        description="Choose a site type, pick a project category, and optionally attach your own domains."
+        actions={
+          <div className="hidden items-center gap-3 text-xs font-semibold sm:flex">
+            <span
+              className={cn(
+                "grid h-7 w-7 place-items-center rounded-full",
+                type ? "bg-emerald-500 text-white" : "bg-panel-600 text-white",
+              )}
+            >
+              {type ? <Check className="h-4 w-4" /> : "1"}
+            </span>
+            <span className="text-slate-500">Site type</span>
+            <span className="h-px w-10 bg-slate-200" />
+            <span
+              className={cn(
+                "grid h-7 w-7 place-items-center rounded-full",
+                type ? "bg-panel-600 text-white" : "bg-slate-100 text-slate-400",
+              )}
+            >
+              2
+            </span>
+            <span className={type ? "text-slate-700" : "text-slate-400"}>
+              Configuration
+            </span>
+          </div>
+        }
+      />
       {!baseDomain && (
         <div className="mb-5 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
           <span>
             No base domain is configured, so system subdomains cannot be
             generated. Ask a super administrator to set one on the{" "}
-            <Link href={routeBase} className="font-semibold underline">
+            <Link href="/sites" className="font-semibold underline">
               Settings page
             </Link>
             .
@@ -425,59 +473,74 @@ export function CreateSiteForm({
               </p>
             </div>
             <div className="sm:col-span-2">
-              <Label htmlFor="category">Project category</Label>
-              <Select
-                id="category"
-                value={category?.id ?? ""}
-                onChange={(event) =>
-                  setCategory(
-                    categories.find((item) => item.id === event.target.value) ??
-                      null,
-                  )
-                }
-                required
-              >
-                <option value="">Select a category…</option>
-                {categories.map((item) => (
-                  <option
-                    key={item.id}
-                    value={item.id}
-                    disabled={item.nextId === null}
+              <details>
+                <summary className="cursor-pointer text-sm font-medium text-slate-600">
+                  Advanced: project group and generated address
+                </summary>
+                <div className="mt-3">
+                  <Label htmlFor="category">Project group</Label>
+                  <Select
+                    id="category"
+                    value={category?.id ?? ""}
+                    onChange={(event) =>
+                      setCategory(
+                        categories.find(
+                          (item) => item.id === event.target.value,
+                        ) ?? null,
+                      )
+                    }
+                    required
                   >
-                    {item.label} ({item.start}–{item.end}
-                    {item.nextId === null ? " · full" : ""})
-                  </option>
-                ))}
-              </Select>
-              <div className="mt-3 rounded-xl bg-slate-50 px-4 py-3 text-sm">
-                {category && previewDomain ? (
-                  <>
-                    <div className="flex items-center gap-2">
-                      <Globe2 className="h-4 w-4 shrink-0 text-panel-600" />
+                    <option value="">Select a category…</option>
+                    {categories.map((item) => (
+                      <option
+                        key={item.id}
+                        value={item.id}
+                        disabled={item.nextId === null}
+                      >
+                        {item.label}
+                        {item.nextId === null ? " · full" : ""}
+                      </option>
+                    ))}
+                  </Select>
+                  <div className="mt-3 rounded-xl bg-slate-50 px-4 py-3 text-sm">
+                    {category && previewDomain ? (
+                      <>
+                        <div className="flex items-center gap-2">
+                          <Globe2 className="h-4 w-4 shrink-0 text-panel-600" />
+                          <span className="text-slate-500">
+                            System domain:
+                          </span>{" "}
+                          <b className="break-all">{previewDomain}</b>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-500">
+                          Site id <b>{previewId}</b> · site user{" "}
+                          <b>site-{previewId}</b>
+                          {hasApplicationPort
+                            ? ` · website port ${previewPort}`
+                            : ""}{" "}
+                          — reserved automatically from this category. A DNS
+                          record is created for the system domain when
+                          Cloudflare is configured in Settings.
+                        </p>
+                        {hasApplicationPort && (
+                          <p className="mt-1 text-xs text-slate-500">
+                            The assigned website port matches the site id. Adapt
+                            the application to this port; Panelavo checks it
+                            again when the website is created.
+                          </p>
+                        )}
+                      </>
+                    ) : (
                       <span className="text-slate-500">
-                        System domain:
-                      </span>{" "}
-                      <b className="break-all">{previewDomain}</b>
-                    </div>
-                    <p className="mt-1 text-xs text-slate-500">
-                      Site id <b>{previewId}</b> · site user{" "}
-                      <b>site-{previewId}</b>
-                      {type && ["nodejs", "python", "docker"].includes(type)
-                        ? ` · application port ${previewPort} (site id + 10,000; use this port in your application)`
-                        : ""}{" "}
-                      — reserved automatically from this category. A DNS record
-                      is created for the system domain when Cloudflare is
-                      configured in Settings.
-                    </p>
-                  </>
-                ) : (
-                  <span className="text-slate-500">
-                    The next free id becomes the site identity, site user
-                    (site-&lt;id&gt;), and system subdomain. Applications
-                    receive a separate collision-checked loopback port.
-                  </span>
-                )}
-              </div>
+                        The next free id becomes the site identity, site user
+                        (site-&lt;id&gt;), system subdomain, and default private
+                        application port.
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </details>
             </div>
             <div className="sm:col-span-2">
               <Label htmlFor="alias">Your domains (optional)</Label>
@@ -485,7 +548,10 @@ export function CreateSiteForm({
                 <Input
                   id="alias"
                   value={aliasDraft}
-                  onChange={(event) => setAliasDraft(event.target.value)}
+                  onChange={(event) => {
+                    setAliasDraft(event.target.value);
+                    setIncludeWwwChoice(null);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
@@ -504,6 +570,22 @@ export function CreateSiteForm({
                   <Plus className="h-4 w-4" /> Add
                 </Button>
               </div>
+              {canOfferAliasWww && (
+                <label className="mt-2 flex items-center gap-2 text-sm text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={includeAliasWww}
+                    onChange={(event) =>
+                      setIncludeWwwChoice(event.target.checked)
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-panel-600 focus:ring-panel-500"
+                  />
+                  Also serve{" "}
+                  <span className="font-medium">
+                    www.{normalizedAliasDraft}
+                  </span>
+                </label>
+              )}
               {aliases.length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-2">
                   {aliases.map((alias) => (
@@ -583,8 +665,14 @@ export function CreateSiteForm({
                   ))}
                 </Select>
                 <p className="mt-1.5 text-xs text-slate-400">
-                  Your app must listen on the reserved port
-                  {previewPort ? ` (${previewPort})` : ""}.
+                  Operations supplies PORT
+                  {previewPort ? `=${previewPort}` : ""} when it starts your
+                  app. This assigned port matches the site id. For a manual
+                  start, listen on{" "}
+                  {previewPort
+                    ? `127.0.0.1:${previewPort}`
+                    : "the website port"}
+                  .
                 </p>
               </div>
             )}
@@ -604,104 +692,137 @@ export function CreateSiteForm({
                   ))}
                 </Select>
                 <p className="mt-1.5 text-xs text-slate-400">
-                  Your app must listen on the reserved port
-                  {previewPort ? ` (${previewPort})` : ""}.
+                  Operations supplies PORT
+                  {previewPort ? `=${previewPort}` : ""} when it starts your
+                  app. This assigned port matches the site id. For a manual
+                  start, listen on{" "}
+                  {previewPort
+                    ? `127.0.0.1:${previewPort}`
+                    : "the website port"}
+                  .
                 </p>
               </div>
             )}
             {type === "docker" && (
               <div className="sm:col-span-2">
                 <p className="rounded-xl bg-sky-50 px-4 py-3 text-xs leading-5 text-sky-800">
-                  NGINX will proxy this website to{" "}
+                  NGINX will send website traffic to the private website port{" "}
                   <b>http://127.0.0.1:{previewPort ?? "<application port>"}</b>.
-                  Publish your container on that port (for example{" "}
+                  Map that host port to your container&apos;s internal HTTP port
+                  (for example{" "}
                   <code className="rounded bg-white/70 px-1 py-0.5">
-                    docker run -p {previewPort ?? 30000}:80 …
+                    docker run -p 127.0.0.1:{previewPort ?? 20000}:80 …
                   </code>{" "}
-                  or a compose file), then use the site&apos;s Actions tab to
+                  or a compose file), then use the site&apos;s Operations tab to
                   manage it.
                 </p>
               </div>
             )}
             {type === "reverse-proxy" && (
               <div className="sm:col-span-2">
-                <Label htmlFor="reverseProxyUrl">Reverse proxy URL</Label>
-                <Input
-                  id="reverseProxyUrl"
-                  type="url"
-                  value={values.reverseProxyUrl || suggestedProxyUrl}
-                  onChange={(e) => change("reverseProxyUrl", e.target.value)}
-                  placeholder={
-                    suggestedProxyUrl || "http://127.0.0.1:<application port>"
-                  }
-                  required
-                />
-                <p className="mt-1.5 text-xs text-slate-400">
-                  Defaults to this site&apos;s reserved loopback port. Enter a
-                  different HTTP or HTTPS target only when the upstream lives
-                  elsewhere.
+                <p className="rounded-xl bg-rose-50 px-4 py-3 text-xs leading-5 text-rose-800">
+                  Run the upstream on the assigned site-id port{" "}
+                  <b>{suggestedProxyUrl || "http://127.0.0.1:<site id>"}</b>.
+                  This keeps the website id, site user, and private port easy to
+                  align.
                 </p>
+                <details className="mt-3 rounded-lg border border-slate-200 p-4">
+                  <summary className="cursor-pointer text-sm font-medium text-slate-700">
+                    Advanced: use a different upstream
+                  </summary>
+                  <div className="mt-3">
+                    <Label htmlFor="reverseProxyUrl">
+                      Custom reverse proxy URL
+                    </Label>
+                    <Input
+                      id="reverseProxyUrl"
+                      type="url"
+                      value={values.reverseProxyUrl}
+                      onChange={(e) =>
+                        change("reverseProxyUrl", e.target.value)
+                      }
+                      placeholder={
+                        suggestedProxyUrl ||
+                        "http://127.0.0.1:<application port>"
+                      }
+                    />
+                    <p className="mt-1.5 text-xs text-slate-400">
+                      Leave blank to use the assigned site-id port. Use a custom
+                      HTTP or HTTPS target only when the application cannot use
+                      that port or the upstream lives elsewhere.
+                    </p>
+                  </div>
+                </details>
               </div>
             )}
             <div className="sm:col-span-2">
-              <Label htmlFor="sitePassword">Site user password</Label>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <Input
-                    id="sitePassword"
-                    type={showPassword ? "text" : "password"}
-                    value={values.siteUserPassword}
-                    onChange={(e) => change("siteUserPassword", e.target.value)}
-                    placeholder="Generate a secure password"
-                    autoComplete="new-password"
-                    className="pr-10"
-                    minLength={12}
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((value) => !value)}
-                    className="absolute right-0 top-0 grid h-11 w-10 place-items-center text-slate-400"
-                    aria-label={
-                      showPassword ? "Hide password" : "Show password"
-                    }
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
+              <details>
+                <summary className="cursor-pointer text-sm font-medium text-slate-600">
+                  Advanced: server account access
+                </summary>
+                <div className="mt-3">
+                  <Label htmlFor="sitePassword">Site user password</Label>
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Input
+                        id="sitePassword"
+                        type={showPassword ? "text" : "password"}
+                        value={values.siteUserPassword}
+                        onChange={(e) =>
+                          change("siteUserPassword", e.target.value)
+                        }
+                        placeholder="Generate a secure password"
+                        autoComplete="new-password"
+                        className="pr-10"
+                        minLength={12}
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((value) => !value)}
+                        className="absolute right-0 top-0 grid h-11 w-10 place-items-center text-slate-400"
+                        aria-label={
+                          showPassword ? "Hide password" : "Show password"
+                        }
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      onClick={generate}
+                      aria-label="Generate password"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                    </Button>
+                    {values.siteUserPassword && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon"
+                        onClick={copyPassword}
+                        aria-label="Copy password"
+                      >
+                        {copied ? (
+                          <Check className="h-4 w-4 text-emerald-600" />
+                        ) : (
+                          <Clipboard className="h-4 w-4" />
+                        )}
+                      </Button>
                     )}
-                  </button>
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-400">
+                    Password for the site&apos;s system user (site-
+                    {previewId ?? "<id>"}) — used for SSH and SFTP.
+                  </p>
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={generate}
-                  aria-label="Generate password"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                </Button>
-                {values.siteUserPassword && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    onClick={copyPassword}
-                    aria-label="Copy password"
-                  >
-                    {copied ? (
-                      <Check className="h-4 w-4 text-emerald-600" />
-                    ) : (
-                      <Clipboard className="h-4 w-4" />
-                    )}
-                  </Button>
-                )}
-              </div>
-              <p className="mt-1.5 text-xs text-slate-400">
-                Password for the site&apos;s system user (site-
-                {previewId ?? "<id>"}) — used for SSH and SFTP.
-              </p>
+              </details>
             </div>
             {error && (
               <div
@@ -720,7 +841,7 @@ export function CreateSiteForm({
           </div>
           <div className="flex items-center justify-end gap-3 border-t border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-7">
             <Button type="button" variant="ghost" asChild>
-              <Link href={routeBase}>Cancel</Link>
+              <Link href="/sites">Cancel</Link>
             </Button>
             <Button type="submit" disabled={busy || !category || !baseDomain}>
               {busy ? (

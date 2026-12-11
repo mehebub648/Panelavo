@@ -61,7 +61,8 @@ describe("log redaction", () => {
     const request = new Request("https://panel.example.test/api/sites/test", {
       method: "POST",
       headers: {
-        "x-forwarded-for": "203.0.113.8, 127.0.0.1",
+        "x-forwarded-for": "198.51.100.9, 203.0.113.8",
+        "x-real-ip": "203.0.113.8",
         "user-agent": "test-agent",
       },
     });
@@ -149,6 +150,43 @@ describe("audit ledger", () => {
     expect(page.pagination.total).toBeLessThan(12);
   });
 
+  it("chains a new event to the last valid record across tail chunks", async () => {
+    process.env.PANEL_AUDIT_MAX_BYTES = "5000000";
+    for (let index = 0; index < 40; index += 1)
+      await audit("chunk.test", "success", { index, detail: "é".repeat(800) });
+    const file = join(directory, "audit", "audit.jsonl");
+    const [lastValid] = (await readAuditEvents({ pageSize: 1 })).events;
+    // A malformed record larger than one tail chunk, with multi-byte text,
+    // then a second malformed line.
+    await writeFile(
+      file,
+      `${await readFile(file, "utf8")}{"broken":"${"ü".repeat(70_000)}\n{"partial\n`,
+    );
+
+    await audit("after.garbage", "success", { ok: true });
+    const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
+    const appended = JSON.parse(lines.at(-1)!) as {
+      action: string;
+      previousHash: string;
+    };
+    expect(appended.action).toBe("after.garbage");
+    expect(appended.previousHash).toBe(lastValid.hash);
+  });
+
+  it("does not glue a new event to a partial line left by an interrupted append", async () => {
+    await audit("before.crash", "success", { ok: true });
+    const file = join(directory, "audit", "audit.jsonl");
+    await writeFile(file, `${await readFile(file, "utf8")}{"interrupted":`);
+
+    await audit("after.crash", "success", { ok: true });
+    const page = await readAuditEvents({ pageSize: 10 });
+    expect(page.events.map((event) => event.action)).toEqual([
+      "after.crash",
+      "before.crash",
+    ]);
+    expect(page.events[0].previousHash).toBe(page.events[1].hash);
+  });
+
   it("detects modified retained records", async () => {
     await audit("security.change", "success", auditContext({ actor: "admin" }));
     const file = join(directory, "audit", "audit.jsonl");
@@ -158,5 +196,28 @@ describe("audit ledger", () => {
     const page = await readAuditEvents();
     expect(page.integrity.valid).toBe(false);
     expect(page.integrity.issues.join(" ")).toContain("content hash");
+  });
+});
+
+describe("audit reads", () => {
+  it("parses and verifies the ledger after releasing the audit lock", async () => {
+    for (let index = 0; index < 20; index += 1)
+      await audit("site.updated", "success", {
+        target: { type: "site", id: `site-${index}.test` },
+      } as never);
+    const { existsSync } = await import("node:fs");
+    const lockHeld = () => existsSync(join(directory, "audit", ".write-lock"));
+    const heldWhileParsing: boolean[] = [];
+    const parse = JSON.parse;
+    const spy = vi.spyOn(JSON, "parse").mockImplementation((...args: Parameters<typeof JSON.parse>) => {
+      if (typeof args[0] === "string" && args[0].includes('"previousHash"'))
+        heldWhileParsing.push(lockHeld());
+      return parse(...args);
+    });
+    const page = await readAuditEvents({ pageSize: 5 });
+    spy.mockRestore();
+    expect(page.integrity.valid).toBe(true);
+    expect(heldWhileParsing.length).toBeGreaterThanOrEqual(20);
+    expect(heldWhileParsing.every((held) => !held)).toBe(true);
   });
 });

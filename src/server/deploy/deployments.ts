@@ -1,4 +1,3 @@
-import { getFleetState } from "@/server/fleet/store";
 import { getPanelPublicDomain } from "@/server/sites/panel-self";
 import { z } from "zod";
 import {
@@ -6,6 +5,7 @@ import {
   gitReference,
   healthPathSchema,
   idempotencyKeySchema,
+  type DeploymentResult,
 } from "@/lib/deployment";
 import {
   deployHooksSchema,
@@ -29,9 +29,12 @@ import {
 } from "@/server/auth/api-tokens";
 import { AppError } from "@/server/cloudpanel/errors";
 import {
+  executionFailure,
   listSiteJobs,
   startBackgroundJob,
+  type McpJob,
 } from "@/server/jobs/background-jobs";
+import { sendNotification } from "@/server/notifications/send";
 import { assertDiskGrowthAllowed } from "@/server/system/storage-hygiene";
 import { getSiteMeta } from "@/server/sites/site-meta";
 import type { RawOperationsData } from "@/types/operations";
@@ -61,7 +64,6 @@ const settingsStore = jsonStore<{ sites: Record<string, StoredSettings> }>(
       .parse(value),
   true,
 );
-let settingsQueue: Promise<unknown> = Promise.resolve();
 
 async function storedSettings(
   domain: string,
@@ -96,17 +98,12 @@ async function deploymentAccess(
 
 export async function getDeploymentSettings(actor: PanelActor, domain: string) {
   const { client, site } = await deploymentAccess(actor, domain);
-  const [settings, runtime, git] = await Promise.all([
+  const [settings, sections] = await Promise.all([
     storedSettings(domain, String(site.id)),
-    client.getSiteSection(
-      actor.cloudPanel,
-      domain,
-      "actions",
-    ) as Promise<RawOperationsData>,
-    client.getSiteSection(actor.cloudPanel, domain, "git") as Promise<{
-      branch?: string;
-    }>,
+    client.getSiteSections(actor.cloudPanel, domain, ["actions", "git"]),
   ]);
+  const runtime = sections.actions as RawOperationsData;
+  const git = sections.git as { branch?: string };
   return { ...settings, branch: settings.branch || git.branch || "", runtime };
 }
 
@@ -128,8 +125,7 @@ export async function saveDeploymentSettings(
     healthPath: settings.healthPath,
     deployOperations: settings.hooks,
   });
-  const save = settingsQueue.then(async () => {
-    const value = await settingsStore.load();
+  await settingsStore.mutate(async (value) => {
     value.sites[domain.toLowerCase()] = {
       branch: settings.branch,
       healthPath: settings.healthPath,
@@ -137,10 +133,7 @@ export async function saveDeploymentSettings(
       siteId: String(site.id),
     };
     await setDeployHooks(domain, settings.hooks);
-    await settingsStore.save(value);
   });
-  settingsQueue = save.catch(() => undefined);
-  await save;
   return settings;
 }
 
@@ -156,6 +149,46 @@ export async function listDeployments(actor: PanelActor, domain: string) {
       createdAt,
       finishedAt,
     })),
+  };
+}
+
+export type DeploymentJobSummary = Pick<
+  McpJob,
+  "id" | "kind" | "status" | "createdAt" | "updatedAt" | "startedAt" | "finishedAt" | "error"
+> & { commit?: string };
+
+function summarizeDeployment(job: McpJob): DeploymentJobSummary {
+  const commit = (job.result as DeploymentResult | undefined)?.source?.commit;
+  return {
+    id: job.id,
+    kind: job.kind,
+    status: job.status,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    error: job.error,
+    ...(typeof commit === "string" ? { commit } : {}),
+  };
+}
+
+/**
+ * Polling view: every deployment as a small summary plus the full record of
+ * one job (the requested one, else the newest), instead of up to 50 full
+ * results with logs and step output on every poll.
+ */
+export async function listDeploymentSummaries(
+  actor: PanelActor,
+  domain: string,
+  detailId?: string,
+) {
+  const listed = await listDeployments(actor, domain);
+  if (!canWriteSites(actor.user)) return listed;
+  const jobs = listed.jobs as McpJob[];
+  const detail = jobs.find((job) => job.id === detailId) ?? jobs[0];
+  return {
+    jobs: jobs.map(summarizeDeployment),
+    ...(detail ? { detail } : {}),
   };
 }
 
@@ -216,8 +249,9 @@ export async function startDeployment(
       timeoutSeconds: 1800,
       idempotencyKey,
       request,
+      durableOperation: true,
     },
-    async ({ signal, progress }) => {
+    async ({ operationId, signal, progress }) => {
       const access = await deploymentAccess(actor, domain);
       const user = await decorateUser(
         await access.client.getCurrentUser(actor.cloudPanel),
@@ -251,37 +285,58 @@ export async function startDeployment(
           String(user.id),
           String(site.id),
         );
-      if (
-        actor.authentication === "fleet" &&
-        !(await getFleetState()).nodeLinks.some(
-          (link) =>
-            link.connectionId === actor.credentialId &&
-            String(link.owner.id) === String(user.id) &&
-            ["online", "degraded"].includes(link.status),
-        )
-      )
-        throw new AppError(
-          "FORBIDDEN",
-          "The connected-server authorization is no longer active.",
-          403,
-        );
       await assertDiskGrowthAllowed();
-      return access.client.manageSiteSection(
-        actor.cloudPanel,
-        domain,
-        "actions",
-        {
-          action: "deployment",
-          source: input.source,
-          branch: request.branch,
-          expectedCommit: input.expectedCommit,
-          healthPath: settings.healthPath,
-          deployOperations: settings.hooks,
-        },
-        { signal, onProgress: progress },
-      );
+      let failure: string | undefined;
+      try {
+        const result = await access.client.manageSiteSection(
+          actor.cloudPanel,
+          domain,
+          "actions",
+          {
+            action: "deployment",
+            source: input.source,
+            branch: request.branch,
+            expectedCommit: input.expectedCommit,
+            healthPath: settings.healthPath,
+            deployOperations: settings.hooks,
+          },
+          { operationId, signal, onProgress: progress },
+        );
+        failure = executionFailure(result);
+        return result;
+      } catch (error) {
+        // Deployments cannot be cancelled, so an abort means the job timed out.
+        failure = signal.aborted
+          ? "The deployment timed out and its server process was stopped."
+          : error instanceof AppError
+            ? error.message
+            : "The deployment failed unexpectedly.";
+        throw error;
+      } finally {
+        if (failure)
+          notifyDeploymentFailure(actor, domain, request.branch, failure);
+      }
     },
   );
+}
+
+function notifyDeploymentFailure(
+  actor: PanelActor,
+  domain: string,
+  branch: string | undefined,
+  failure: string,
+) {
+  const by =
+    actor.authentication === "api-token"
+      ? "a deployment token"
+      : actor.user.username;
+  void sendNotification({
+    title: `Deployment failed for ${domain}`,
+    message: `${failure} Started by ${by}${branch ? ` from branch ${branch}` : ""}. Open the website's Deploy tab for the step output.`,
+    severity: "critical",
+    event: "deployments.failed",
+    site: domain,
+  }).catch(() => undefined);
 }
 
 export async function manageDeploymentTokens(
@@ -290,7 +345,7 @@ export async function manageDeploymentTokens(
   input: unknown = { action: "list" },
 ) {
   const { site } = await deploymentAccess(actor, domain);
-  if (!["session", "fleet"].includes(actor.authentication))
+  if (actor.authentication !== "session")
     throw new AppError(
       "FORBIDDEN",
       "Manage deployment tokens from the browser.",
@@ -308,7 +363,7 @@ export async function manageDeploymentTokens(
       z.object({ action: z.literal("revoke"), id: z.string().uuid() }).strict(),
     ])
     .parse(input);
-  const tokens = (await listApiTokens(actor.user.username)).filter(
+  const tokens = (await listApiTokens(String(actor.user.id))).filter(
     (token) =>
       token.deployment?.siteId === String(site.id) &&
       token.deployment.ownerUserId === String(actor.user.id),
@@ -321,10 +376,10 @@ export async function manageDeploymentTokens(
   if (operation.action === "revoke") {
     if (!tokens.some((token) => token.id === operation.id))
       throw new AppError("SITE_NOT_FOUND", "Token not found.", 404);
-    await revokeApiToken(actor.user.username, operation.id);
+    await revokeApiToken(String(actor.user.id), operation.id);
     return { tokens: tokens.filter((token) => token.id !== operation.id) };
   }
-  return createApiToken(actor.user.username, {
+  return createApiToken(actor.user.username, String(actor.user.id), {
     name: operation.name,
     scopes: ["deployments:write"],
     expiresInDays: 90,

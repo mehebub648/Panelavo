@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod4";
 import { digest, pluginTransaction, requireGroup } from "./store";
-import { serverCredentials, withPanelClient } from "./remote";
+import { serverCredentials, withPanelSession } from "./remote";
 
 const accountSchema = z.object({
   id: z.string().trim().min(1).max(256),
@@ -72,10 +72,13 @@ export async function connectedServers(
     remotes.map(async (remote) => {
       try {
         const credentials = await serverCredentials(groupId, remote.id);
-        const identity = await withPanelClient(credentials, async (client) =>
-          readPanelIdentity(
-            await client.callTool({ name: "panelavo_whoami", arguments: {} }),
-          ),
+        const identity = await withPanelSession(
+          groupId,
+          credentials,
+          async ({ client }) =>
+            readPanelIdentity(
+              await client.callTool({ name: "panelavo_whoami", arguments: {} }),
+            ),
         );
         return {
           ...remote,

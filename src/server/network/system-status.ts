@@ -4,10 +4,8 @@ import { getServerPublicIp } from "@/server/network/server-ip";
 import { getPanelSettings } from "@/server/settings/store";
 import type { AddressMode } from "@/server/settings/store";
 
-// Whether the panel is usable: a base domain is configured AND the wildcard
-// *.<serverIp>.<baseDomain> resolves to this server. The whole site scheme
-// (site-<id>.<ip>.<base>) depends on that one record, so the panel gates access
-// on it until it is live.
+// Generated-site creation requires a resolving installation address.
+// Existing management stays available with diagnostics during DNS failure.
 
 export type SystemStatus = {
   baseDomain: string;

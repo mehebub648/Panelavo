@@ -26,10 +26,11 @@ export const SITE_CATEGORIES: SiteCategory[] = [
   },
   { id: "demo", label: "Demo/Preview projects", start: 24000, end: 24999 },
   { id: "internal", label: "Internal tools", start: 25000, end: 25999 },
-  { id: "reserved", label: "Reserved/Future", start: 26000, end: 29999 },
+  { id: "reserved", label: "General projects", start: 26000, end: 29999 },
 ];
 
 export type SubdomainBlockMode = "none" | "error" | "redirect";
+export type WwwCanonicalMode = "apex" | "www" | "both";
 
 export type SiteMeta = {
   id: number;
@@ -37,6 +38,9 @@ export type SiteMeta = {
   aliases: string[];
   block: SubdomainBlockMode;
   redirectTo?: string;
+  /** Preferred address for each served bare/www pair. */
+  wwwCanonical?: Record<string, WwwCanonicalMode>;
+  /** Legacy bare-to-www settings retained while metadata migrates in place. */
   wwwRedirects?: string[];
   // Linked-service sites: real CloudPanel reverse-proxy sites that the panel
   // groups under a parent site (e.g. api.app.com under app.com). `parent` is
@@ -100,16 +104,15 @@ export async function getLinkedServiceMeta(
 }
 
 export async function setSiteMeta(domain: string, meta: SiteMeta) {
-  const value = await store.load();
-  value.sites[domain.toLowerCase()] = meta;
-  await store.save(value);
+  await store.mutate((value) => {
+    value.sites[domain.toLowerCase()] = meta;
+  });
 }
 
 export async function removeSiteMeta(domain: string) {
-  const value = await store.load();
-  if (!(domain.toLowerCase() in value.sites)) return;
-  delete value.sites[domain.toLowerCase()];
-  await store.save(value);
+  await store.mutate((value) => {
+    delete value.sites[domain.toLowerCase()];
+  });
 }
 
 /**
@@ -151,83 +154,4 @@ export async function allocateSiteId(
       409,
     );
   return { id, category };
-}
-
-/**
- * Move a site's identity reservation to another category id. Runtime port
- * changes do not call this helper and never change site identity.
- */
-export async function changeSiteId(
-  domain: string,
-  newId: number,
-  externallyUsedPorts: number[] = [],
-) {
-  const value = await store.load();
-  const key = domain.toLowerCase();
-  const meta = validateSiteIdChange(
-    value.sites,
-    key,
-    newId,
-    externallyUsedPorts,
-  );
-  if (meta.id === newId) return meta;
-  const category = SITE_CATEGORIES.find(
-    (item) => newId >= item.start && newId <= item.end,
-  )!;
-  meta.id = newId;
-  meta.category = category.id;
-  await store.save(value);
-  return meta;
-}
-
-export function validateSiteIdChange(
-  sites: Record<string, SiteMeta>,
-  domain: string,
-  newId: number,
-  externallyUsedPorts: number[] = [],
-) {
-  const key = domain.toLowerCase();
-  const meta = sites[key];
-  if (!meta)
-    throw new AppError(
-      "SITE_NOT_FOUND",
-      "This website has no reserved id.",
-      404,
-    );
-  if (meta.id === newId) return meta;
-  const category = SITE_CATEGORIES.find(
-    (item) => newId >= item.start && newId <= item.end,
-  );
-  if (!category)
-    throw new AppError(
-      "INVALID_REQUEST",
-      "Choose a site id inside one of the project category ranges (20000–29999).",
-      400,
-    );
-  const taken = new Set([
-    ...Object.entries(sites)
-      .filter(([other]) => other !== key)
-      .map(([, value]) => value.id),
-    ...externallyUsedPorts,
-  ]);
-  if (taken.has(newId))
-    throw new AppError(
-      "INVALID_REQUEST",
-      `Site id ${newId} is already reserved by another website.`,
-      409,
-    );
-  return meta;
-}
-
-export async function assertSiteIdChange(
-  domain: string,
-  newId: number,
-  externallyUsedPorts: number[] = [],
-) {
-  return validateSiteIdChange(
-    (await store.load()).sites,
-    domain,
-    newId,
-    externallyUsedPorts,
-  );
 }

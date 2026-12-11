@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { OAuthErrorCode } from "@modelcontextprotocol/server";
 import type { NextRequest } from "next/server";
 import { requireUser } from "@/server/auth/require-user";
@@ -52,7 +53,7 @@ function one(params: URLSearchParams, name: string) {
   return values[0];
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     getMcpPublicUrls(request);
     assertSameOrigin(request);
@@ -75,3 +76,5 @@ export async function POST(request: NextRequest) {
     return mcpOAuthErrorResponse(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

@@ -1,0 +1,56 @@
+import {
+  Activity,
+  BellRing,
+  Cloud,
+  LifeBuoy,
+  Link2,
+  ShieldCheck,
+  Timer,
+} from "lucide-react";
+import type { CardHeadingProps } from "@/components/ui/card";
+
+/**
+ * Headings for the panel settings blocks. The blocks render content only; the
+ * Settings page frames them with these.
+ */
+export const settingsSections = {
+  cloud: {
+    icon: Cloud,
+    title: "Panelavo Cloud account",
+    description:
+      "Connect your account to see and manage this server in Panelavo Cloud.",
+  },
+  security: {
+    icon: ShieldCheck,
+    title: "Account security policy",
+    description: "Applies to new sessions and future password changes.",
+  },
+  recovery: {
+    icon: LifeBuoy,
+    title: "Panel recovery",
+    description:
+      "Download an encrypted copy of this panel's settings and keys.",
+  },
+  notifications: {
+    icon: BellRing,
+    title: "Notifications",
+    description:
+      "Email and webhook channels, which alerts they send, and recent deliveries.",
+  },
+  monitoring: {
+    icon: Activity,
+    title: "Monitoring rules",
+    description:
+      "Debounced resource thresholds plus certificate and update events.",
+  },
+  services: {
+    icon: Timer,
+    title: "Background services",
+    description: "Scheduled checks that run inside Panelavo.",
+  },
+  address: {
+    icon: Link2,
+    title: "Panel address",
+    description: "Move this panel to your own domain.",
+  },
+} satisfies Record<string, CardHeadingProps>;

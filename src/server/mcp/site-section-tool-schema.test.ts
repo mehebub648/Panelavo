@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { operationCommands, operationFixCommands } from "@/schemas/operations";
+import {
+  gitRequestSchema,
+  operationCommands,
+  operationFixCommands,
+} from "@/schemas/operations";
 import { siteSectionToolSchema } from "./site-section-tool-schema";
 
 const domain = "site-100.example.com";
@@ -50,6 +54,7 @@ describe("MCP site-section tool schema", () => {
           password: "LongPassword!123",
         },
         { action: "delete", name: "app-db" },
+        { action: "import", name: "app-db", path: "htdocs/dump.sql.gz" },
       ],
       certificates: [
         {
@@ -148,6 +153,7 @@ describe("MCP site-section tool schema", () => {
           action: "clone",
           url: "https://github.com/example/app.git",
           branch: "main",
+          preserveExisting: true,
         },
         { action: "init" },
         {
@@ -158,6 +164,12 @@ describe("MCP site-section tool schema", () => {
         { action: "pull", branch: "main" },
         { action: "push", branch: "main" },
         { action: "checkout", branch: "release/v1" },
+        { action: "create-branch", branch: "release/v2" },
+        { action: "set-upstream", branch: "origin/release/v2" },
+        { action: "merge", branch: "release/v2" },
+        { action: "resolve-conflict", path: "src/index.ts", choice: "working" },
+        { action: "continue" },
+        { action: "abort" },
         { action: "commit", message: "Deploy release" },
         { action: "diff", path: "src/index.ts" },
         { action: "discard", path: "src/index.ts" },
@@ -184,6 +196,7 @@ describe("MCP site-section tool schema", () => {
           note: "Before deployment",
         },
         { action: "restore", id: "backup-123", scope: "files" },
+        { action: "recover", id: "backup-123" },
         { action: "delete", id: "backup-123" },
       ],
       "cron-jobs": [
@@ -192,6 +205,16 @@ describe("MCP site-section tool schema", () => {
           schedule: "*/5 * * * *",
           command: "php artisan schedule:run",
         },
+        {
+          action: "edit",
+          id: "12",
+          schedule: "0 3 * * mon-fri",
+          command: "php artisan backup:run",
+        },
+        { action: "pause", id: 12 },
+        { action: "resume", id: 12 },
+        { action: "run", id: 12 },
+        { action: "history" },
         { action: "delete", id: 12 },
       ],
       logs: [
@@ -313,7 +336,20 @@ describe("MCP site-section tool schema", () => {
     });
   });
 
+  it("accepts a files-only pull like the browser API", () => {
+    const operation = { action: "pull", branch: "main", filesOnly: true };
+    expect(gitRequestSchema.safeParse(operation).success).toBe(true);
+    parses("git", operation);
+    rejects("git", { action: "pull", branch: "main", filesOnly: "yes" });
+  });
+
   it("retains existing conditional operation and per-area limits", () => {
+    for (const branch of ["--force", "main..other", "a//b", "a.lock", "/main"]) {
+      rejects("git", { action: "create-branch", branch });
+    }
+    rejects("git", { action: "resolve-conflict", path: "file.txt", choice: "shell" });
+    rejects("git", { action: "continue", command: "reset --hard" });
+    rejects("git", { action: "clone", url: "https://example.test/app.git", preserveExisting: "yes" });
     rejects("actions", { action: "run", command: "npm-run" });
     rejects("actions", {
       action: "run",
@@ -340,6 +376,20 @@ describe("MCP site-section tool schema", () => {
       schedule: "* * * *",
       command: "echo wrong schedule",
     });
+    rejects("cron-jobs", {
+      action: "edit",
+      id: 12,
+      schedule: "* * * * ;reboot",
+      command: "true",
+    });
+    rejects("cron-jobs", { action: "run" });
+    rejects("databases", { action: "import", name: "app-db", path: "dump.zip" });
+    rejects("databases", {
+      action: "rotate-password",
+      name: "app-db",
+      user: "app-user",
+    });
+    rejects("cron-jobs", { action: "history", id: 12 });
     rejects("cron-jobs", {
       action: "add",
       schedule: "* * * * *",

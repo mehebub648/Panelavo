@@ -1,10 +1,13 @@
+import { withRequestScope } from "@/server/request-scope";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
 
-export function GET() {
+function handleGET() {
   return NextResponse.json(
     { status: "ok" },
     { headers: { "cache-control": "no-store" } },
   );
 }
+
+export const GET = withRequestScope(handleGET);

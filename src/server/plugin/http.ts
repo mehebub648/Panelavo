@@ -28,7 +28,7 @@ import {
   type PluginGroup,
 } from "./store";
 import { beginServerLogin, finishServerLogin } from "./login";
-import { disconnectServer, revokeRemote } from "./remote";
+import { disconnectServer, dropPanelSessions, revokeRemote } from "./remote";
 import { servePluginMcp } from "./server";
 import { connectedServers } from "./profile";
 
@@ -245,6 +245,7 @@ export async function pluginHttp(request: NextRequest) {
           s.groups = s.groups.filter((g) => g.id !== group.id);
           s.logins = s.logins.filter((l) => l.groupId !== group.id);
         });
+        dropPanelSessions(group.id);
         await Promise.allSettled(group.servers.map(revokeRemote));
         const response = redirect("/connect");
         response.headers.set("set-cookie", cookie("", 0));

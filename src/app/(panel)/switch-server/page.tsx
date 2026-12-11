@@ -1,13 +1,11 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
-import { requireFleetSuperAdminOrRedirect } from "@/server/fleet/auth";
-import { ServerSwitcher } from "@/components/settings/server-switcher";
+import { redirect } from "next/navigation";
+import { requireUserOrRedirect } from "@/server/auth/require-user";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Switch server" };
 
 export default async function SwitchServerPage() {
-  if (!(await requireFleetSuperAdminOrRedirect({ allowDuringUpdate: true })))
-    notFound();
-  return <ServerSwitcher />;
+  await requireUserOrRedirect({ allowDuringUpdate: true });
+  redirect("/sites?switchServer=1");
 }

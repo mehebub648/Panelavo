@@ -1,11 +1,13 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
+  AlertTriangle,
   Braces,
   Check,
+  CircleAlert,
   Clipboard,
   Code2,
   Container,
@@ -27,19 +29,22 @@ import type {
   SiteType,
 } from "@/types/cloudpanel";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { SITE_TYPE_LABELS } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import type { SiteIssueBadge } from "@/server/health/site-health";
 
-type ListedSite = CloudPanelSite;
-
-const typeLabels: Record<SiteType, string> = {
-  php: "PHP",
-  nodejs: "Node.js",
-  static: "Static HTML",
-  python: "Python",
-  "reverse-proxy": "Reverse proxy",
-  docker: "Docker",
+// Servers older than v0.1.264 list no issues.
+type ListedSite = CloudPanelSite & { issues?: SiteIssueBadge[] };
+type CreationNotice = {
+  domain: string;
+  type?: SiteType;
+  port?: number;
 };
+
+const typeLabels = SITE_TYPE_LABELS;
 const typeVisuals: Record<SiteType, { icon: typeof Globe2; color: string }> = {
   php: { icon: Code2, color: "bg-violet-50 text-violet-600" },
   nodejs: { icon: Braces, color: "bg-emerald-50 text-emerald-600" },
@@ -64,23 +69,54 @@ function TypeBadge({ type }: { type?: SiteType }) {
     </span>
   );
 }
-export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/sites" }: { user: CloudPanelUser; apiBase?: string; routeBase?: string; listHref?: string }) {
+/** The website's most urgent problem, linked to the section that fixes it. */
+function HealthBadge({ site }: { site: ListedSite }) {
+  const issue = site.issues?.[0];
+  if (!issue) return null;
+  const more = (site.issues?.length ?? 1) - 1;
+  const critical = issue.severity === "critical";
+  const Icon = critical ? CircleAlert : AlertTriangle;
+  return (
+    <Link
+      href={`/sites/${encodeURIComponent(site.domain)}/${issue.section}`}
+      aria-label={`${issue.title}${more ? `, and ${more} more` : ""}`}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500",
+        critical
+          ? "bg-red-50 text-red-700 hover:bg-red-100"
+          : "bg-amber-50 text-amber-800 hover:bg-amber-100",
+      )}
+    >
+      <Icon aria-hidden="true" className="h-3 w-3" />
+      {issue.title}
+      {more ? <span className="opacity-70">+{more}</span> : null}
+    </Link>
+  );
+}
+function primaryDomain(site: ListedSite) {
+  return site.meta?.aliases?.[0] || site.domain;
+}
+export function SiteList({ user, initialSites }: { user: CloudPanelUser; initialSites?: ListedSite[] }) {
   const router = useRouter();
   const params = useSearchParams();
-  const [sites, setSites] = useState<ListedSite[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [sites, setSites] = useState<ListedSite[]>(initialSites ?? []);
+  const [loading, setLoading] = useState(!initialSites);
+  // Server-rendered data makes the first client request redundant.
+  const loadedOnServer = useRef(Boolean(initialSites));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [type, setType] = useState("all");
   const [copied, setCopied] = useState("");
+  const [creationNotice, setCreationNotice] =
+    useState<CreationNotice | null>(null);
   const load = useCallback(
     async (refresh = false) => {
       if (refresh) setRefreshing(true);
       else setLoading(true);
       setError("");
       try {
-        const response = await fetch(`${apiBase}/api/sites`, { cache: "no-store" });
+        const response = await fetch("/api/sites", { cache: "no-store" });
         const result = await response.json();
         if (response.status === 401) {
           router.replace("/login?reason=session-expired");
@@ -103,18 +139,41 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
         setRefreshing(false);
       }
     },
-    [router, apiBase],
+    [router],
   );
   useEffect(() => {
+    if (loadedOnServer.current) {
+      loadedOnServer.current = false;
+      return;
+    }
     void load();
   }, [load]);
   useEffect(() => {
     const created = params.get("created");
     if (created) {
-      toast.success(`${created} was created`);
-      router.replace(listHref, { scroll: false });
+      const typeValue = params.get("createdType");
+      const portValue = Number(params.get("createdPort"));
+      const createdType =
+        typeValue && typeValue in typeLabels
+          ? (typeValue as SiteType)
+          : undefined;
+      const createdPort =
+        Number.isInteger(portValue) && portValue >= 1 && portValue <= 65_535
+          ? portValue
+          : undefined;
+      setCreationNotice({
+        domain: created,
+        type: createdType,
+        port: createdPort,
+      });
+      toast.success(`${created} was created`, {
+        description: createdPort
+          ? `Website port: ${createdPort}`
+          : undefined,
+      });
+      router.replace("/sites", { scroll: false });
     }
-  }, [params, router, listHref]);
+  }, [params, router]);
   const types = useMemo(
     () =>
       [
@@ -190,25 +249,62 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
     );
   return (
     <div className="mx-auto max-w-[1380px] space-y-5">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">
-            Your websites
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            {sites.length} {sites.length === 1 ? "website" : "websites"}{" "}
-            available to your server account
-          </p>
-        </div>
-        {user.canCreateSites && (
-          <Button asChild>
-            <Link href={`${routeBase}/sites/new`}>
-              <Plus className="h-4 w-4" />
-              Add website
-            </Link>
-          </Button>
-        )}
-      </div>
+      {creationNotice && (
+        <section className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex min-w-0 gap-3">
+              <Check className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+              <div>
+                <p className="font-bold">{creationNotice.domain} was created</p>
+                {creationNotice.port && (
+                  <>
+                    <p className="mt-1 text-emerald-900">
+                      Website port:{" "}
+                      <code className="rounded bg-white/70 px-1.5 py-0.5 font-bold">
+                        {creationNotice.port}
+                      </code>
+                    </p>
+                    <p className="mt-1 text-xs text-emerald-800">
+                      {creationNotice.type === "docker"
+                        ? `Map 127.0.0.1:${creationNotice.port} to the container’s internal HTTP port.`
+                        : `Operations supplies PORT=${creationNotice.port}; manual starts should listen on 127.0.0.1:${creationNotice.port}.`}
+                    </p>
+                  </>
+                )}
+              </div>
+            </div>
+            {creationNotice.port && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(
+                    String(creationNotice.port),
+                  );
+                  toast.success("Website port copied");
+                }}
+              >
+                <Clipboard className="h-4 w-4" /> Copy port
+              </Button>
+            )}
+          </div>
+        </section>
+      )}
+      <PageHeader
+        title="Websites"
+        description={`${sites.length} ${sites.length === 1 ? "website" : "websites"} available to your server account`}
+        actions={
+          user.canCreateSites && (
+            <Button asChild>
+              <Link href="/sites/new">
+                <Plus className="h-4 w-4" />
+                Add website
+              </Link>
+            </Button>
+          )
+        }
+      />
       <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-card">
         <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center">
           <div className="relative flex-1">
@@ -260,7 +356,7 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
               </p>
               {user.canCreateSites && (
                 <Button asChild className="mt-6">
-                  <Link href={`${routeBase}/sites/new`}>
+                  <Link href="/sites/new">
                     <Plus className="h-4 w-4" />
                     Create website
                   </Link>
@@ -316,13 +412,19 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                           )}
                           <SiteIcon type={site.type} className="h-9 w-9" />
                           <div>
-                            <p className="flex items-center gap-2 font-semibold text-slate-800">
-                              {site.meta?.aliases?.[0] || site.domain}
+                            <p className="flex flex-wrap items-center gap-2 font-semibold text-slate-800">
+                              <Link
+                                href={`/sites/${encodeURIComponent(site.domain)}`}
+                                className="hover:text-panel-700 hover:underline"
+                              >
+                                {primaryDomain(site)}
+                              </Link>
                               {site.meta?.parent && (
                                 <span className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-500">
                                   {site.meta?.serviceName || "service"}
                                 </span>
                               )}
+                              <HealthBadge site={site} />
                             </p>
                             <p className="mt-0.5 text-[11px] text-slate-400">
                               {(site.meta?.aliases?.[0] && site.meta?.aliases?.[0] !== site.domain) ? `ID: ${site.domain}` : ""}
@@ -341,17 +443,17 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                       <td className="px-6 py-4">
                         <div className="flex justify-end gap-1">
                           <Button variant="ghost" size="icon" asChild>
-                            <Link href={`${routeBase}/sites/${encodeURIComponent(site.domain)}`} aria-label={`Manage ${site.domain}`}>
+                            <Link href={`/sites/${encodeURIComponent(site.domain)}`} aria-label={`Manage ${site.domain}`}>
                               <Settings className="h-4 w-4" />
                             </Link>
                           </Button>
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={() => copy(site.domain)}
-                            aria-label={`Copy ${site.domain}`}
+                            onClick={() => copy(primaryDomain(site))}
+                            aria-label={`Copy ${primaryDomain(site)}`}
                           >
-                            {copied === site.domain ? (
+                            {copied === primaryDomain(site) ? (
                               <Check className="h-4 w-4 text-emerald-600" />
                             ) : (
                               <Clipboard className="h-4 w-4" />
@@ -395,17 +497,17 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                       {/* Tapping the domain copies it — no separate copy button. */}
                       <button
                         type="button"
-                        onClick={() => copy(site.meta?.aliases?.[0] || site.domain)}
+                        onClick={() => copy(primaryDomain(site))}
                         className="flex w-full items-center gap-1.5 text-left"
-                        aria-label={`Copy ${site.meta?.aliases?.[0] || site.domain}`}
+                        aria-label={`Copy ${primaryDomain(site)}`}
                       >
-                        <span className="truncate font-semibold text-slate-800">{site.meta?.aliases?.[0] || site.domain}</span>
+                        <span className="truncate font-semibold text-slate-800">{primaryDomain(site)}</span>
                         {site.meta?.parent && (
                           <span className="shrink-0 rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-500">
                             {site.meta?.serviceName || "service"}
                           </span>
                         )}
-                        {copied === (site.meta?.aliases?.[0] || site.domain) ? (
+                        {copied === primaryDomain(site) ? (
                           <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                         ) : (
                           <Clipboard className="h-3.5 w-3.5 shrink-0 text-slate-300" />
@@ -420,11 +522,16 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                         ) : null}
                         <span>{typeLabels[site.type as SiteType] ?? "Website"}</span>
                       </p>
+                      {site.issues?.length ? (
+                        <div className="mt-2">
+                          <HealthBadge site={site} />
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                   <div className="grid grid-cols-2 divide-x divide-slate-100 border-t border-slate-100 bg-slate-50/40">
                     <Link
-                      href={`${routeBase}/sites/${encodeURIComponent(site.domain)}`}
+                      href={`/sites/${encodeURIComponent(site.domain)}`}
                       className="flex h-11 items-center justify-center gap-2 text-sm font-semibold text-panel-700 active:bg-panel-50"
                     >
                       <Settings className="h-4 w-4" /> Manage

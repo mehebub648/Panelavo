@@ -25,8 +25,9 @@ type HistoryEntry = {
   cwd: string;
   command: string;
   output: string;
-  exitCode: number;
+  exitCode?: number;
   timedOut?: boolean;
+  outcome?: "unknown";
 };
 
 let entryId = 0;
@@ -35,18 +36,17 @@ export function TerminalManager({
   domain,
   initialData,
   canWrite,
-  apiBase = "",
 }: {
   domain: string;
   initialData: TerminalData;
   canWrite: boolean;
-  apiBase?: string;
 }) {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [cwd, setCwd] = useState(initialData.root);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [historyIndex, setHistoryIndex] = useState(-1);
+  const [unknownCommand, setUnknownCommand] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -70,26 +70,51 @@ export function TerminalManager({
     setInput("");
     setHistoryIndex(-1);
     const startedIn = cwd;
+    function markOutcomeUnknown() {
+      setInput(trimmed);
+      setUnknownCommand(trimmed);
+      setEntries((current) => [
+        ...current,
+        {
+          id: ++entryId,
+          cwd: startedIn,
+          command: trimmed,
+          output:
+            "The panel connection ended before it received the result. The command may have completed. Check the website state or connect over SSH before retrying it.",
+          outcome: "unknown",
+        },
+      ]);
+    }
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/terminal`,
+        `/api/sites/${encodeURIComponent(domain)}/sections/terminal`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ action: "exec", command: trimmed, cwd }),
         },
       );
-      const result = await response.json();
+      let result: {
+        success?: boolean;
+        data?: {
+          output: string;
+          exitCode: number;
+          timedOut?: boolean;
+          cwd: string;
+        };
+        error?: { message?: string };
+      };
+      try {
+        result = await response.json();
+      } catch {
+        markOutcomeUnknown();
+        return;
+      }
       if (!result.success)
         throw new Error(
           result.error?.message || "The command could not be executed.",
         );
-      const data = result.data as {
-        output: string;
-        exitCode: number;
-        timedOut?: boolean;
-        cwd: string;
-      };
+      const data = result.data!;
       setEntries((current) => [
         ...current,
         {
@@ -103,6 +128,11 @@ export function TerminalManager({
       ]);
       if (data.cwd) setCwd(data.cwd);
     } catch (error) {
+      if (error instanceof TypeError) {
+        markOutcomeUnknown();
+        return;
+      }
+      setInput(trimmed);
       toast.error(
         error instanceof Error
           ? error.message
@@ -179,7 +209,9 @@ export function TerminalManager({
                   {shortPath(entry.cwd)} $
                 </span>{" "}
                 {entry.command}
-                {entry.timedOut ? (
+                {entry.outcome === "unknown" ? (
+                  <span className="ml-2 text-amber-400">(outcome unknown)</span>
+                ) : entry.timedOut ? (
                   <span className="ml-2 text-amber-400">(timed out)</span>
                 ) : entry.exitCode !== 0 ? (
                   <span className="ml-2 text-red-400">
@@ -201,6 +233,30 @@ export function TerminalManager({
           )}
         </div>
 
+        {unknownCommand && (
+          <div
+            role="alert"
+            className="border-t border-amber-800 bg-amber-950/60 px-5 py-3 text-xs leading-5 text-amber-200"
+          >
+            <p className="font-semibold">
+              Check the command result before continuing.
+            </p>
+            <p>
+              The result of <code>{unknownCommand}</code> is unknown. Inspect
+              the website or use SSH, then reload this page. Reloading clears
+              this warning but does not prove that the command finished.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-2 border-amber-700 bg-transparent text-amber-100 hover:bg-amber-900"
+              onClick={() => window.location.reload()}
+            >
+              Reload after checking
+            </Button>
+          </div>
+        )}
         <form
           className="flex items-center gap-2 border-t border-slate-800 px-5 py-3"
           onSubmit={(event) => {
@@ -214,7 +270,7 @@ export function TerminalManager({
           <input
             ref={inputRef}
             value={input}
-            disabled={!canWrite || busy}
+            disabled={!canWrite || busy || Boolean(unknownCommand)}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "ArrowUp") {
@@ -226,9 +282,11 @@ export function TerminalManager({
               }
             }}
             placeholder={
-              canWrite
-                ? "Type a command and press Enter"
-                : "Your role has read-only access to this website."
+              unknownCommand
+                ? "Check the previous command before continuing."
+                : canWrite
+                  ? "Type a command and press Enter"
+                  : "Your role has read-only access to this website."
             }
             aria-label="Terminal command"
             autoComplete="off"

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { requireUser } from "@/server/auth/require-user";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
@@ -17,7 +18,7 @@ async function storage(refresh: boolean) {
   );
 }
 
-export async function GET() {
+async function handleGET() {
   try {
     return ok({ storage: await storage(false) });
   } catch (error) {
@@ -25,10 +26,13 @@ export async function GET() {
   }
 }
 
-export async function POST() {
+async function handlePOST() {
   try {
     return ok({ storage: await storage(true) });
   } catch (error) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

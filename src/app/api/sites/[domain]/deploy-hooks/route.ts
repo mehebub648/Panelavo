@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { requireUser } from "@/server/auth/require-user";
 import { panelActorFromSession } from "@/server/auth/site-access";
@@ -9,7 +10,7 @@ import {
   saveSiteDeployHooksForActor,
 } from "@/server/sites/site-automation-service";
 
-export async function GET(
+async function handleGET(
   _request: NextRequest,
   { params }: { params: Promise<{ domain: string }> },
 ) {
@@ -23,7 +24,7 @@ export async function GET(
     return fail(error);
   }
 }
-export async function PUT(
+async function handlePUT(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string }> },
 ) {
@@ -47,3 +48,6 @@ export async function PUT(
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const PUT = withRequestScope(handlePUT);

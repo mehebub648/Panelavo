@@ -1,11 +1,11 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Globe2 } from "lucide-react";
+import { CardBody } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
+export function PanelAddress() {
   const [current, setCurrent] = useState("");
   const [origin, setOrigin] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -14,7 +14,7 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   useEffect(() => {
-    void fetch(`${apiBase}/api/panel-address`, { cache: "no-store" })
+    void fetch("/api/panel-address", { cache: "no-store" })
       .then((response) => response.json())
       .then((result) => {
         if (!result.success)
@@ -26,7 +26,7 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
         setPending(Boolean(result.data.pendingOrigin));
       })
       .catch((reason) => setError(reason.message));
-  }, [apiBase]);
+  }, []);
   let hostname = "";
   try {
     hostname = new URL(origin).hostname;
@@ -39,7 +39,7 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
     setError("");
     setMessage("");
     try {
-      const response = await fetch(`${apiBase}/api/panel-address`, {
+      const response = await fetch("/api/panel-address", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ origin, confirmation }),
@@ -49,19 +49,13 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
         throw new Error(
           result.error?.message || "The panel address could not be changed.",
         );
-      setPending(result.data.pending);
-      if (result.data.pending)
-        setMessage(
-          `${result.data.remaining} connected server(s) still need to acknowledge the new address. Keep both domains working, ensure every peer runs v0.1.118 or newer, then retry. Your current address remains active.`,
-        );
-      else {
-        setCurrent(result.data.origin);
-        setOrigin("");
-        setConfirmation("");
-        setMessage(
-          "Panel address updated. Connected-server identities and access are preserved. Keep the previous domain available for existing links.",
-        );
-      }
+      setPending(false);
+      setCurrent(result.data.origin);
+      setOrigin("");
+      setConfirmation("");
+      setMessage(
+        "Panel address updated. Keep the previous domain available for existing links.",
+      );
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "Address change failed.",
@@ -71,17 +65,12 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
     }
   }
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card sm:p-6">
-      <div className="flex items-center gap-3">
-        <Globe2 className="h-5 w-5 text-panel-600" />
-        <h3 className="font-bold">Panel address</h3>
-      </div>
-      <p className="mt-2 break-all text-sm font-medium text-panel-700">
+    <CardBody>
+      <p className="break-all text-sm font-medium text-panel-700">
         {current || "Loading current address…"}
       </p>
       <p className="mt-3 text-sm leading-6 text-slate-500">
-        Use your own domain without reconnecting servers. First point its DNS to
-        this server, add it to this panel’s CloudPanel site, and install a valid
+        Use your own domain. First point its DNS to this server, add it to this panel’s CloudPanel site, and install a valid
         HTTPS certificate. Keep the existing address working during the change.
         This does not rename website domains or move files.
       </p>
@@ -110,15 +99,14 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
         </label>
         <p className="text-xs leading-5 text-slate-500">
           You will sign in once on the new domain. Personal API/OAuth clients
-          may need reconnection; server switching keeps its existing keys and
-          permissions.
+          may need reconnection.
         </p>
         <Button
           disabled={busy || !current || !hostname || confirmation !== hostname}
           type="submit"
         >
           {busy
-            ? "Verifying and notifying servers…"
+            ? "Verifying the new address…"
             : pending
               ? "Retry address change"
               : "Verify and change address"}
@@ -134,6 +122,6 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
           {message}
         </p>
       )}
-    </section>
+    </CardBody>
   );
 }

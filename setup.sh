@@ -15,6 +15,14 @@
 #   sudo bash setup.sh
 #
 # Optional environment overrides:
+#   PANELAVO_BROKER_ONLY=true        On an existing installation, refresh only
+#                                    step 8: the root-owned broker, its sudo
+#                                    rules, the Cloud SSH transport and the
+#                                    long-lived broker service. Packages,
+#                                    CloudPanel, Node.js, MySQL, ProxySQL,
+#                                    Docker, the app, PM2, firewall and SSL are
+#                                    left alone, so nothing a website uses is
+#                                    restarted. Then run the in-panel updater.
 #   PANEL_ADDRESS_MODE=sslip|custom address mode (inferred when omitted)
 #   PANEL_BASE_DOMAIN=example.com    custom base domain; sslip mode uses sslip.io
 #                                    (site-<id>.<ip>.<base>); reconfigurable
@@ -50,6 +58,8 @@
 # only through the HTTPS CloudPanel/Nginx site once DNS points at the server.
 
 set -euo pipefail
+# Under pipefail, `cmd | grep -q` can fail when grep exits at its first match
+# and cmd dies from SIGPIPE. Use `grep -c ... >/dev/null`, which reads all input.
 
 SITE_USER="${PANEL_SITE_USER:-panelavo}"
 APP_PORT="10443"
@@ -64,6 +74,15 @@ die()  { echo -e "\033[1;31m${LOG_PREFIX}\033[0m $*" >&2; exit 1; }
 [ "$(id -u)" = "0" ] || die "Run this script as root: sudo bash setup.sh"
 [ -f "${SRC_DIR}/package.json" ] || die "Run setup.sh from the application directory (package.json not found)."
 [[ "${SITE_USER}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "PANEL_SITE_USER must be a valid Linux user name."
+# Fail closed: a mistyped value must never fall through to a full provisioning run.
+BROKER_ONLY="${PANELAVO_BROKER_ONLY:-false}"
+case "${BROKER_ONLY}" in true|false) ;; *) die "PANELAVO_BROKER_ONLY must be true or false." ;; esac
+if [ "${BROKER_ONLY}" = "true" ]; then
+  id "${SITE_USER}" >/dev/null 2>&1 \
+    || die "PANELAVO_BROKER_ONLY needs an existing installation; site user ${SITE_USER} was not found."
+  command -v node >/dev/null 2>&1 && command -v php >/dev/null 2>&1 \
+    || die "PANELAVO_BROKER_ONLY needs node and php on root's PATH. On servers that run the panel's Node from a custom folder, prefix PATH with that folder (see /proc/\$(pm2 pid panelavo)/environ). Do not fall back to a full setup on a server with live websites."
+fi
 
 # Protect the connection running this installer. Mobile/carrier NAT addresses
 # can change during a session, so allowlisting one source address is not a
@@ -109,13 +128,16 @@ remove_ssh_guard() {
     warn "Setup did not finish; generated credentials remain in ${SETUP_CREDENTIALS_FILE} (root-only). Rerun setup to continue."
   fi
 }
-trap remove_ssh_guard EXIT INT TERM
+trap remove_ssh_guard EXIT
+# A returning INT/TERM handler would let setup continue; stop instead.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client status sshd >/dev/null 2>&1; then
   if [ "${KEEP_FAIL2BAN_SSHD_RUNNING:-false}" = "true" ]; then
     [ -n "${SSH_CLIENT_IP}" ] || die "Could not detect the current SSH client IP for the requested fail2ban exemption."
     fail2ban-client set sshd unbanip "${SSH_CLIENT_IP}" >/dev/null 2>&1 || true
-    if fail2ban-client get sshd ignoreip 2>/dev/null | tr ' ' '\n' | grep -Fqx "${SSH_CLIENT_IP}"; then
+    if fail2ban-client get sshd ignoreip 2>/dev/null | tr ' ' '\n' | grep -Fcx "${SSH_CLIENT_IP}" >/dev/null; then
       log "Current SSH client ${SSH_CLIENT_IP} is already exempt from fail2ban."
     elif fail2ban-client set sshd addignoreip "${SSH_CLIENT_IP}" >/dev/null 2>&1; then
       FAIL2BAN_SSH_GUARD_ADDED=true
@@ -132,6 +154,9 @@ elif [ "${FAIL2BAN_SSHD_PREPAUSED:-false}" = "true" ] && command -v fail2ban-cli
 fi
 
 export DEBIAN_FRONTEND=noninteractive
+
+# PANELAVO_BROKER_ONLY=true skips steps 1-7b and stops after step 8.
+if [ "${BROKER_ONLY}" != "true" ]; then
 
 # ---------------------------------------------------------------------------
 # 1. OS detection
@@ -158,7 +183,7 @@ log "Detected ${PRETTY_NAME} — CloudPanel DB engine: ${DB_ENGINE}"
 # ---------------------------------------------------------------------------
 log "Installing base packages ..."
 apt-get update -y
-apt-get install -y curl wget sudo ca-certificates rsync openssl git acl uidmap dbus-user-session slirp4netns unattended-upgrades
+apt-get install -y curl wget sudo ca-certificates rsync openssl git python3 acl uidmap dbus-user-session slirp4netns unattended-upgrades
 
 # Security updates install through the OS-maintained mechanism. Reboots remain
 # an operator decision so a package update cannot unexpectedly stop websites.
@@ -430,11 +455,16 @@ fi
 # shellcheck disable=SC1091
 . "${NVM_DIR}/nvm.sh"
 
-log "Installing latest Node.js via nvm ..."
-nvm install node >/dev/null
-nvm alias default node >/dev/null
+# Use the newest LTS release. nvm's `node` alias follows upstream "latest",
+# which can be a prerelease, and this runtime is shared by every site user.
+log "Installing the latest LTS Node.js via nvm ..."
+nvm install --lts >/dev/null
+nvm alias default 'lts/*' >/dev/null
 NODE_BIN="$(dirname "$(nvm which default)")"
-log "Node.js $("${NODE_BIN}/node" -v) installed for root."
+NODE_INSTALLED_VERSION="$("${NODE_BIN}/node" -v)"
+[[ "${NODE_INSTALLED_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || die "Refusing to publish prerelease Node.js ${NODE_INSTALLED_VERSION} as the shared runtime."
+log "Node.js ${NODE_INSTALLED_VERSION} installed for root."
 
 # A symlink into /root/.nvm is unusable by site users because /root is not
 # traversable. Publish the complete distribution (bin + lib) in /usr/local so
@@ -648,14 +678,22 @@ MYSQL_FLAVOR="$(mysql_admin -NBe 'SELECT @@version_comment, @@version' 2>/dev/nu
   case "${MYSQL_FLAVOR}" in *mariadb*) ;; *) echo 'mysqlx-bind-address=127.0.0.1' ;; esac
 } > "${MYSQL_PRIVATE_CONFIG}"
 chmod 0644 "${MYSQL_PRIVATE_CONFIG}"
-if command -v mysqld >/dev/null 2>&1 && mysqld --help --verbose 2>&1 | grep -q -- '--validate-config'; then
+if command -v mysqld >/dev/null 2>&1 && mysqld --help --verbose 2>&1 | grep -c -- '--validate-config' >/dev/null; then
   if ! mysqld --validate-config >/dev/null 2>&1; then
     [ -z "${MYSQL_PRIVATE_BACKUP}" ] && rm -f "${MYSQL_PRIVATE_CONFIG}" || cp "${MYSQL_PRIVATE_BACKUP}" "${MYSQL_PRIVATE_CONFIG}"
     rm -f "${MYSQL_PRIVATE_BACKUP}"
     die "The database server rejected Panelavo's private-listener configuration."
   fi
 fi
-if ! systemctl restart "${MYSQL_SERVICE}" \
+# Restart only when the listener configuration changed or the service is down:
+# a restart drops every website's database connections.
+MYSQL_NEEDS_RESTART=true
+if [ -n "${MYSQL_PRIVATE_BACKUP}" ] && cmp -s "${MYSQL_PRIVATE_BACKUP}" "${MYSQL_PRIVATE_CONFIG}" \
+  && systemctl is-active --quiet "${MYSQL_SERVICE}"; then
+  MYSQL_NEEDS_RESTART=false
+  log "The database listener configuration is unchanged; MySQL was not restarted."
+fi
+if { [ "${MYSQL_NEEDS_RESTART}" = true ] && ! systemctl restart "${MYSQL_SERVICE}"; } \
   || ! MYSQL_PWD="${MYSQL_ADMIN_PASSWORD}" mysqladmin --protocol=tcp -h 127.0.0.1 -u "${MYSQL_ADMIN_USER}" ping >/dev/null 2>&1; then
   [ -z "${MYSQL_PRIVATE_BACKUP}" ] && rm -f "${MYSQL_PRIVATE_CONFIG}" || cp "${MYSQL_PRIVATE_BACKUP}" "${MYSQL_PRIVATE_CONFIG}"
   systemctl restart "${MYSQL_SERVICE}" >/dev/null 2>&1 || true
@@ -713,7 +751,7 @@ else
 fi
 [[ "${DATABASE_GATEWAY_MONITOR_USER}" =~ ^[A-Za-z0-9_-]{8,64}$ ]] || die "The database gateway monitor name is invalid."
 [ "${#DATABASE_GATEWAY_MONITOR_PASSWORD}" -ge 24 ] || die "The database gateway monitor password is invalid."
-if mysql --help 2>&1 | grep -q -- '--ssl-mode'; then
+if mysql --help 2>&1 | grep -c -- '--ssl-mode' >/dev/null; then
   MYSQL_TLS_OPTIONS=(--ssl-mode=REQUIRED)
 else
   MYSQL_TLS_OPTIONS=(--ssl)
@@ -762,7 +800,7 @@ elif [ ! -f "${DATABASE_GATEWAY_CERT}" ] || ! openssl x509 -in "${DATABASE_GATEW
   chmod 0644 "${DATABASE_GATEWAY_CERT}" "${DATABASE_GATEWAY_CA}"
   chmod 0600 "${DATABASE_GATEWAY_KEY}" "${DATABASE_GATEWAY_ROOT}/panelavo-ca.key"
 else
-  if openssl x509 -in "${DATABASE_GATEWAY_CERT}" -issuer -noout 2>/dev/null | grep -q 'Panelavo Database Client CA'; then
+  if openssl x509 -in "${DATABASE_GATEWAY_CERT}" -issuer -noout 2>/dev/null | grep -c 'Panelavo Database Client CA' >/dev/null; then
     DATABASE_GATEWAY_TLS_TRUST=panelavo-ca
   else
     DATABASE_GATEWAY_TLS_TRUST=public
@@ -841,11 +879,13 @@ EOF
 systemctl daemon-reload
 systemctl enable --now panelavo-database-gateway.service >/dev/null
 for _ in $(seq 1 30); do
-  if mysql --protocol=tcp -h 127.0.0.1 -P 16032 -u "${DATABASE_GATEWAY_ADMIN_USER}" "-p${DATABASE_GATEWAY_ADMIN_PASSWORD}" -NBe 'SELECT 1' >/dev/null 2>&1; then GATEWAY_ADMIN_READY=true; break; fi
+  if MYSQL_PWD="${DATABASE_GATEWAY_ADMIN_PASSWORD}" mysql --protocol=tcp -h 127.0.0.1 -P 16032 -u "${DATABASE_GATEWAY_ADMIN_USER}" -NBe 'SELECT 1' >/dev/null 2>&1; then GATEWAY_ADMIN_READY=true; break; fi
   sleep 1
 done
 [ "${GATEWAY_ADMIN_READY:-false}" = "true" ] || die "The private database gateway did not become ready."
-mysql --protocol=tcp -h 127.0.0.1 -P 16032 -u "${DATABASE_GATEWAY_ADMIN_USER}" "-p${DATABASE_GATEWAY_ADMIN_PASSWORD}" <<'PROXYSQLSQL' >/dev/null
+# Unquoted heredoc: the monitor credentials below must expand. The password is
+# passed through MYSQL_PWD so it never appears in the process list.
+MYSQL_PWD="${DATABASE_GATEWAY_ADMIN_PASSWORD}" mysql --protocol=tcp -h 127.0.0.1 -P 16032 -u "${DATABASE_GATEWAY_ADMIN_USER}" <<PROXYSQLSQL >/dev/null
 DELETE FROM mysql_servers WHERE hostgroup_id=10;
 INSERT INTO mysql_servers (hostgroup_id,hostname,port,status,max_connections,use_ssl) VALUES (10,'127.0.0.1',3306,'ONLINE',1024,1);
 LOAD MYSQL SERVERS TO RUNTIME;
@@ -879,7 +919,7 @@ NODE
 chown root:root "${DATABASE_GATEWAY_STATE}" "${DATABASE_GATEWAY_ADMIN}"
 chmod 0600 "${DATABASE_GATEWAY_STATE}" "${DATABASE_GATEWAY_ADMIN}"
 
-nginx -V 2>&1 | grep -q -- '--with-stream=dynamic' || die "The CloudPanel Nginx build does not provide the required Stream module."
+nginx -V 2>&1 | grep -c -- '--with-stream=dynamic' >/dev/null || die "The CloudPanel Nginx build does not provide the required Stream module."
 [ -f /etc/nginx/modules-enabled/50-mod-stream.conf ] || die "The Nginx Stream module is not enabled."
 install -d -o root -g root -m 0755 /etc/nginx/panelavo-streams
 NGINX_MAIN_BACKUP="$(mktemp)"
@@ -924,11 +964,20 @@ cat > /etc/logrotate.d/panelavo-database-gateway <<'LOGROTATE'
 LOGROTATE
 log "Private database gateway provisioned for *.${DATABASE_GATEWAY_SUFFIX}."
 
+fi # end of the steps PANELAVO_BROKER_ONLY=true skips
+
 # ---------------------------------------------------------------------------
 # 8. Root-owned CloudPanel broker and narrow sudo access
 # ---------------------------------------------------------------------------
 BROKER_ROOT="/usr/local/libexec/panelavo"
 BROKER_PATH="${BROKER_ROOT}/panelavo-broker"
+PANELAVO_CLOUD_SSH_GATE="${BROKER_ROOT}/panelavo-cloud-ssh"
+PANELAVO_ACCOUNT_SSH_GATE="${BROKER_ROOT}/panelavo-account-ssh"
+UPDATE_RECOVERY_HELPER="${BROKER_ROOT}/panelavo-update-recover"
+PANELAVO_CLOUD_SSH_KEYS="/etc/ssh/panelavo-cloud-keys"
+PANELAVO_CLOUD_SSH_USER="panelavo-cloud"
+PANELAVO_CLOUD_SSH_HOME="/var/lib/panelavo/cloud-ssh"
+PANELAVO_CLOUD_SSH_DROPIN="/etc/ssh/sshd_config.d/00-panelavo-cloud.conf"
 BROKER_PROTOCOL_VERSION="$(node -p "require('${SRC_DIR}/package.json').panelavo.brokerProtocolVersion")"
 SUDOERS_FILE="/etc/sudoers.d/zz-panelavo-${SITE_USER}"
 BOUNDARY_SUDOERS_FILE="/etc/sudoers.d/zz-panelavo-cloudpanel-boundary"
@@ -937,10 +986,91 @@ LEGACY_SUDOERS_FILE="/etc/sudoers.d/panelavo-${SITE_USER}"
 # Root must never execute the site-user-owned bridge from the deployed tree.
 php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-vpn >/dev/null \
   || die "The CloudPanel broker failed its non-mutating VPN self-test."
+php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-account-ssh >/dev/null \
+  || die "The CloudPanel broker failed its non-mutating Unix account SSH self-test."
+php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-daemon >/dev/null \
+  || die "The CloudPanel broker failed its long-lived broker self-test."
 install -d -o root -g root -m 0755 "${BROKER_ROOT}"
 install -d -o root -g root -m 0700 /var/lib/panelavo/rootless-migrations
+install -d -o root -g root -m 0700 /var/lib/panelavo/operations
 install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-broker" "${BROKER_PATH}"
 install -o root -g root -m 0644 "${SRC_DIR}/scripts/cloudpanel-bridge.php" "${BROKER_ROOT}/cloudpanel-bridge.php"
+install -o root -g root -m 0644 "${SRC_DIR}/scripts/cloud-ssh-gate.py" "${BROKER_ROOT}/cloud-ssh-gate.py"
+install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-cloud-ssh" "${PANELAVO_CLOUD_SSH_GATE}"
+install -o root -g root -m 0644 "${SRC_DIR}/scripts/account-ssh-gate.py" "${BROKER_ROOT}/account-ssh-gate.py"
+install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-account-ssh" "${PANELAVO_ACCOUNT_SSH_GATE}"
+install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-update-recover" "${UPDATE_RECOVERY_HELPER}"
+install -d -o root -g root -m 0700 /var/lib/panelavo/account-ssh
+install -d -o root -g root -m 0755 "${PANELAVO_CLOUD_SSH_KEYS}"
+if [ ! -e "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" ]; then
+  install -o root -g root -m 0644 /dev/null "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys"
+fi
+[ -f "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" ] && [ ! -L "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" ] \
+  || die "The Panelavo Cloud SSH key file must be a regular root-owned file."
+chown root:root "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys"
+chmod 0644 "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys"
+
+if ! id "${PANELAVO_CLOUD_SSH_USER}" >/dev/null 2>&1; then
+  useradd --system --user-group --home-dir "${PANELAVO_CLOUD_SSH_HOME}" --no-create-home \
+    --shell "${PANELAVO_CLOUD_SSH_GATE}" "${PANELAVO_CLOUD_SSH_USER}"
+fi
+[ "$(id -u "${PANELAVO_CLOUD_SSH_USER}")" -ne 0 ] || die "The Panelavo Cloud SSH transport user must not be root."
+usermod --home "${PANELAVO_CLOUD_SSH_HOME}" --shell "${PANELAVO_CLOUD_SSH_GATE}" \
+  --password '*' --groups '' "${PANELAVO_CLOUD_SSH_USER}"
+install -d -o root -g root -m 0755 "${PANELAVO_CLOUD_SSH_HOME}"
+
+# Cloud-held keys authenticate only the dedicated transport user. Its root-owned
+# login shell accepts a fixed authorization id and forwards one-use command
+# nonces to Panelavo; it never starts a site-user shell or reads site-user startup
+# files. Validate the complete SSH configuration and roll back before reload.
+SSHD_BIN="$(command -v sshd || true)"
+[ -n "${SSHD_BIN}" ] || die "OpenSSH server is required for optional Panelavo Cloud SSH access."
+install -d -o root -g root -m 0755 /etc/ssh/sshd_config.d
+CLOUD_SSH_DROPIN_BACKUP="$(mktemp)"
+CLOUD_SSH_DROPIN_EXISTED=0
+if [ -f "${PANELAVO_CLOUD_SSH_DROPIN}" ]; then
+  cp "${PANELAVO_CLOUD_SSH_DROPIN}" "${CLOUD_SSH_DROPIN_BACKUP}"
+  CLOUD_SSH_DROPIN_EXISTED=1
+fi
+cat > "${PANELAVO_CLOUD_SSH_DROPIN}" <<EOF
+# Root-owned command-only transport. Target site users never receive this key.
+Match User ${PANELAVO_CLOUD_SSH_USER}
+    AuthorizedKeysFile ${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys
+    PubkeyAuthentication yes
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    PermitTTY no
+    DisableForwarding yes
+    X11Forwarding no
+    PermitUserRC no
+Match all
+EOF
+chmod 0644 "${PANELAVO_CLOUD_SSH_DROPIN}"
+chown root:root "${PANELAVO_CLOUD_SSH_DROPIN}"
+if ! "${SSHD_BIN}" -t \
+  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fc "authorizedkeysfile ${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" >/dev/null \
+  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fc 'passwordauthentication no' >/dev/null \
+  || ! "${SSHD_BIN}" -T -C "user=${PANELAVO_CLOUD_SSH_USER},host=localhost,addr=127.0.0.1" 2>/dev/null | grep -Fc 'permittty no' >/dev/null; then
+  if [ "${CLOUD_SSH_DROPIN_EXISTED}" -eq 1 ]; then
+    install -o root -g root -m 0644 "${CLOUD_SSH_DROPIN_BACKUP}" "${PANELAVO_CLOUD_SSH_DROPIN}"
+  else
+    rm -f "${PANELAVO_CLOUD_SSH_DROPIN}"
+  fi
+  rm -f "${CLOUD_SSH_DROPIN_BACKUP}"
+  die "OpenSSH rejected the optional Panelavo Cloud SSH key path; the previous configuration was restored."
+fi
+if ! systemctl reload ssh; then
+  if [ "${CLOUD_SSH_DROPIN_EXISTED}" -eq 1 ]; then
+    install -o root -g root -m 0644 "${CLOUD_SSH_DROPIN_BACKUP}" "${PANELAVO_CLOUD_SSH_DROPIN}"
+  else
+    rm -f "${PANELAVO_CLOUD_SSH_DROPIN}"
+  fi
+  "${SSHD_BIN}" -t && systemctl reload ssh || true
+  rm -f "${CLOUD_SSH_DROPIN_BACKUP}"
+  die "OpenSSH could not reload the optional Panelavo Cloud SSH configuration; the previous configuration was restored."
+fi
+rm -f "${CLOUD_SSH_DROPIN_BACKUP}"
 
 BOUNDARY_SUDOERS_TEMP="$(mktemp)"
 cat > "${BOUNDARY_SUDOERS_TEMP}" <<'EOF'
@@ -980,17 +1110,92 @@ while IFS=: read -r CLOUDPANEL_UNIX_USER _ _ _ _ CLOUDPANEL_UNIX_HOME _; do
 done < <(getent passwd)
 
 BROKER_HEALTH="$(printf '{\"protocolVersion\":%s,\"action\":\"broker-health\"}' "${BROKER_PROTOCOL_VERSION}" | sudo -u "${SITE_USER}" sudo -n "${BROKER_PATH}")" || die "The installed CloudPanel broker did not start."
-BROKER_HEALTH="${BROKER_HEALTH}" BROKER_PROTOCOL_VERSION="${BROKER_PROTOCOL_VERSION}" node <<'NODE' || die "The installed CloudPanel broker failed its protocol health check."
+BROKER_HEALTH="${BROKER_HEALTH}" BROKER_PROTOCOL_VERSION="${BROKER_PROTOCOL_VERSION}" BROKER_ONLY="${BROKER_ONLY}" node <<'NODE' || die "The installed CloudPanel broker failed its protocol health check."
 const result = JSON.parse(process.env.BROKER_HEALTH || '{}');
 const data = result.data || {};
-if (!result.ok || data.protocolVersion !== Number(process.env.BROKER_PROTOCOL_VERSION) || data.privileged !== true || data.cloudPanelAvailable !== true || data.directClpctlDenied !== true || data.databaseGatewayReady !== true) process.exit(1);
+// A broker-only refresh skips step 7b, so it cannot require the database gateway.
+const gatewayRequired = process.env.BROKER_ONLY !== 'true';
+if (!result.ok || data.protocolVersion !== Number(process.env.BROKER_PROTOCOL_VERSION) || data.privileged !== true || data.cloudPanelAvailable !== true || data.directClpctlDenied !== true || (gatewayRequired && data.databaseGatewayReady !== true)) process.exit(1);
 NODE
+if [ "${BROKER_ONLY}" = "true" ] \
+  && ! BROKER_HEALTH="${BROKER_HEALTH}" node -e 'process.exit(JSON.parse(process.env.BROKER_HEALTH).data.databaseGatewayReady === true ? 0 : 1)'; then
+  warn "The private database gateway is not provisioned; its endpoints stay closed until a full setup run."
+fi
+
+# Long-lived broker: boots CloudPanel once and forks a worker per request on a
+# root-owned socket that only root and the panel user may open (ACL), the same
+# callers the sudo rule admits. The panel falls back to the one-shot broker
+# above whenever the socket is missing. It restarts itself when a new bridge is
+# installed; workers finish their requests across restarts (KillMode=process).
+BROKER_SOCKET="/run/panelavo-broker/broker.sock"
+BROKER_SOCKET_CLIENT='$c = @stream_socket_client("unix:///run/panelavo-broker/broker.sock", $code, $message, 5);
+if (!$c) exit(3);
+fwrite($c, stream_get_contents(STDIN));
+stream_socket_shutdown($c, STREAM_SHUT_WR);
+stream_set_timeout($c, 30);
+echo stream_get_contents($c);'
+cat > /etc/systemd/system/panelavo-broker.service <<EOF
+[Unit]
+Description=Panelavo long-lived privileged broker
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/php ${BROKER_ROOT}/cloudpanel-bridge.php --daemon
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 PANELAVO_BROKER=1 PANELAVO_PANEL_USER=${SITE_USER}
+RuntimeDirectory=panelavo-broker
+RuntimeDirectoryMode=0711
+UMask=0077
+KillMode=process
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 0644 /etc/systemd/system/panelavo-broker.service
+systemctl daemon-reload
+systemctl enable panelavo-broker.service >/dev/null 2>&1 || die "Could not enable the long-lived broker service."
+systemctl restart panelavo-broker.service
+LONG_LIVED_HEALTH=""
+for _ in $(seq 1 30); do
+  [ -S "${BROKER_SOCKET}" ] && break
+  sleep 0.5
+done
+if [ -S "${BROKER_SOCKET}" ]; then
+  LONG_LIVED_HEALTH="$(printf '{"protocolVersion":%s,"action":"broker-health"}' "${BROKER_PROTOCOL_VERSION}" \
+    | sudo -u "${SITE_USER}" php -r "${BROKER_SOCKET_CLIENT}")" || LONG_LIVED_HEALTH=""
+fi
+if [ -n "${LONG_LIVED_HEALTH}" ] \
+  && LONG_LIVED_HEALTH="${LONG_LIVED_HEALTH}" BROKER_PROTOCOL_VERSION="${BROKER_PROTOCOL_VERSION}" node <<'NODE'
+// $(...) drops the final newline.
+const match = /^(\{.*\})\nPANELAVO_EXIT 0\n?$/s.exec(process.env.LONG_LIVED_HEALTH || '');
+const result = match ? JSON.parse(match[1]) : {};
+const data = result.data || {};
+if (!result.ok || data.longLived !== true || data.privileged !== true || data.protocolVersion !== Number(process.env.BROKER_PROTOCOL_VERSION)) process.exit(1);
+NODE
+then
+  # Any other local account must be refused at the socket.
+  if printf '{}' | sudo -u nobody php -r "${BROKER_SOCKET_CLIENT}" >/dev/null 2>&1; then
+    systemctl disable --now panelavo-broker.service >/dev/null 2>&1 || true
+    die "The long-lived broker socket accepted a connection from the nobody account."
+  fi
+  log "Long-lived broker running on ${BROKER_SOCKET}."
+else
+  systemctl disable --now panelavo-broker.service >/dev/null 2>&1 || true
+  warn "The long-lived broker failed its health check and was disabled; the panel keeps using the one-shot broker. See: journalctl -u panelavo-broker"
+fi
 
 [ "${LEGACY_SUDOERS_FILE}" = "${SUDOERS_FILE}" ] || rm -f "${LEGACY_SUDOERS_FILE}"
 if grep -Eq 'NOPASSWD:.*(/usr/bin/php|/usr/bin/clpctl)([ ,]|$)' "${SUDOERS_FILE}"; then
   die "Unsafe raw PHP or clpctl sudo access remains in ${SUDOERS_FILE}."
 fi
 log "Root-owned CloudPanel broker installed and verified for ${SITE_USER}."
+
+if [ "${BROKER_ONLY}" = "true" ]; then
+  log "Broker-only refresh complete: protocol ${BROKER_PROTOCOL_VERSION} is installed; steps 1-7b and 9-12 were skipped. Update the panel now with the in-panel updater."
+  exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # 9. Deploy the application
@@ -1056,6 +1261,14 @@ sudo -u "${SITE_USER}" bash -c "cd '${SITE_ROOT}' && export PATH=/usr/local/bin:
 # systemd unit so the PM2 process list survives reboots.
 env PATH="/usr/local/bin:${PATH}" /usr/local/bin/pm2 startup systemd -u "${SITE_USER}" --hp "/home/${SITE_USER}" >/dev/null
 sudo -u "${SITE_USER}" /usr/local/bin/pm2 save >/dev/null
+install -d -o root -g root -m 0755 "/etc/systemd/system/pm2-${SITE_USER}.service.d"
+cat > "/etc/systemd/system/pm2-${SITE_USER}.service.d/panelavo-update-recovery.conf" <<EOF
+[Service]
+TimeoutStartSec=300
+ExecStartPre=${UPDATE_RECOVERY_HELPER} prepare ${SITE_ROOT}
+ExecStartPost=${UPDATE_RECOVERY_HELPER} verify ${SITE_ROOT}
+EOF
+systemctl daemon-reload
 
 # Bound Panelavo and PM2 logs automatically. Hosted-site container logs are
 # bounded separately when each private rootless daemon is initialized.
@@ -1100,7 +1313,7 @@ NODE
 CLOUDPANEL_PORT="8443"
 if command -v ufw >/dev/null 2>&1; then
   UFW_WAS_ACTIVE=false
-  ufw status 2>/dev/null | grep -q "Status: active" && UFW_WAS_ACTIVE=true
+  ufw status 2>/dev/null | grep -c "Status: active" >/dev/null && UFW_WAS_ACTIVE=true
 
   # Preserve the actual port used by this SSH session before making any UFW
   # change. This also supports servers whose sshd does not listen on port 22.
@@ -1254,11 +1467,26 @@ fi
 # 13. Health check + summary
 # ---------------------------------------------------------------------------
 log "Waiting for the panel to come up ..."
+HEALTH=""
 for _ in $(seq 1 30); do
   if curl -fsS -o /dev/null "http://127.0.0.1:${APP_PORT}/api/health/ready"; then HEALTH=ok; break; fi
   sleep 2
 done
-[ "${HEALTH:-}" = "ok" ] || warn "panelavo did not become ready on its private port ${APP_PORT} — check 'pm2 logs panelavo' as ${SITE_USER}."
+[ "${HEALTH}" = "ok" ] || die "panelavo did not become ready on its private port ${APP_PORT} — setup is incomplete; check 'pm2 logs panelavo' as ${SITE_USER}."
+sudo -u "${SITE_USER}" env RECOVERY_JOURNAL="${SITE_ROOT}/.data/update-recovery.json" node <<'NODE'
+const fs = require('node:fs');
+try {
+  const journal = JSON.parse(fs.readFileSync(process.env.RECOVERY_JOURNAL, 'utf8'));
+  if (!['complete', 'recovered'].includes(journal.status)) {
+    journal.status = 'recovered';
+    journal.resolution = 'trusted-setup';
+    journal.updatedAt = new Date().toISOString();
+    const temporary = `${process.env.RECOVERY_JOURNAL}.setup-${process.pid}`;
+    fs.writeFileSync(temporary, JSON.stringify(journal), { mode: 0o600 });
+    fs.renameSync(temporary, process.env.RECOVERY_JOURNAL);
+  }
+} catch {}
+NODE
 
 cat <<EOF
 
@@ -1266,6 +1494,7 @@ cat <<EOF
  panelavo setup complete
 ============================================================
  Panel address:      ${PANEL_URL}
+ Panelavo Cloud:     https://panelavo.cloud/connect?server=${PANEL_URL}
  Database manager:   $([ "${DB_MANAGER_PROVISIONED}" = "true" ] && echo "https://${DB_MANAGER_DOMAIN}" || echo "(not provisioned)")
  Database endpoints: *.${DATABASE_GATEWAY_SUFFIX} (ports 43000-43255, TLS required)
  Recovery tunnel:   ssh -L ${APP_PORT}:127.0.0.1:${APP_PORT} root@${SERVER_IP}

@@ -9,6 +9,11 @@ import { join } from "node:path";
 import { cookies, headers } from "next/headers";
 import type { CloudPanelSession, CloudPanelUser } from "@/types/cloudpanel";
 import { getSecuritySettings } from "@/server/settings/store";
+import { AppError } from "@/server/cloudpanel/errors";
+import {
+  CLOUD_INTERFACE_CONTEXT_COOKIE,
+  CLOUD_INTERFACE_SESSION_COOKIE,
+} from "@/lib/cloud-interface-cookie";
 
 const COOKIE_NAME = "server_panel_session";
 export interface SessionRecord {
@@ -20,7 +25,17 @@ export interface SessionRecord {
   lastSeenAt?: number;
   address?: string;
   userAgent?: string;
+  cloudInterfaceId?: string;
+  cloudInterfaceUserId?: string;
+  panelavoSsoLinkId?: string;
+  panelavoSsoPending?: {
+    linkId: string;
+    contextId?: string;
+    connectionId?: string;
+  };
 }
+
+export const TWO_FACTOR_CHALLENGE_SECONDS = 10 * 60;
 
 // Sessions live in a process-global map (survives Next.js module reloads) and
 // are mirrored to disk so they survive process restarts (pm2 reload, deploy,
@@ -133,6 +148,70 @@ function idFromToken(token?: string) {
     : null;
 }
 
+type SessionCookieJar = {
+  get(name: string): { value: string } | undefined;
+  set(
+    name: string,
+    value: string,
+    options: {
+      httpOnly: boolean;
+      secure: boolean;
+      sameSite: "strict" | "none";
+      partitioned?: boolean;
+      path: string;
+      maxAge: number;
+    },
+  ): void;
+};
+
+function hasCloudSessionBoundary(jar: SessionCookieJar) {
+  return Boolean(
+    jar.get(CLOUD_INTERFACE_CONTEXT_COOKIE)?.value ||
+      jar.get(CLOUD_INTERFACE_SESSION_COOKIE)?.value,
+  );
+}
+
+async function cloudInterfaceContext(jar: SessionCookieJar) {
+  const token = jar.get(CLOUD_INTERFACE_CONTEXT_COOKIE)?.value;
+  if (!token) return null;
+  const { resolveCloudInterfaceContext } = await import(
+    "@/server/cloud-interface/context"
+  );
+  return resolveCloudInterfaceContext(token);
+}
+
+export async function assertCloudInterfaceAuthenticationAllowed() {
+  const jar = (await cookies()) as SessionCookieJar;
+  if (!hasCloudSessionBoundary(jar)) return;
+  if (!(await cloudInterfaceContext(jar)))
+    throw new AppError(
+      "FORBIDDEN",
+      "Approve this Panelavo Cloud connection before signing in.",
+      403,
+    );
+}
+
+function normalizedUsername(value: string | undefined) {
+  return value?.trim().toLowerCase();
+}
+
+function sessionMatchesCloudContext(
+  record: SessionRecord,
+  context: { id: string; userId: string; username: string },
+) {
+  if (
+    record.cloudInterfaceId !== context.id ||
+    record.cloudInterfaceUserId !== context.userId
+  )
+    return false;
+  if (record.twoFactorPending)
+    return (
+      normalizedUsername(record.cloudPanel.usernameHint) ===
+      normalizedUsername(context.username)
+    );
+  return record.user?.id === context.userId;
+}
+
 function sweepExpiredSessions(now: number) {
   for (const [id, record] of sessions) {
     if (record.expiresAt < now) sessions.delete(id);
@@ -160,47 +239,123 @@ async function isSecureRequest(): Promise<boolean> {
   }
 }
 
-export async function createSession(record: Omit<SessionRecord, "expiresAt">) {
+export async function createSession(
+  record: Omit<SessionRecord, "expiresAt">,
+  options: { maxAgeSeconds?: number; cookieScope?: "normal" } = {},
+) {
   await ensureLoaded();
   const now = Date.now();
   // Abandoned sessions (cookie expired, user never returns) are otherwise only
   // evicted on a same-id lookup, so the in-memory map grows without bound.
   sweepExpiredSessions(now);
+  const jar = (await cookies()) as SessionCookieJar;
+  const inCloudFrame =
+    options.cookieScope !== "normal" && hasCloudSessionBoundary(jar);
+  const context = inCloudFrame ? await cloudInterfaceContext(jar) : null;
+  if (inCloudFrame && !context)
+    throw new AppError(
+      "FORBIDDEN",
+      "Approve this Panelavo Cloud connection before signing in.",
+      403,
+    );
+  if (context) {
+    if (record.twoFactorPending) {
+      if (
+        normalizedUsername(record.cloudPanel.usernameHint) !==
+        normalizedUsername(context.username)
+      )
+        throw new AppError(
+          "FORBIDDEN",
+          "This login does not match the connected account.",
+          403,
+        );
+    } else if (record.user?.id !== context.userId) {
+      throw new AppError(
+        "FORBIDDEN",
+        "This login does not match the connected account.",
+        403,
+      );
+    }
+  }
   const id = randomBytes(32).toString("base64url");
   const incoming = await headers();
-  const age = await maxAge();
+  const configuredAge = await maxAge();
+  const age = options.maxAgeSeconds
+    ? Math.min(configuredAge, options.maxAgeSeconds)
+    : configuredAge;
+  const effectiveAge = context
+    ? Math.min(age, Math.floor((context.expiresAt - now) / 1000))
+    : age;
+  if (effectiveAge <= 0)
+    throw new AppError(
+      "SESSION_EXPIRED",
+      "The Panelavo Cloud connection has expired.",
+      401,
+    );
   sessions.set(id, {
     ...record,
     createdAt: now,
     lastSeenAt: now,
-    address: incoming.get("x-forwarded-for")?.split(",")[0]?.trim(),
+    // Nginx overwrites X-Real-IP; a client can prefill X-Forwarded-For.
+    address:
+      incoming.get("x-real-ip")?.trim() ||
+      incoming.get("x-forwarded-for")?.split(",").at(-1)?.trim(),
     userAgent: incoming.get("user-agent")?.slice(0, 300),
-    expiresAt: now + age * 1000,
+    expiresAt: now + effectiveAge * 1000,
+    cloudInterfaceId: context?.id,
+    cloudInterfaceUserId: context?.userId,
   });
-  const jar = await cookies();
-  jar.set(COOKIE_NAME, tokenFor(id), {
-    httpOnly: true,
-    secure: await isSecureRequest(),
-    sameSite: "strict",
-    path: "/",
-    maxAge: age,
-  });
+  if (context)
+    jar.set(CLOUD_INTERFACE_SESSION_COOKIE, tokenFor(id), {
+      httpOnly: true,
+      secure: true,
+      sameSite: "none",
+      partitioned: true,
+      path: "/",
+      maxAge: effectiveAge,
+    });
+  else
+    jar.set(COOKIE_NAME, tokenFor(id), {
+      httpOnly: true,
+      secure: await isSecureRequest(),
+      sameSite: "strict",
+      path: "/",
+      maxAge: effectiveAge,
+    });
   await saveSessions();
   return id;
 }
 
 export async function getSession(options: { allowPending?: boolean } = {}) {
   await ensureLoaded();
-  const id = idFromToken((await cookies()).get(COOKIE_NAME)?.value);
+  const jar = (await cookies()) as SessionCookieJar;
+  const inCloudFrame = hasCloudSessionBoundary(jar);
+  const context = inCloudFrame ? await cloudInterfaceContext(jar) : null;
+  if (inCloudFrame && !context) return null;
+  const id = idFromToken(
+    jar.get(context ? CLOUD_INTERFACE_SESSION_COOKIE : COOKIE_NAME)?.value,
+  );
   if (!id) return null;
   const record = sessions.get(id);
   if (
     !record ||
     record.expiresAt < Date.now() ||
+    (context && !sessionMatchesCloudContext(record, context)) ||
     (record.twoFactorPending && !options.allowPending)
   ) {
     sessions.delete(id);
     return null;
+  }
+  if (record.panelavoSsoLinkId) {
+    const { isPanelavoSsoLinkActive } = await import("./panelavo-sso-store");
+    const ownerId = record.user?.id ?? record.cloudPanel.userId;
+    if (
+      !ownerId ||
+      !(await isPanelavoSsoLinkActive(record.panelavoSsoLinkId, String(ownerId)))
+    ) {
+      sessions.delete(id);
+      return null;
+    }
   }
   return { id, record };
 }
@@ -268,10 +423,7 @@ export async function revokeUserSession(
   await saveSessions();
 }
 
-export async function revokeOtherUserSessions(
-  username: string,
-  currentId: string,
-) {
+async function revokeMatchingSessions(username: string, currentId?: string) {
   await ensureLoaded();
   for (const [id, record] of sessions) {
     const owner = record.user?.username || record.cloudPanel.usernameHint;
@@ -281,15 +433,52 @@ export async function revokeOtherUserSessions(
   await saveSessions();
 }
 
+export function revokeOtherUserSessions(username: string, currentId: string) {
+  return revokeMatchingSessions(username, currentId);
+}
+
+export function revokeAllUserSessions(username: string) {
+  return revokeMatchingSessions(username);
+}
+
+export async function revokePanelavoSsoSessions(linkId: string) {
+  await ensureLoaded();
+  for (const [id, record] of sessions)
+    if (record.panelavoSsoLinkId === linkId) sessions.delete(id);
+  await saveSessions();
+}
+
 export async function destroySession() {
   await ensureLoaded();
-  const jar = await cookies();
+  const jar = (await cookies()) as SessionCookieJar;
+  if (hasCloudSessionBoundary(jar)) {
+    await discardCloudInterfaceSession(jar);
+    return;
+  }
   const id = idFromToken(jar.get(COOKIE_NAME)?.value);
   if (id) sessions.delete(id);
   jar.set(COOKIE_NAME, "", {
     httpOnly: true,
     secure: await isSecureRequest(),
     sameSite: "strict",
+    path: "/",
+    maxAge: 0,
+  });
+  await saveSessions();
+}
+
+export async function discardCloudInterfaceSession(
+  providedJar?: SessionCookieJar,
+) {
+  await ensureLoaded();
+  const jar = providedJar ?? ((await cookies()) as SessionCookieJar);
+  const id = idFromToken(jar.get(CLOUD_INTERFACE_SESSION_COOKIE)?.value);
+  if (id) sessions.delete(id);
+  jar.set(CLOUD_INTERFACE_SESSION_COOKIE, "", {
+    httpOnly: true,
+    secure: true,
+    sameSite: "none",
+    partitioned: true,
     path: "/",
     maxAge: 0,
   });

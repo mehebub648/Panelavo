@@ -1,11 +1,145 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createdSiteFromBridge,
+  LiveCloudPanelClient,
   privilegedErrorMessage,
+  siteUpdateErrorMessage,
   siteSectionBridgeError,
   siteSectionTimeout,
   vpnBridgeError,
 } from "./live-client";
+
+describe("managed account SSH authority", () => {
+  const session = {
+    cookies: {},
+    usernameHint: "mukut",
+    userId: "1",
+    cliAuthenticated: true,
+  };
+  const target = {
+    username: "root",
+    uid: 0,
+    gid: 0,
+    home: "/root",
+    shell: "/bin/bash",
+    hostKey: "ssh-ed25519 test",
+    hostKeyFingerprint: "SHA256:test",
+  };
+
+  it("accepts the live raw CloudPanel admin role before calling the broker", async () => {
+    const client = new LiveCloudPanelClient();
+    const current = vi.spyOn(client, "getCurrentUser").mockResolvedValue({
+      id: "1",
+      username: "mukut",
+      role: "admin",
+      canCreateSites: true,
+      status: true,
+    });
+    const bridge = vi
+      .spyOn(
+        client as unknown as {
+          bridge: (input: unknown) => Promise<unknown>;
+        },
+        "bridge",
+      )
+      .mockResolvedValue({ ok: true, data: target });
+
+    await expect(
+      client.manageAccountSsh(session, {
+        action: "inspect",
+        targetUnixUser: "root",
+      }),
+    ).resolves.toEqual(target);
+    expect(current).toHaveBeenCalledWith(session);
+    expect(bridge).toHaveBeenCalledWith({
+      action: "account-ssh",
+      username: "mukut",
+      operation: { action: "inspect", targetUnixUser: "root" },
+    });
+  });
+
+  it.each([
+    { role: "user" as const, status: true },
+    { role: "site-manager" as const, status: true },
+    { role: "admin" as const, status: false },
+  ])("rejects a non-Super-Admin live identity", async (identity) => {
+    const client = new LiveCloudPanelClient();
+    vi.spyOn(client, "getCurrentUser").mockResolvedValue({
+      id: "1",
+      username: "mukut",
+      canCreateSites: true,
+      ...identity,
+    });
+    const bridge = vi.spyOn(
+      client as unknown as { bridge: (input: unknown) => Promise<unknown> },
+      "bridge",
+    );
+
+    await expect(
+      client.manageAccountSsh(session, {
+        action: "inspect",
+        targetUnixUser: "root",
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+    expect(bridge).not.toHaveBeenCalled();
+  });
+});
+
+describe("durable privileged operations", () => {
+  it("passes the operation UUID at the top level for every durable broker action", async () => {
+    const client = new LiveCloudPanelClient();
+    const operationId = "11111111-1111-4111-8111-111111111111";
+    vi.spyOn(
+      client as unknown as {
+        requireSiteAccess: () => Promise<{ panelAdmin: boolean }>;
+      },
+      "requireSiteAccess",
+    ).mockResolvedValue({ panelAdmin: false });
+    const bridge = vi.spyOn(
+      client as unknown as {
+        bridge: (input: Record<string, unknown>) => Promise<unknown>;
+      },
+      "bridge",
+    );
+    bridge.mockResolvedValue({ ok: true, data: {} });
+    const execution = { operationId };
+    const session = {
+      cookies: {},
+      usernameHint: "owner",
+      cliAuthenticated: true,
+    };
+
+    await client.manageSiteSection(
+      session,
+      "site.test",
+      "actions",
+      { action: "deployment" },
+      execution,
+    );
+    await client.manageSiteRelease(
+      session,
+      "site.test",
+      { action: "list" },
+      execution,
+    );
+    await client.manageSiteRecovery(
+      session,
+      "site.test",
+      { action: "diagnose-proxy" },
+      execution,
+    );
+    await client.manageSiteDatastore(
+      session,
+      "site.test",
+      { action: "inspect", driver: "lancedb", path: "data/lancedb" },
+      execution,
+    );
+
+    expect(bridge).toHaveBeenCalledTimes(4);
+    for (const [input] of bridge.mock.calls)
+      expect(input).toMatchObject({ operationId });
+  });
+});
 
 describe("createdSiteFromBridge", () => {
   it("keeps the authoritative CloudPanel site identity", () => {
@@ -56,6 +190,61 @@ describe("siteSectionTimeout", () => {
 });
 
 describe("siteSectionBridgeError", () => {
+  const rejectedRoot = {
+    ok: false,
+    code: "SITE_PATH_INVALID",
+    data: {
+      kind: "application",
+      requested: "/home/site-20006/htdocs/example.com",
+      resolved: "/home/site-20006/private/public",
+      boundary: "/home/site-20006/htdocs",
+    },
+  };
+
+  it("explains the rejected root and canonical containment boundary", () => {
+    const error = siteSectionBridgeError(rejectedRoot);
+    expect(error).toMatchObject({ code: "INVALID_REQUEST", status: 400 });
+    expect(error.message).toContain(rejectedRoot.data.requested);
+    expect(error.message).toContain(rejectedRoot.data.resolved);
+    expect(error.message).toContain(rejectedRoot.data.boundary);
+  });
+
+  it("preserves the same path diagnosis for native section reads", async () => {
+    const client = new LiveCloudPanelClient();
+    vi.spyOn(
+      client as unknown as { bridge: (input: unknown) => Promise<unknown> },
+      "bridge",
+    ).mockResolvedValue(rejectedRoot);
+    await expect(client.getSiteSection({ cookies: {}, cliAuthenticated: true, usernameHint: "owner" }, "example.com", "certificates")).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+      status: 400,
+      message: expect.stringContaining(rejectedRoot.data.resolved),
+    });
+  });
+
+  it("reports a serving-root rejection during a settings update", async () => {
+    const client = new LiveCloudPanelClient();
+    vi.spyOn(
+      client as unknown as { requireSiteAccess: () => Promise<{ panelAdmin: boolean }> },
+      "requireSiteAccess",
+    ).mockResolvedValue({ panelAdmin: false });
+    vi.spyOn(
+      client as unknown as { bridge: (input: unknown) => Promise<unknown> },
+      "bridge",
+    ).mockResolvedValue({ ...rejectedRoot, data: { ...rejectedRoot.data, kind: "serving" } });
+    await expect(client.updateSite({ cookies: {}, cliAuthenticated: true, usernameHint: "owner" }, "example.com", { rootDirectory: "example.com/public" })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+      status: 400,
+      message: expect.stringContaining("Serving root"),
+    });
+  });
+
+  it("does not expose arbitrary broker output as a path diagnosis", () => {
+    const error = siteSectionBridgeError({ ...rejectedRoot, data: { ...rejectedRoot.data, resolved: "secret output\ninvalid" }, message: "secret output" });
+    expect(error.code).toBe("INVALID_REQUEST");
+    expect(error.message).not.toContain("secret output");
+  });
+
   it("returns the file-manager upload limit", () => {
     const error = siteSectionBridgeError({
       ok: false,
@@ -71,7 +260,8 @@ describe("siteSectionBridgeError", () => {
       code: "DIRECTORY_NOT_EMPTY",
     });
     expect(error.status).toBe(409);
-    expect(error.message).toContain("root is not empty");
+    expect(error.message).toContain("preserve them before cloning");
+    expect(error.message).not.toContain("remove the existing files");
   });
 
   it("turns Git authentication output into a safe action", () => {
@@ -92,6 +282,22 @@ describe("siteSectionBridgeError", () => {
     });
     expect(error.status).toBe(409);
     expect(error.message).toContain("already running");
+  });
+
+  it.each([
+    ["error: Your local changes would be overwritten by checkout", "protect your local files"],
+    ["fatal: Not possible to fast-forward, aborting.", "different commits"],
+    ["fatal: The current branch main has no upstream branch", "no usable upstream"],
+    ["error: you need to resolve your current index first", "conflict recovery"],
+    ["fatal: unable to auto-detect email address", "commit identity"],
+    ["fatal: ambiguous argument 'HEAD': unknown revision", "no first commit"],
+    ["Host key verification failed.", "published fingerprint"],
+    ["fatal: Could not resolve host: example.test", "could not reach"],
+    ["fatal: invalid reference: missing", "choose an available branch"],
+  ])("classifies %s without exposing command output", (message, recovery) => {
+    const error = siteSectionBridgeError({ ok: false, code: "GIT_FAILED", message });
+    expect(error.message).toContain(recovery);
+    expect(error.message).not.toContain("fatal:");
   });
 
   it("surfaces the bridge's specific reason for a failed change", () => {
@@ -144,6 +350,76 @@ describe("privilegedErrorMessage", () => {
     ).toBe(
       "Use 2–50 characters, starting with a letter and containing only letters, numbers, and hyphens.",
     );
+  });
+});
+
+describe("siteUpdateErrorMessage", () => {
+  const fallback = "The server could not update the website.";
+
+  it("surfaces safe port ownership and reservation details", () => {
+    expect(
+      siteUpdateErrorMessage(
+        {
+          code: "INVALID_REQUEST",
+          message: "Port 31001 is reserved by another CloudPanel website.",
+        },
+        fallback,
+      ),
+    ).toBe("Port 31001 is reserved by another CloudPanel website.");
+    expect(
+      siteUpdateErrorMessage(
+        {
+          code: "INVALID_REQUEST",
+          message:
+            "Port 31001 is listening, but it is not a loopback listener owned by this project.",
+        },
+        fallback,
+      ),
+    ).toContain("not a loopback listener owned by this project");
+  });
+
+  it("explains whether a failed upstream change was restored", () => {
+    expect(
+      siteUpdateErrorMessage(
+        {
+          code: "INVALID_REQUEST",
+          message:
+            "The selected upstream stopped responding while CloudPanel was updated. The previous proxy setting was restored.",
+        },
+        fallback,
+      ),
+    ).toContain("previous proxy setting was restored");
+    expect(
+      siteUpdateErrorMessage(
+        {
+          code: "BRIDGE_FAILED",
+          message:
+            "The selected upstream stopped responding, and Panelavo could not restore the previous proxy setting automatically.",
+        },
+        fallback,
+      ),
+    ).toContain("could not restore");
+  });
+
+  it("keeps unexpected bridge output behind the generic error", () => {
+    expect(
+      siteUpdateErrorMessage(
+        {
+          code: "BRIDGE_FAILED",
+          message: "Failed while reading /etc/shadow: secret output",
+        },
+        fallback,
+      ),
+    ).toBe(fallback);
+    expect(
+      siteUpdateErrorMessage(
+        {
+          code: "BRIDGE_FAILED",
+          message: "Port 31001 is reserved by another CloudPanel website.",
+        },
+        fallback,
+      ),
+    ).toBe(fallback);
   });
 });
 

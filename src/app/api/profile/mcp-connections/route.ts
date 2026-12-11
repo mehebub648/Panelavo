@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/server/auth/require-user";
@@ -17,7 +18,7 @@ const createSchema = z.object({
   expiresInDays: z.union([z.literal(30), z.literal(90), z.literal(365)]),
 });
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireUser({ allowDuringUpdate: true });
@@ -39,7 +40,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function DELETE(request: NextRequest) {
+async function handleDELETE(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireUser({ allowDuringUpdate: true });
@@ -66,3 +67,6 @@ export async function DELETE(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);
+export const DELETE = withRequestScope(handleDELETE);

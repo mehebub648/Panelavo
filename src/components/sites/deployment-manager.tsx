@@ -6,7 +6,12 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DeployHookManager } from "@/components/sites/deploy-hook-manager";
 import type { McpJob } from "@/server/jobs/background-jobs";
+import type { DeploymentJobSummary } from "@/server/deploy/deployments";
 import type { DeploymentResult } from "@/lib/deployment";
+import { usePolling } from "@/lib/use-polling";
+
+type DeploymentJobView = DeploymentJobSummary &
+  Partial<Pick<McpJob, "result" | "progress" | "logs">>;
 
 export function DeploymentOutput({ result }: { result: DeploymentResult }) {
   return (
@@ -19,6 +24,22 @@ export function DeploymentOutput({ result }: { result: DeploymentResult }) {
           {result.source.commit ? ` · ${result.source.commit}` : ""}
           {result.source.localChanges ? " · includes local changes" : ""}
         </p>
+      )}
+      {result.recovery && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950">
+          <p className="font-semibold">
+            Recovery backup: {result.recovery.backupId}
+          </p>
+          <p className="mt-1">
+            Application files and existing databases were saved before the
+            in-place deployment. The required health check used{" "}
+            <code>{result.recovery.healthPath}</code>.
+          </p>
+          <p className="mt-1">
+            The snapshot is retained for manual restore from Backups.{" "}
+            {result.recovery.limitations}
+          </p>
+        </div>
       )}
       {result.deployment?.steps.map((step, index) => (
         <details
@@ -53,7 +74,6 @@ export function DeploymentOutput({ result }: { result: DeploymentResult }) {
 
 export function DeploymentManager({
   domain,
-  apiBase = "",
   canWrite,
   branch,
   source = "latest",
@@ -62,7 +82,6 @@ export function DeploymentManager({
   compact = false,
 }: {
   domain: string;
-  apiBase?: string;
   canWrite: boolean;
   branch?: string;
   source?: "latest" | "current";
@@ -70,24 +89,37 @@ export function DeploymentManager({
   onFinished?: () => void;
   compact?: boolean;
 }) {
-  const base = `${apiBase}/api/sites/${encodeURIComponent(domain)}`;
+  const base = `/api/sites/${encodeURIComponent(domain)}`;
   const pendingKey = useRef<string | undefined>(undefined);
-  const [jobs, setJobs] = useState<McpJob[]>([]);
+  // Summaries for every deployment; only the shown job carries its output.
+  const [jobs, setJobs] = useState<DeploymentJobView[]>([]);
   const [loading, setLoading] = useState(true);
   const [historyUnavailable, setHistoryUnavailable] = useState(true);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [submissionUnknown, setSubmissionUnknown] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<string>();
-  const active = jobs.find((job) => ["queued", "running"].includes(job.status));
+  // Read by refresh without making it re-run on every selection change: a new
+  // deployment arrives complete from its POST, and history picks fetch
+  // their own details.
+  const selectedRef = useRef<string | undefined>(undefined);
+  selectedRef.current = selected;
+  const active = jobs.find((job) =>
+    ["queued", "running", "cancelling", "unknown"].includes(job.status),
+  );
+  const outcomeUnknown = active?.status === "unknown";
   const latest = jobs.find((job) => job.id === selected) ?? jobs[0];
   const lastSuccess = jobs.find((job) => job.status === "succeeded");
-  const successfulCommit = (lastSuccess?.result as DeploymentResult | undefined)
-    ?.source?.commit;
+  const successfulCommit =
+    lastSuccess?.commit ??
+    (lastSuccess?.result as DeploymentResult | undefined)?.source?.commit;
   const refresh = useCallback(async () => {
     try {
-      const response = await fetch(`${base}/deployments`, {
+      const shownId = selectedRef.current;
+      const detail = shownId ? `&detail=${encodeURIComponent(shownId)}` : "";
+      const response = await fetch(`${base}/deployments?view=summary${detail}`, {
         cache: "no-store",
       });
       const result = await response.json();
@@ -96,7 +128,12 @@ export function DeploymentManager({
           result.error?.message || "Deployment history could not be loaded.",
         );
       setHistoryUnavailable(false);
-      setJobs(result.data.jobs ?? []);
+      const shown: McpJob | undefined = result.data.detail;
+      setJobs(
+        (result.data.jobs ?? []).map((job: DeploymentJobView) =>
+          job.id === shown?.id ? shown : job,
+        ),
+      );
       setError("");
     } catch (reason) {
       setHistoryUnavailable(true);
@@ -112,11 +149,18 @@ export function DeploymentManager({
   useEffect(() => {
     void refresh();
   }, [refresh]);
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => void refresh(), 2000);
-    return () => clearInterval(timer);
-  }, [active, refresh]);
+  function showJob(id: string) {
+    selectedRef.current = id;
+    setSelected(id);
+    void refresh();
+  }
+  // Each poll re-checks live site access through the privileged broker, so
+  // slow down during long deployments and pause in hidden tabs.
+  usePolling(refresh, Boolean(active) || submissionUnknown, {
+    intervalMs: 2000,
+    maxIntervalMs: 8000,
+    backoff: 1.5,
+  });
   useEffect(() => {
     if (latest?.finishedAt) onFinished?.();
   }, [latest?.finishedAt, onFinished]);
@@ -125,28 +169,50 @@ export function DeploymentManager({
     setSubmitting(true);
     setError("");
     try {
-      const response = await fetch(`${base}/deployments`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "idempotency-key": (pendingKey.current ??= crypto.randomUUID()),
-        },
-        body: JSON.stringify({
-          source,
-          ...(source === "latest" && branch ? { branch } : {}),
-        }),
-      });
-      const result = await response.json();
+      let response: Response;
+      try {
+        response = await fetch(`${base}/deployments`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": (pendingKey.current ??= crypto.randomUUID()),
+          },
+          body: JSON.stringify({
+            source,
+            ...(source === "latest" && branch ? { branch } : {}),
+          }),
+        });
+      } catch {
+        setSubmissionUnknown(true);
+        return;
+      }
+      let result: {
+        success?: boolean;
+        data?: McpJob;
+        error?: { message?: string };
+      };
+      try {
+        result = await response.json();
+      } catch {
+        setSubmissionUnknown(true);
+        return;
+      }
       if (!result.success) {
         if (response.status >= 400 && response.status < 500)
           pendingKey.current = undefined;
         throw new Error(result.error?.message || "Deployment could not start.");
       }
+      if (!result.data) {
+        setSubmissionUnknown(true);
+        return;
+      }
       pendingKey.current = undefined;
-      setSelected(result.data.id);
+      setSubmissionUnknown(false);
+      const job = result.data;
+      setSelected(job.id);
       setJobs((items) => [
-        result.data,
-        ...items.filter((item) => item.id !== result.data.id),
+        job,
+        ...items.filter((item) => item.id !== job.id),
       ]);
     } catch (reason) {
       setError(
@@ -181,20 +247,25 @@ export function DeploymentManager({
               loading ||
               historyUnavailable ||
               submitting ||
+              submissionUnknown ||
               Boolean(active) ||
               Boolean(blockedReason)
             }
           >
-            {active || submitting ? (
+            {active || submitting || submissionUnknown ? (
               <LoaderCircle className="h-4 w-4 animate-spin" />
             ) : (
               <Rocket className="h-4 w-4" />
             )}
-            {active
-              ? "Deployment running"
-              : source === "latest"
-                ? "Deploy latest changes"
-                : "Deploy current files"}
+            {submissionUnknown
+              ? "Deployment status unknown"
+              : outcomeUnknown
+                ? "Deployment outcome unknown"
+                : active
+                  ? "Deployment running"
+                  : source === "latest"
+                    ? "Deploy latest changes"
+                    : "Deploy current files"}
           </Button>
         )}
       </div>
@@ -202,6 +273,35 @@ export function DeploymentManager({
         <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
           {blockedReason}
         </p>
+      )}
+      {submissionUnknown && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+        >
+          <p className="font-semibold">Deployment submission is unresolved</p>
+          <p className="mt-1">
+            The connection ended before Panelavo confirmed the deployment job.
+            The same submission may already be running, so a new deployment is
+            blocked while this page keeps checking server history. Inspect the
+            website or SSH before reloading or attempting manual recovery.
+          </p>
+        </div>
+      )}
+      {outcomeUnknown && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+        >
+          <p className="font-semibold">
+            Deployment outcome could not be confirmed
+          </p>
+          <p className="mt-1">
+            Panelavo will keep checking, and new deployments remain blocked.
+            Inspect the website and server state before manual recovery or any
+            retry.
+          </p>
+        </div>
       )}
       {error && (
         <div
@@ -235,6 +335,11 @@ export function DeploymentManager({
                         {event.commit}
                       </code>
                     )}
+                    {event.backupId && (
+                      <code className="ml-2 break-all text-xs">
+                        {event.backupId}
+                      </code>
+                    )}
                     {event.status === "failed" && event.output && (
                       <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded bg-slate-950 p-3 text-xs text-slate-100">
                         {event.output}
@@ -258,7 +363,7 @@ export function DeploymentManager({
             {jobs.map((job) => (
               <button
                 key={job.id}
-                onClick={() => setSelected(job.id)}
+                onClick={() => showJob(job.id)}
                 className="block w-full rounded p-2 text-left text-xs hover:bg-slate-50"
               >
                 {new Date(job.createdAt).toLocaleString()} · {job.kind} ·{" "}
@@ -277,7 +382,7 @@ export function DeploymentManager({
           </summary>
           {settingsOpen && (
             <div className="mt-4">
-              <DeployHookManager domain={domain} apiBase={apiBase} />
+              <DeployHookManager domain={domain} />
             </div>
           )}
         </details>
@@ -290,9 +395,25 @@ export function DeploymentManager({
               : "Deploy current files?"
           }
           message={
-            source === "latest"
-              ? "Update to the configured branch, run the deployment steps, and check the application. This updates the current application directory and may briefly interrupt traffic."
-              : "Run deployment steps on the files currently in the application directory, including local changes. This may briefly interrupt traffic."
+            <div className="space-y-2">
+              <p>
+                {source === "latest"
+                  ? "Update to the configured branch and run the deployment steps in the current application directory."
+                  : "Run deployment steps on the current application files, including local changes."}{" "}
+                Traffic may be briefly interrupted.
+              </p>
+              <p>
+                Before files or runtime change, Panelavo must create a recovery
+                backup of the application files and every existing database. If
+                that backup fails, deployment stops.
+              </p>
+              <p>
+                The deployment must pass its configured health check. A failed
+                deployment keeps the snapshot for manual restore from Backups;
+                restore overlays files and imports databases, so it is not an
+                automatic or exact point-in-time rollback.
+              </p>
+            </div>
           }
           confirmText="Deploy"
           variant="default"

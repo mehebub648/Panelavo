@@ -1,3 +1,4 @@
+import type { operationFixCommands } from "@/schemas/operations";
 import type { SiteType } from "@/types/cloudpanel";
 
 export type OperationStatus =
@@ -88,6 +89,28 @@ export type ComposeCapability = {
   warnings?: string[];
   engineMode?: "rootless";
   rootless?: RootlessDockerCapability;
+  socketAccess?: RootlessSocketAccess;
+  projectIdentity?: {
+    status: "existing" | "new" | "ambiguous" | "unavailable";
+    name?: string | null;
+    source: "container-labels" | "named-resources" | "generated" | null;
+    detail: string;
+    candidates: string[];
+    evidenceDigest?: string | null;
+  };
+};
+
+export type RootlessSocketAccess = {
+  requested: boolean;
+  authorized: boolean;
+  canAuthorize: boolean;
+  hasAuthorization: boolean;
+  socket: string;
+  user: string;
+  uid: number;
+  services: string[];
+  requestDigest?: string;
+  detail: string;
 };
 
 export type RootlessDockerCapability = {
@@ -147,6 +170,7 @@ export type SitePortCapability = {
   owned?: boolean;
   conflict?: boolean;
   detected: number[];
+  inspectionAvailable?: boolean;
   detail: string;
 };
 
@@ -188,6 +212,14 @@ export type RawOperationsData = {
   processName?: string;
   reverseProxyUrl?: string;
   expectedPort?: number;
+  assignedPort?: number;
+  structure?: {
+    servingRoot?: string;
+    manifests: string[];
+    candidates: { path: string; kinds: string[]; evidence: string[] }[];
+    scannedDirectories: number;
+    truncated: boolean;
+  };
   port?: SitePortCapability;
   portRepair?: PortRepairCapability;
   checkedAt?: string;
@@ -234,14 +266,11 @@ export type ArchitectureDetection = {
   evidence: string[];
 };
 
+// The MCP/public fix list plus the two browser-only socket grants.
 export type OperationFixId =
-  | "align-application-port"
-  | "initialize-rootless-docker"
-  | "initialize-rootless-runtime"
-  | "install-docker"
-  | "install-compose-plugin"
-  | "start-docker"
-  | "install-composer";
+  | (typeof operationFixCommands)[number]
+  | "authorize-rootless-socket"
+  | "revoke-rootless-socket";
 
 // A server-owned remediation for a failed preflight check: one click runs an
 // allow-listed site or host repair. Installs use the latest release from the
@@ -254,6 +283,7 @@ export type OperationFix = {
   scope: OperationScope;
   status: OperationStatus;
   blockedBy: string[];
+  socketRequest?: string;
   confirmation?: {
     title: string;
     message: string;
@@ -341,4 +371,13 @@ export type OperationsData = RawOperationsData & {
   };
   plan?: DeploymentPlan;
   groups: OperationActionGroup[];
+  guidance?: {
+    summary: string;
+    recommendations: {
+      id: string;
+      title: string;
+      detail: string;
+      section?: "settings" | "file-manager" | "env" | "git";
+    }[];
+  };
 };

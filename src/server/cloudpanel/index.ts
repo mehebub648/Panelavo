@@ -7,12 +7,10 @@ import { decorateUser, isPanelAdmin } from "@/server/auth/panel-roles";
 import {
   getSiteTypeOverrides,
   isSiteActionAllowed,
-  removeSiteTypeOverride,
   setSiteTypeOverride,
 } from "@/server/sites/site-type-overlay";
-import { removeSiteMeta } from "@/server/sites/site-meta";
-import { removeSiteRootOverride } from "@/server/sites/site-root-overlay";
-import { setDeployHooks } from "@/server/deploy/hooks";
+import { getSiteMeta } from "@/server/sites/site-meta";
+import { forgetDeletedSite } from "@/server/sites/site-cleanup";
 import { isPanelSelfDomain } from "@/server/sites/panel-self";
 import { isDatabaseManagerDomain } from "@/server/sites/database-manager";
 import { normalizeOperationsData } from "@/server/sites/site-operations";
@@ -56,10 +54,22 @@ async function withSiteSectionType(
   if (section !== "actions" || !data || typeof data !== "object") return data;
   const overrides = await getSiteTypeOverrides();
   const type = overrides[domain.toLowerCase()];
-  return normalizeOperationsData(data as RawOperationsData, {
-    typeOverride: type,
-    panelAdmin,
-  });
+  const meta = await getSiteMeta(domain);
+  const assignedPort =
+    meta &&
+    !meta.parent &&
+    Number.isInteger(meta.id) &&
+    meta.id >= 1024 &&
+    meta.id <= 65535
+      ? meta.id
+      : undefined;
+  return normalizeOperationsData(
+    { ...(data as RawOperationsData), assignedPort },
+    {
+      typeOverride: type,
+      panelAdmin,
+    },
+  );
 }
 
 async function assertActionAllowedForSiteType(
@@ -142,12 +152,9 @@ function withPanelRoles(inner: CloudPanelClient): CloudPanelClient {
     deleteSite: async (session, domain) => {
       assertNotPanelSelf(domain);
       await inner.deleteSite(session, domain);
-      await removeSiteTypeOverride(domain).catch(() => undefined);
-      // Release the reserved site id and clean up the system-subdomain DNS
-      // record (best-effort; the site itself is already gone).
-      await removeSiteMeta(domain).catch(() => undefined);
-      await removeSiteRootOverride(domain).catch(() => undefined);
-      await setDeployHooks(domain, []).catch(() => undefined);
+      // Every deletion path (user delete, create rollback, project endpoint)
+      // releases the reserved id and the rest of the site's local state here.
+      await forgetDeletedSite(domain);
     },
     assignSite: async (session, domain) => {
       assertNotPanelSelf(domain);
@@ -163,6 +170,21 @@ function withPanelRoles(inner: CloudPanelClient): CloudPanelClient {
         section,
         await inner.getSiteSection(session, domain, section),
         panelAdmin,
+      );
+    },
+    getSiteSections: async (session, domain, sections) => {
+      assertNotPanelSelf(domain);
+      const panelAdmin = session.usernameHint
+        ? await isPanelAdmin(session.usernameHint)
+        : false;
+      const data = await inner.getSiteSections(session, domain, sections);
+      return Object.fromEntries(
+        await Promise.all(
+          sections.map(async (section) => [
+            section,
+            await withSiteSectionType(domain, section, data[section], panelAdmin),
+          ]),
+        ),
       );
     },
     manageSiteSection: async (session, domain, section, input, execution) => {
@@ -207,6 +229,7 @@ function withPanelRoles(inner: CloudPanelClient): CloudPanelClient {
     getServerInfo: inner.getServerInfo.bind(inner),
     getVpnState: inner.getVpnState.bind(inner),
     manageVpn: inner.manageVpn.bind(inner),
+    manageAccountSsh: inner.manageAccountSsh.bind(inner),
     updateProfile: async (session, input) =>
       decorateUser(await inner.updateProfile(session, input)),
     verifyPassword: inner.verifyPassword.bind(inner),

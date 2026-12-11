@@ -1,7 +1,7 @@
 "use client";
 import React from "react";
-import { useState, useMemo, useEffect, useId, useRef } from "react";
-import { createPortal } from "react-dom";
+import { useState, useMemo, useEffect } from "react";
+import { Dialog } from "@/components/ui/dialog";
 import {
   KeyRound,
   LinkIcon,
@@ -9,7 +9,6 @@ import {
   Plus,
   Trash2,
   UserRound,
-  X,
   Shield,
   Globe,
   ShieldAlert,
@@ -23,7 +22,9 @@ import {
 import { timezoneChoices } from "@/lib/timezones";
 import { toast } from "sonner";
 import type { CloudPanelUser } from "@/types/cloudpanel";
+import type { PublicInvitation } from "@/server/auth/invites";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -31,16 +32,17 @@ import { PromptDialog } from "@/components/ui/prompt-dialog";
 
 export function UserManager({
   initialUsers,
+  initialInvitations = [],
   sites,
-  apiBase = "",
   allowInvites = true,
 }: {
   initialUsers: CloudPanelUser[];
+  initialInvitations?: PublicInvitation[];
   sites: string[];
-  apiBase?: string;
   allowInvites?: boolean;
 }) {
   const [users, setUsers] = useState(initialUsers);
+  const [invitations, setInvitations] = useState(initialInvitations);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<CloudPanelUser | null>(null);
   const [busy, setBusy] = useState(false);
@@ -61,7 +63,7 @@ export function UserManager({
   async function act(body: Record<string, unknown>) {
     setBusy(true);
     try {
-      const result = await fetch(`${apiBase}/api/users`, {
+      const result = await fetch("/api/users", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -69,8 +71,9 @@ export function UserManager({
 
       if (!result.success) throw new Error(result.error.message);
 
-      const next = await fetch(`${apiBase}/api/users`).then((r) => r.json());
+      const next = await fetch("/api/users").then((r) => r.json());
       setUsers(next.data.users);
+      setInvitations(next.data.invitations ?? []);
       toast.success(
         body.action === "add"
           ? "User created successfully"
@@ -80,6 +83,32 @@ export function UserManager({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Operation failed");
       return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revokePendingInvitation(invitation: PublicInvitation) {
+    setBusy(true);
+    try {
+      const result = await fetch("/api/users", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "revoke-invitation",
+          invitationId: invitation.id,
+          username: invitation.username,
+        }),
+      }).then((response) => response.json());
+      if (!result.success) throw new Error(result.error.message);
+      setInvitations(result.data.invitations ?? []);
+      toast.success("Invitation revoked");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Invitation could not be revoked",
+      );
     } finally {
       setBusy(false);
     }
@@ -98,22 +127,56 @@ export function UserManager({
   }, [users, searchQuery]);
 
   return (
-    <div className="animate-in fade-in mx-auto max-w-7xl space-y-8 duration-300">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight text-slate-900">
-            User Management
-          </h2>
-          <p className="mt-2 max-w-2xl leading-relaxed text-slate-500">
-            Manage super admins, managers, admins, and users. Admins create
-            their own websites and only see sites assigned to them or created by
-            them.
-          </p>
-        </div>
-        <Button onClick={() => setOpen(true)} className="shadow-sm">
-          <Plus className="mr-2 h-4 w-4" /> Add New User
-        </Button>
-      </div>
+    <div className="animate-fade-in mx-auto max-w-7xl space-y-8 duration-300">
+      <PageHeader
+        title="User management"
+        description="Manage super admins, managers, admins, and users. Admins create their own websites and only see sites assigned to them or created by them."
+        actions={
+          <Button onClick={() => setOpen(true)} className="shadow-sm">
+            <Plus className="mr-2 h-4 w-4" /> Add New User
+          </Button>
+        }
+      />
+
+      {allowInvites && invitations.length > 0 && (
+        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-100 bg-slate-50/50 px-5 py-4">
+            <h3 className="font-semibold text-slate-900">
+              Pending invitations
+            </h3>
+            <p className="mt-1 text-sm text-slate-500">
+              Unused links can be revoked before they expire.
+            </p>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {invitations.map((invitation) => (
+              <div
+                key={invitation.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-slate-800">
+                    {invitation.username} · {invitation.email}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {invitation.role.replace("-", " ")} · expires{" "}
+                    {new Date(invitation.expiresAt).toLocaleString()}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => revokePendingInvitation(invitation)}
+                >
+                  Revoke
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-col gap-2 border-b border-slate-100 bg-slate-50/50 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -411,7 +474,9 @@ export function UserManager({
           sites={sites}
           busy={busy}
           allowInvites={allowInvites}
-          apiBase={apiBase}
+          onInvitationCreated={(invitation) =>
+            setInvitations((current) => [invitation, ...current])
+          }
         />
       )}
       {editing && (
@@ -451,14 +516,14 @@ function AddUserForm({
   sites,
   busy,
   allowInvites,
-  apiBase,
+  onInvitationCreated,
 }: {
   close: () => void;
   act: (body: Record<string, unknown>) => Promise<boolean>;
   sites: string[];
   busy: boolean;
   allowInvites: boolean;
-  apiBase: string;
+  onInvitationCreated: (invitation: PublicInvitation) => void;
 }) {
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -504,8 +569,8 @@ function AddUserForm({
             </h4>
             <p className="mt-2 text-sm leading-6 text-slate-500">
               The account will be created with the access you defined once they
-              open the link and choose their own password. Nothing is stored
-              until then.
+              open the link and choose their own password. The pending link can
+              be revoked from User management until then.
             </p>
             <div className="mt-6 flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
               <code className="min-w-0 flex-1 truncate text-left text-xs text-slate-600">
@@ -552,7 +617,7 @@ function AddUserForm({
           if (mode === "invite") {
             setInviteBusy(true);
             try {
-              const result = await fetch(`${apiBase}/api/users`, {
+              const result = await fetch("/api/users", {
                 method: "POST",
                 headers: { "content-type": "application/json" },
                 body: JSON.stringify({ action: "invite", ...body }),
@@ -563,6 +628,7 @@ function AddUserForm({
                     "The invitation could not be created.",
                 );
               setInviteUrl(result.data.inviteUrl as string);
+              onInvitationCreated(result.data.invitation as PublicInvitation);
             } catch (error) {
               toast.error(
                 error instanceof Error
@@ -1001,82 +1067,15 @@ export function UserModal({
   close: () => void;
   children: React.ReactNode;
 }) {
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const titleId = useId();
-
-  useEffect(() => {
-    const previousFocus = document.activeElement as HTMLElement | null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const focusable = () =>
-      Array.from(
-        dialogRef.current?.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-        ) ?? [],
-      ).filter((item) => !item.hasAttribute("hidden"));
-    (focusable()[0] ?? dialogRef.current)?.focus();
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const items = focusable();
-      if (!items.length) {
-        event.preventDefault();
-        dialogRef.current?.focus();
-        return;
-      }
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      previousFocus?.focus();
-    };
-  }, [close]);
-
-  return createPortal(
-    <div
-      className="animate-in fade-in fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-3 backdrop-blur-sm duration-200 sm:p-6"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) close();
-      }}
+  // Children lay out their own scrolling body and footer.
+  return (
+    <Dialog
+      title={title}
+      onClose={close}
+      size="xl"
+      bodyClassName="flex flex-col overflow-hidden p-0"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        className="animate-in zoom-in-95 flex max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl duration-200 sm:max-h-[calc(100dvh-3rem)]"
-      >
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-100 bg-white px-6 py-5">
-          <h3 id={titleId} className="text-xl font-bold text-slate-900">
-            {title}
-          </h3>
-          <button
-            type="button"
-            aria-label="Close dialog"
-            onClick={close}
-            className="rounded-full p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>,
-    document.body,
+      {children}
+    </Dialog>
   );
 }

@@ -4,17 +4,31 @@
 
 :root {
   color-scheme: light;
+  /* Brand palette as RGB channels, read by tailwind.config.ts. */
+  --panel-50: 244 248 251;
+  --panel-100: 233 241 247;
+  --panel-200: 207 225 239;
+  --panel-300: 165 200 227;
+  --panel-400: 106 163 208;
+  --panel-500: 40 120 181;
+  --panel-600: 23 104 159;
+  --panel-700: 19 86 129;
+  --panel-800: 15 68 102;
+  --panel-900: 11 50 75;
+  --ink: 19 34 56;
+  --page: 247 249 252;
+  --selection: 202 230 248;
 }
 * {
   box-sizing: border-box;
 }
 html {
-  background: #f7f9fc;
+  background: rgb(var(--page));
 }
 body {
   margin: 0;
-  color: #132238;
-  background: radial-gradient(circle at top, #ffffff 0%, #f7f9fc 100%);
+  color: rgb(var(--ink));
+  background: radial-gradient(circle at top, #ffffff 0%, rgb(var(--page)) 100%);
   min-height: 100vh;
   font-family:
     Inter,
@@ -27,7 +41,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 ::selection {
-  background: #cae6f8;
+  background: rgb(var(--selection));
 }
 button,
 input,

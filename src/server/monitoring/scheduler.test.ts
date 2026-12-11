@@ -6,6 +6,7 @@ import {
 } from "./store";
 import { sendNotification } from "@/server/notifications/send";
 import { probeSite, runMonitoringScheduler } from "./scheduler";
+import { recordUptimeChecks } from "./uptime-history";
 
 vi.mock("./store", () => ({
   claimDueUptime: vi.fn(),
@@ -14,19 +15,25 @@ vi.mock("./store", () => ({
   updateSslState: vi.fn(),
   updateUptimeState: vi.fn(),
 }));
+vi.mock("./uptime-history", () => ({
+  recordUptimeChecks: vi.fn(async () => undefined),
+}));
 vi.mock("@/server/notifications/send", () => ({ sendNotification: vi.fn() }));
 vi.mock("@/server/system/resource-history", () => ({
   ensureResourceSampler: vi.fn(),
 }));
+vi.mock("@/server/health/scheduler-progress", () => ({
+  trackSchedulerCycle: vi.fn((_: string, work: () => Promise<unknown>) =>
+    work(),
+  ),
+}));
 vi.mock("@/server/updates/panel-updater", () => ({ getUpdateState: vi.fn() }));
 vi.mock("@/server/cloudpanel/live-client", () => ({
-  getHostMaintenanceStatus: vi
-    .fn()
-    .mockResolvedValue({
-      rebootRequired: false,
-      securityUpdates: 0,
-      unattendedUpgrades: true,
-    }),
+  getHostMaintenanceStatus: vi.fn().mockResolvedValue({
+    rebootRequired: false,
+    securityUpdates: 0,
+    unattendedUpgrades: true,
+  }),
 }));
 const fetcher = vi.fn();
 const cancel = vi.fn().mockResolvedValue(undefined);
@@ -89,10 +96,27 @@ it("limits concurrency to four and progresses past a slow first website", async 
   expect(cancel).toHaveBeenCalledTimes(7);
 });
 
+it("records the whole pass's checks with response times in one write", async () => {
+  vi.mocked(claimDueUptime).mockResolvedValue(sites(2));
+  fetcher
+    .mockResolvedValueOnce(response(200))
+    .mockResolvedValueOnce(response(503));
+  await runMonitoringScheduler();
+  expect(recordUptimeChecks).toHaveBeenCalledTimes(1);
+  const checks = vi.mocked(recordUptimeChecks).mock.calls[0][0];
+  expect(checks.map(({ domain, up }) => [domain, up]).sort()).toEqual([
+    ["site0.example.com", true],
+    ["site1.example.com", false],
+  ]);
+  expect(checks.every((check) => Number.isFinite(check.ms))).toBe(true);
+});
+
 it("continues the batch after one site's persistence failure", async () => {
   vi.mocked(claimDueUptime).mockResolvedValue(sites(6));
   vi.mocked(updateUptimeState).mockRejectedValueOnce(new Error("site failure"));
-  await runMonitoringScheduler();
+  await expect(runMonitoringScheduler()).rejects.toThrow(
+    "website checks could not be saved",
+  );
   expect(fetcher).toHaveBeenCalledTimes(6);
   expect(updateUptimeState).toHaveBeenCalledTimes(6);
 });

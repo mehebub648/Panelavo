@@ -22,11 +22,14 @@ vi.mock("@/server/cloudpanel", () => ({
 }));
 
 import {
+  CLOUD_INTERFACE_REDIRECT_URI,
   clearMcpOAuthStoreForTests,
   completeMcpAuthorization,
   createMcpConsent,
   createMcpPersonalToken,
   exchangeMcpOAuthToken,
+  findActiveMcpCloudInterfaceGrantId,
+  isMcpCloudInterfaceGrantActive,
   listMcpConnections,
   mcpTokenVerifier,
   normalizeMcpAuthorizeReturnTo,
@@ -68,19 +71,20 @@ describe("MCP authentication", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  async function authorizedClient() {
+  async function authorizedClient(scope = "panelavo:access") {
     const client = await registerMcpOAuthClient({
       client_name: "Codex",
       redirect_uris: ["http://127.0.0.1:3210/callback"],
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none",
+      scope,
     });
     const params = new URLSearchParams({
       response_type: "code",
       client_id: client.client_id,
       redirect_uri: client.redirect_uris[0],
-      scope: "panelavo:access",
+      scope,
       resource: urls.resource,
       code_challenge: challenge,
       code_challenge_method: "S256",
@@ -129,6 +133,147 @@ describe("MCP authentication", () => {
     expect(stored).not.toContain(code);
     expect(stored).not.toContain(tokens.access_token);
     expect(stored).not.toContain(tokens.refresh_token);
+  });
+
+  it("issues and refreshes the optional server administration scope without expanding old grants", async () => {
+    const elevated = await authorizedClient("panelavo:access panelavo:server-admin");
+    const first = await exchangeCode(elevated.client.client_id, elevated.code);
+    expect(first.scope).toBe("panelavo:access panelavo:server-admin");
+    await expect(mcpTokenVerifier.verifyAccessToken(first.access_token)).resolves.toMatchObject({
+      scopes: ["panelavo:access", "panelavo:server-admin"],
+    });
+    const refreshed = await exchangeMcpOAuthToken(new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: elevated.client.client_id,
+      refresh_token: first.refresh_token,
+      resource: urls.resource,
+    }), urls);
+    expect(refreshed.scope).toBe("panelavo:access panelavo:server-admin");
+
+    await clearMcpOAuthStoreForTests();
+    const ordinary = await authorizedClient();
+    const path = join(directory, "mcp-oauth.json");
+    const stored = JSON.parse(await readFile(path, "utf8"));
+    for (const grant of stored.grants) delete grant.scopes;
+    await writeFile(path, JSON.stringify(stored), "utf8");
+    const legacy = await exchangeCode(ordinary.client.client_id, ordinary.code);
+    expect(legacy.scope).toBe("panelavo:access");
+    await expect(mcpTokenVerifier.verifyAccessToken(legacy.access_token)).resolves.toMatchObject({ scopes: ["panelavo:access"] });
+  });
+
+  it("revokes elevated bearer material as soon as the user approves a scope downgrade", async () => {
+    const elevated = await authorizedClient("panelavo:access panelavo:server-admin");
+    const first = await exchangeCode(elevated.client.client_id, elevated.code);
+    await expect(mcpTokenVerifier.verifyAccessToken(first.access_token)).resolves.toMatchObject({
+      scopes: ["panelavo:access", "panelavo:server-admin"],
+    });
+
+    const authorization = await validateMcpAuthorizationRequest(new URLSearchParams({
+      response_type: "code",
+      client_id: elevated.client.client_id,
+      redirect_uri: elevated.client.redirect_uris[0],
+      scope: "panelavo:access",
+      resource: urls.resource,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    }), urls);
+    const consent = await createMcpConsent(authorization, cloudPanelMock.user);
+    await completeMcpAuthorization(consent.token, "approve", cloudPanelMock.user);
+
+    await expect(mcpTokenVerifier.verifyAccessToken(first.access_token)).rejects.toMatchObject({ code: "invalid_token" });
+    await expect(exchangeMcpOAuthToken(new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: elevated.client.client_id,
+      refresh_token: first.refresh_token,
+      resource: urls.resource,
+    }), urls)).rejects.toMatchObject({ code: "invalid_grant" });
+  });
+
+  it("recognizes only a live grant for the exact Panelavo Cloud callback", async () => {
+    const ordinary = await authorizedClient();
+    const ordinaryConnection = (await listMcpConnections("42", "alice"))[0];
+    await expect(
+      isMcpCloudInterfaceGrantActive(ordinaryConnection.id, "42"),
+    ).resolves.toBe(false);
+
+    await expect(findActiveMcpCloudInterfaceGrantId(ordinary.client.client_id, "42")).resolves.toBeNull();
+
+    const mixedClient = await registerMcpOAuthClient({
+      client_name: "Mixed redirects",
+      redirect_uris: [
+        CLOUD_INTERFACE_REDIRECT_URI,
+        "https://example.test/callback",
+      ],
+    });
+    const mixedAuthorization = await validateMcpAuthorizationRequest(
+      new URLSearchParams({
+        response_type: "code",
+        client_id: mixedClient.client_id,
+        redirect_uri: CLOUD_INTERFACE_REDIRECT_URI,
+        scope: "panelavo:access",
+        resource: urls.resource,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      }),
+      urls,
+    );
+    const mixedConsent = await createMcpConsent(
+      mixedAuthorization,
+      cloudPanelMock.user,
+    );
+    await completeMcpAuthorization(
+      mixedConsent.token,
+      "approve",
+      cloudPanelMock.user,
+    );
+    const mixedConnection = (await listMcpConnections("42", "alice")).find(
+      (candidate) => candidate.clientId === mixedClient.client_id,
+    );
+    await expect(
+      isMcpCloudInterfaceGrantActive(mixedConnection!.id, "42"),
+    ).resolves.toBe(false);
+
+    const client = await registerMcpOAuthClient({
+      client_name: "Panelavo Cloud",
+      redirect_uris: [CLOUD_INTERFACE_REDIRECT_URI],
+    });
+    const authorization = await validateMcpAuthorizationRequest(
+      new URLSearchParams({
+        response_type: "code",
+        client_id: client.client_id,
+        redirect_uri: CLOUD_INTERFACE_REDIRECT_URI,
+        scope: "panelavo:access",
+        resource: urls.resource,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      }),
+      urls,
+    );
+    const consent = await createMcpConsent(authorization, cloudPanelMock.user);
+    await completeMcpAuthorization(
+      consent.token,
+      "approve",
+      cloudPanelMock.user,
+    );
+    const connection = (await listMcpConnections("42", "alice")).find(
+      (candidate) => candidate.clientId === client.client_id,
+    );
+    expect(connection).toBeTruthy();
+    await expect(findActiveMcpCloudInterfaceGrantId(client.client_id, "42")).resolves.toBe(connection!.id);
+    await expect(findActiveMcpCloudInterfaceGrantId(client.client_id, "another-user")).resolves.toBeNull();
+    await expect(
+      isMcpCloudInterfaceGrantActive(connection!.id, "42"),
+    ).resolves.toBe(true);
+    await expect(
+      isMcpCloudInterfaceGrantActive(connection!.id, "another-user"),
+    ).resolves.toBe(false);
+
+    await revokeMcpConnection("42", "alice", connection!.id);
+    await expect(findActiveMcpCloudInterfaceGrantId(client.client_id, "42")).resolves.toBeNull();
+    await expect(
+      isMcpCloudInterfaceGrantActive(connection!.id, "42"),
+    ).resolves.toBe(false);
+    expect(ordinary.code).toBeTruthy();
   });
 
   it("issues a revocable personal MCP token without storing its secret", async () => {
@@ -548,6 +693,32 @@ describe("MCP authentication", () => {
     cloudPanelMock.user = { ...cloudPanelMock.user, id: "42" };
     await revokeMcpConnection("42", "alice", connection.id);
     await expect(listMcpConnections("42", "alice")).resolves.toEqual([]);
+    await expect(
+      mcpTokenVerifier.verifyAccessToken(tokens.access_token),
+    ).rejects.toMatchObject({ code: "invalid_token" });
+  });
+
+  it("records bearer use at most once a minute without delaying revocation", async () => {
+    const { client, code } = await authorizedClient();
+    const tokens = await exchangeCode(client.client_id, code);
+    const storeFile = join(directory, "mcp-oauth.json");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await mcpTokenVerifier.verifyAccessToken(tokens.access_token);
+    const firstUse = Date.now();
+    const afterFirst = await readFile(storeFile, "utf8");
+
+    vi.setSystemTime(firstUse + 30_000);
+    await mcpTokenVerifier.verifyAccessToken(tokens.access_token);
+    expect(await readFile(storeFile, "utf8")).toBe(afterFirst);
+    let [connection] = await listMcpConnections("42", "alice");
+    expect(connection.lastUsedAt).toBe(firstUse);
+
+    vi.setSystemTime(firstUse + 61_000);
+    await mcpTokenVerifier.verifyAccessToken(tokens.access_token);
+    [connection] = await listMcpConnections("42", "alice");
+    expect(connection.lastUsedAt).toBe(firstUse + 61_000);
+
+    await revokeMcpConnection("42", "alice", connection.id);
     await expect(
       mcpTokenVerifier.verifyAccessToken(tokens.access_token),
     ).rejects.toMatchObject({ code: "invalid_token" });

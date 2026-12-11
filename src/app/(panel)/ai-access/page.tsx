@@ -1,30 +1,26 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
 import { McpSetupGuide } from "@/components/mcp/mcp-setup-guide";
+import { PageHeader } from "@/components/ui/page-header";
 import { requireUserOrRedirect } from "@/server/auth/require-user";
 import { listMcpConnections } from "@/server/mcp/oauth";
-import { getMcpPublicUrlsFromHeaders } from "@/server/mcp/public-url";
 
 export const metadata: Metadata = { title: "AI access" };
 export const dynamic = "force-dynamic";
 
-async function mcpEndpoint() {
-  const incoming = await headers();
-  return getMcpPublicUrlsFromHeaders(new Headers(incoming)).resource;
-}
-
 export default async function AiAccessPage() {
   const session = await requireUserOrRedirect({ allowDuringUpdate: true });
-  const [endpoint, connections] = await Promise.all([
-    mcpEndpoint(),
-    listMcpConnections(session.user.id, session.user.username),
-  ]);
+  const connections = await listMcpConnections(
+    session.user.id,
+    session.user.username,
+  );
 
   return (
-    <McpSetupGuide
-      user={session.user}
-      endpoint={endpoint}
-      initialConnections={connections}
-    />
+    <div className="mx-auto w-full max-w-6xl space-y-5">
+      <PageHeader
+        title="AI access"
+        description="Connect an AI assistant to the websites you can access. It works with the same permissions you have here."
+      />
+      <McpSetupGuide user={session.user} initialConnections={connections} />
+    </div>
   );
 }

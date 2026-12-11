@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -73,10 +74,8 @@ const checkStyles = {
 
 export function VpnManager({
   initialState,
-  apiBase = "",
 }: {
   initialState: VpnState;
-  apiBase?: string;
 }) {
   const [state, setState] = useState(initialState);
   const [busy, setBusy] = useState<string>();
@@ -110,7 +109,7 @@ export function VpnManager({
 
   const refresh = useCallback(async (silent = false) => {
     try {
-      const response = await fetch(`${apiBase}/api/vpn`, { cache: "no-store" });
+      const response = await fetch("/api/vpn", { cache: "no-store" });
       const body = await response.json();
       if (!body.success)
         throw new Error(body.error?.message || "Could not refresh VPN status.");
@@ -123,13 +122,13 @@ export function VpnManager({
             : "Could not refresh VPN status.",
         );
     }
-  }, [apiBase]);
+  }, []);
 
   async function execute(input: VpnManageInput) {
     if (busy) return;
     setBusy(input.action);
     try {
-      const response = await fetch(`${apiBase}/api/vpn`, {
+      const response = await fetch("/api/vpn", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(input),
@@ -209,26 +208,20 @@ export function VpnManager({
 
   return (
     <div className="w-full space-y-6">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">
-            WireGuard VPN
-          </h2>
-          <p className="mt-1 max-w-3xl text-sm text-slate-500">
-            Run a lightweight full-tunnel gateway directly in the Linux kernel.
-            VPN devices are isolated from private server services, hosted app
-            ports, and one another.
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          disabled={Boolean(busy)}
-          onClick={() => void refresh()}
-        >
-          <RefreshCw className={cn("h-4 w-4", busy && "animate-spin")} />
-          Refresh
-        </Button>
-      </div>
+      <PageHeader
+        title="WireGuard VPN"
+        description="Run a lightweight full-tunnel gateway directly in the Linux kernel. VPN devices are isolated from private server services, hosted app ports, and one another."
+        actions={
+          <Button
+            variant="outline"
+            disabled={Boolean(busy)}
+            onClick={() => void refresh()}
+          >
+            <RefreshCw className={cn("h-4 w-4", busy && "animate-spin")} />
+            Refresh
+          </Button>
+        }
+      />
 
       {!state.installed ? (
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1.1fr)_minmax(360px,.9fr)]">

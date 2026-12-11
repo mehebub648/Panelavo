@@ -6,14 +6,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Dialog } from "@/components/ui/dialog";
 import { PromptDialog } from "@/components/ui/prompt-dialog";
+import { PageHeader } from "@/components/ui/page-header";
+import { EmptyState } from "@/components/ui/empty-state";
 
 type Credential = { id: string; label: string; createdAt: string };
 type Zone = { id: string; name: string; credentialId: string; credentialLabel: string };
 type Record = { id: string; type: string; name: string; content: string; proxied: boolean; ttl: number };
 
-export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
-  const endpoint = (path: string) => `${apiBase}${path}`;
+export function DomainManager() {
+  const endpoint = (path: string) => `${path}`;
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [zones, setZones] = useState<Zone[]>([]);
   const [selected, setSelected] = useState<Zone | null>(null);
@@ -191,23 +194,21 @@ export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
   const filteredZones = zones.filter(z => z.name.toLowerCase().includes(searchQuery.toLowerCase()));
 
   return (
-    <div className="mx-auto max-w-7xl space-y-8 animate-in fade-in duration-300">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight text-slate-900">Domains & DNS</h2>
-          <p className="mt-2 text-slate-500 max-w-2xl">
-            Manage your Cloudflare domains, DNS records, and connected accounts from a single unified interface.
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
+    <div className="mx-auto max-w-7xl space-y-8 animate-fade-in duration-300">
+      <PageHeader
+        title="Cloudflare DNS"
+        description="Manage Cloudflare zones, DNS records, and connected accounts. To attach an address to a website, open that website's Domains tab."
+        actions={
+          <>
           <Button variant="outline" onClick={() => void load(true)} className="bg-white hover:bg-slate-50">
             <RefreshCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} /> Refresh
           </Button>
           <Button onClick={() => setAddingCredential(true)} className="shadow-sm">
             <Cloud className="h-4 w-4" /> Connect Cloudflare
           </Button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {!!credentials.length && (
         <div className="flex flex-wrap gap-3">
@@ -233,18 +234,17 @@ export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
       )}
 
       {!credentials.length && !busy ? (
-        <section className="rounded-3xl border border-dashed border-slate-300 bg-white/50 backdrop-blur-sm px-6 py-16 text-center shadow-sm">
-          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-panel-50 text-panel-600 mb-6">
-            <Cloud className="h-8 w-8" />
-          </div>
-          <h3 className="text-xl font-bold text-slate-900">Connect your Cloudflare account</h3>
-          <p className="mx-auto mt-3 max-w-md text-slate-500 leading-relaxed">
-            Use an API token with Zone:Read and DNS:Edit permissions. Tokens are securely encrypted and isolated.
-          </p>
-          <Button className="mt-8" onClick={() => setAddingCredential(true)} size="lg">
-            Connect your first account
-          </Button>
-        </section>
+        <EmptyState
+          className="bg-white py-16"
+          icon={Cloud}
+          title="Connect your Cloudflare account"
+          description="Use an API token with Zone:Read and DNS:Edit permissions. Tokens are securely encrypted and isolated."
+          action={
+            <Button onClick={() => setAddingCredential(true)}>
+              Connect your first account
+            </Button>
+          }
+        />
       ) : (
         <div className="flex flex-col lg:flex-row gap-6 items-start">
           {/* Sidebar */}
@@ -296,7 +296,7 @@ export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
           {/* Main Content */}
           <div className="flex-1 w-full min-w-0">
              {selected ? (
-                <div className="bg-white rounded-2xl shadow-card border border-white/40 overflow-hidden min-h-[500px] flex flex-col animate-in fade-in slide-in-from-bottom-4 duration-300">
+                <div className="bg-white rounded-2xl shadow-card border border-white/40 overflow-hidden min-h-[500px] flex flex-col animate-slide-up-fade duration-300">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 border-b border-slate-100">
                     <div>
                       <h3 className="text-xl font-bold text-slate-900 flex items-center gap-2">
@@ -425,9 +425,9 @@ export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
         </div>
       )}
 
-      {/* Modals and dialogs stay exactly the same */}
+      {/* Busy indicator while a Cloudflare request is in flight */}
       {busy && (
-        <div className="fixed bottom-6 right-6 flex items-center gap-3 rounded-xl bg-slate-900 px-5 py-3.5 text-sm font-medium text-white shadow-2xl animate-in slide-in-from-bottom-4 duration-300 z-50">
+        <div role="status" aria-live="polite" className="fixed bottom-6 right-6 flex items-center gap-3 rounded-xl bg-slate-900 px-5 py-3.5 text-sm font-medium text-white shadow-2xl animate-slide-up-fade duration-300 z-50">
           <LoaderCircle className="h-4 w-4 animate-spin text-slate-400" /> Syncing with Cloudflare…
         </div>
       )}
@@ -547,14 +547,8 @@ function Modal({
   children: React.ReactNode;
 }) {
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl animate-in zoom-in-95 duration-200">
-        <div className="mb-6 flex justify-between items-center border-b border-slate-100 pb-4">
-          <h3 className="text-lg font-bold text-slate-900">{title}</h3>
-          <button onClick={close} className="text-slate-400 hover:text-slate-600 transition-colors rounded-full p-1 hover:bg-slate-100"><Trash2 className="h-0 w-0" /> {/* Just for close icon size... let's use text instead since lucide X isn't passed */} <span className="text-xl leading-none block h-6 w-6 text-center">&times;</span></button>
-        </div>
-        {children}
-      </div>
-    </div>
+    <Dialog title={title} onClose={close} size="lg">
+      {children}
+    </Dialog>
   );
 }

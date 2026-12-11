@@ -1,7 +1,8 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import QRCode from "qrcode";
 import { requireUser } from "@/server/auth/require-user";
-import { updateSession } from "@/server/auth/session";
+import { revokeOtherUserSessions, updateSession } from "@/server/auth/session";
 import {
   beginMfaEnrollment,
   clearMfaEnrollment,
@@ -13,9 +14,8 @@ import { ok, fail } from "@/server/http";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
 import { audit } from "@/server/security/log";
 import { revokeAllMcpConnections } from "@/server/mcp/oauth";
-import { revokeFleetAuthorizationForUser } from "@/server/fleet/service";
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   let username: string | undefined;
   let action = "unknown";
   try {
@@ -61,8 +61,8 @@ export async function POST(request: NextRequest) {
       });
       await clearMfaEnrollment(username);
       await updateSession(session.id, { user });
+      await revokeOtherUserSessions(username, session.id);
       await revokeAllMcpConnections(user.id, user.username);
-      await revokeFleetAuthorizationForUser(user);
       await audit("profile.mfa.enabled", "success", { actor: user });
       return ok({ user });
     }
@@ -73,8 +73,8 @@ export async function POST(request: NextRequest) {
       });
       await clearMfaEnrollment(username);
       await updateSession(session.id, { user });
+      await revokeOtherUserSessions(username, session.id);
       await revokeAllMcpConnections(user.id, user.username);
-      await revokeFleetAuthorizationForUser(user);
       await audit("profile.mfa.disabled", "success", { actor: user });
       return ok({ user });
     }
@@ -87,3 +87,5 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

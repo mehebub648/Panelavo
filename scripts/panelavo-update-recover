@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+MODE="${1:-}"
+APP_ROOT="${2:-}"
+DATA_DIR="${PANEL_DATA_DIR:-${APP_ROOT}/.data}"
+STATE_FILE="${DATA_DIR}/update-state.json"
+JOURNAL_FILE="${DATA_DIR}/update-recovery.json"
+RECOVERY_DIR="${DATA_DIR}/previous-release"
+CURL_BIN="${PANELAVO_RECOVERY_CURL_BIN:-/usr/bin/curl}"
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+[ "${MODE}" = prepare ] || [ "${MODE}" = verify ] || fail 'Usage: panelavo-update-recover prepare|verify APP_ROOT'
+[ -n "${APP_ROOT}" ] && [ -d "${APP_ROOT}" ] && [ -d "${DATA_DIR}" ] \
+  || fail 'The Panelavo application root is invalid.'
+[ ! -L "${DATA_DIR}" ] && [ ! -L "${JOURNAL_FILE}" ] && [ ! -L "${RECOVERY_DIR}" ] \
+  || fail 'The Panelavo update recovery paths must not be symbolic links.'
+if [ ! -f "${JOURNAL_FILE}" ]; then
+  [ -f "${APP_ROOT}/package.json" ] || fail 'The active Panelavo manifest is unavailable and there is no recovery journal.'
+  exit 0
+fi
+
+journal_status="$(JOURNAL_FILE="${JOURNAL_FILE}" node -e 'const fs=require("node:fs");try{const j=JSON.parse(fs.readFileSync(process.env.JOURNAL_FILE,"utf8"));process.stdout.write(typeof j.status==="string"?j.status:"invalid")}catch{process.stdout.write("invalid")}' )"
+case "${journal_status}" in
+  complete|recovered) exit 0 ;;
+  prepared|activating|recovering|recovery_failed|boot-recovering|boot-recovered-pending-verification) ;;
+  *) fail "The update recovery journal is invalid or has unsupported status '${journal_status}'. It was preserved." ;;
+esac
+
+if [ "${MODE}" = prepare ]; then
+  # A crash after durable completion but before the journal's final write must
+  # not roll a ready release back. Both commit markers have to agree.
+  if JOURNAL_FILE="${JOURNAL_FILE}" STATE_FILE="${STATE_FILE}" node <<'NODE'
+const fs=require('node:fs');
+let j,s; try { j=JSON.parse(fs.readFileSync(process.env.JOURNAL_FILE,'utf8')); s=JSON.parse(fs.readFileSync(process.env.STATE_FILE,'utf8')); } catch { process.exit(1); }
+if (s.status !== 'complete' || !j.targetCommit || s.installedCommit !== j.targetCommit) process.exit(1);
+j.status='complete'; j.updatedAt=new Date().toISOString();
+fs.writeFileSync(process.env.JOURNAL_FILE+'.tmp',JSON.stringify(j),{mode:0o600}); fs.renameSync(process.env.JOURNAL_FILE+'.tmp',process.env.JOURNAL_FILE);
+NODE
+  then
+    exit 0
+  fi
+
+  if [ "${journal_status}" != prepared ] || [ ! -f "${APP_ROOT}/package.json" ]; then
+    [ -d "${RECOVERY_DIR}" ] && [ -f "${RECOVERY_DIR}/package.json" ] \
+      && [ -f "${RECOVERY_DIR}/ecosystem.config.js" ] && [ -f "${RECOVERY_DIR}/pnpm-lock.yaml" ] \
+      || fail 'The preserved Panelavo release is incomplete. The recovery journal was retained.'
+    JOURNAL_FILE="${JOURNAL_FILE}" node -e 'const fs=require("node:fs"),p=process.env.JOURNAL_FILE,j=JSON.parse(fs.readFileSync(p,"utf8"));j.status="boot-recovering";j.bootRecoveryStartedAt=new Date().toISOString();j.updatedAt=j.bootRecoveryStartedAt;fs.writeFileSync(p+".tmp",JSON.stringify(j),{mode:0o600});fs.renameSync(p+".tmp",p)'
+    /usr/bin/rsync -a --checksum --no-owner --no-group --delete \
+      --exclude .git --exclude .data --exclude .env.local "${RECOVERY_DIR}/" "${APP_ROOT}/"
+  fi
+
+  JOURNAL_FILE="${JOURNAL_FILE}" STATE_FILE="${STATE_FILE}" APP_ROOT="${APP_ROOT}" node <<'NODE'
+const fs=require('node:fs'),jp=process.env.JOURNAL_FILE,sp=process.env.STATE_FILE;
+const j=JSON.parse(fs.readFileSync(jp,'utf8')); let s={}; try{s=JSON.parse(fs.readFileSync(sp,'utf8'))}catch{}
+j.status='boot-recovered-pending-verification'; j.expectedVersion=JSON.parse(fs.readFileSync(process.env.APP_ROOT+'/package.json','utf8')).version; j.updatedAt=new Date().toISOString();
+s.status='recovering'; s.recoveryStatus='boot_pending_verification'; delete s.completedAt;
+fs.writeFileSync(jp+'.tmp',JSON.stringify(j),{mode:0o600}); fs.renameSync(jp+'.tmp',jp);
+fs.writeFileSync(sp+'.tmp',JSON.stringify(s),{mode:0o600}); fs.renameSync(sp+'.tmp',sp);
+NODE
+  exit 0
+fi
+
+[ "${journal_status}" = boot-recovered-pending-verification ] || exit 0
+[ -f "${APP_ROOT}/package.json" ] || fail 'The recovered Panelavo manifest is unavailable. The recovery journal was preserved.'
+expected_version="$(JOURNAL_FILE="${JOURNAL_FILE}" node -e 'const fs=require("node:fs"),j=JSON.parse(fs.readFileSync(process.env.JOURNAL_FILE,"utf8"));process.stdout.write(j.expectedVersion||"")')"
+[ -n "${expected_version}" ] || fail 'The recovery journal has no expected version and was preserved.'
+
+ready=false
+for _attempt in $(seq 1 "${PANELAVO_RECOVERY_ATTEMPTS:-45}"); do
+  if payload="$(${CURL_BIN} --silent --show-error --fail --max-time 3 http://127.0.0.1:10443/api/health/ready 2>/dev/null)"; then
+    if PAYLOAD="${payload}" EXPECTED_VERSION="${expected_version}" APP_ROOT="${APP_ROOT}" node -e 'const fs=require("node:fs"),r=JSON.parse(process.env.PAYLOAD||"{}"),v=JSON.parse(fs.readFileSync(process.env.APP_ROOT+"/package.json","utf8")).version;if(r.status!=="ready"||v!==process.env.EXPECTED_VERSION)process.exit(1)'; then
+      ready=true
+      break
+    fi
+  fi
+  sleep 2
+done
+
+if [ "${ready}" != true ]; then
+  JOURNAL_FILE="${JOURNAL_FILE}" STATE_FILE="${STATE_FILE}" node <<'NODE'
+const fs=require('node:fs'),jp=process.env.JOURNAL_FILE,sp=process.env.STATE_FILE,j=JSON.parse(fs.readFileSync(jp,'utf8'));let s={};try{s=JSON.parse(fs.readFileSync(sp,'utf8'))}catch{}
+const error='The recovered Panelavo release did not become ready during boot.'; j.status='recovery_failed';j.error=error;j.updatedAt=new Date().toISOString();s.status='failed';s.recoveryStatus='recovery_failed';s.recoveryError=error;s.error=error;s.completedAt=j.updatedAt;
+fs.writeFileSync(jp+'.tmp',JSON.stringify(j),{mode:0o600});fs.renameSync(jp+'.tmp',jp);fs.writeFileSync(sp+'.tmp',JSON.stringify(s),{mode:0o600});fs.renameSync(sp+'.tmp',sp);
+NODE
+  fail 'The recovered Panelavo release did not become ready. Recovery evidence was preserved.'
+fi
+
+JOURNAL_FILE="${JOURNAL_FILE}" STATE_FILE="${STATE_FILE}" APP_ROOT="${APP_ROOT}" node <<'NODE'
+const fs=require('node:fs'),jp=process.env.JOURNAL_FILE,sp=process.env.STATE_FILE,j=JSON.parse(fs.readFileSync(jp,'utf8'));let s={};try{s=JSON.parse(fs.readFileSync(sp,'utf8'))}catch{}
+const now=new Date().toISOString();j.status='recovered';j.bootRecoveryCompletedAt=now;j.updatedAt=now;s.status='failed';s.recoveryStatus='recovered';s.completedAt=now;s.currentVersion=JSON.parse(fs.readFileSync(process.env.APP_ROOT+'/package.json','utf8')).version;if(j.previousCommit)s.installedCommit=j.previousCommit;s.error='An interrupted update was rolled back during boot. The previous release is ready.';delete s.recoveryError;
+fs.writeFileSync(jp+'.tmp',JSON.stringify(j),{mode:0o600});fs.renameSync(jp+'.tmp',jp);fs.writeFileSync(sp+'.tmp',JSON.stringify(s),{mode:0o600});fs.renameSync(sp+'.tmp',sp);
+NODE

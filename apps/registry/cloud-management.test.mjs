@@ -1,0 +1,415 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { createCloudManagement, sealCredentials } from "./cloud-management.mjs";
+import { ServerAuthorizationError } from "./cloud-remote.mjs";
+import { sanitizeConnection } from "./accounts.mjs";
+import { renderDashboard } from "./views.mjs";
+import { RegistryStore } from "./store.mjs";
+
+const ORIGIN = "https://panelavo.cloud";
+const PANEL = "https://panel.example";
+const SECRET = "cloud-management-test-secret-that-is-long-enough";
+const INSTALLATION_ID = "123e4567-e89b-42d3-a456-426614174000";
+const ALICE = { id: "223e4567-e89b-42d3-a456-426614174000", username: "alice", displayName: "Alice", role: "member", createdAt: new Date(0).toISOString() };
+const BOB = { id: "323e4567-e89b-42d3-a456-426614174000", username: "bob", displayName: "Bob", role: "member", createdAt: new Date(0).toISOString() };
+const OWNER = { id: "423e4567-e89b-42d3-a456-426614174000", username: "owner", displayName: "Owner", role: "owner", createdAt: new Date(0).toISOString() };
+
+function request(method, values = null) {
+  const encoded = values ? new URLSearchParams(values).toString() : "";
+  const req = Readable.from(encoded ? [Buffer.from(encoded)] : []);
+  req.method = method;
+  req.headers = values ? { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" } : {};
+  return req;
+}
+
+function response() {
+  return {
+    status: null,
+    headers: {},
+    body: "",
+    setHeader(name, value) { this.headers[name] = value; },
+    writeHead(status, headers = {}) { this.status = status; Object.assign(this.headers, headers); return this; },
+    end(value = "") { this.body += value ? String(value) : ""; return this; },
+  };
+}
+
+function toolResult(structuredContent) {
+  return { structuredContent };
+}
+
+function fakeClient(calls = []) {
+  return {
+    async listTools() { return { tools: [] }; },
+    async callTool({ name }) {
+      calls.push(name);
+      if (name === "panelavo_whoami") return toolResult({ id: "local-user-id", username: "local-user", role: "admin" });
+      if (name === "panelavo_get_installation_identity") return toolResult({ installationId: INSTALLATION_ID, version: "1.2.3", publicIp: "8.8.8.8" });
+      if (name === "panelavo_list_sites") return toolResult({ sites: [{ domain: "example.com" }] });
+      throw new Error(`Unexpected tool ${name}`);
+    },
+  };
+}
+
+function mockRemote() {
+  const calls = { register: [], exchange: [], withClient: [], revoke: [], tools: [] };
+  const remote = {
+    calls,
+    async register(origin, callback, options) {
+      calls.register.push({ origin, callback, options });
+      return "oauth-client-id";
+    },
+    async exchange(origin, values, options) {
+      calls.exchange.push({ origin, values, options });
+      if (values.grant_type === "refresh_token") {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { accessToken: "refreshed-access", refreshToken: "refreshed-refresh", expiresAt: Date.now() + 60_000 };
+      }
+      return { accessToken: "initial-access", refreshToken: "initial-refresh", expiresAt: Date.now() + 60_000 };
+    },
+    async withClient(connection, credentials, work) {
+      calls.withClient.push({ connection, credentials });
+      return work(fakeClient(calls.tools));
+    },
+    async revoke(origin, values) { calls.revoke.push({ origin, values }); },
+  };
+  return remote;
+}
+
+async function fixture(options = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "panelavo-cloud-management-"));
+  const dataPath = join(directory, "registry.json");
+  const store = new RegistryStore(dataPath);
+  await store.load();
+  await store.mutate((state) => state.accounts.push(
+    { ...ALICE, passwordHash: "hidden", sessionVersion: 0 },
+    { ...BOB, passwordHash: "hidden", sessionVersion: 0 },
+    { ...OWNER, passwordHash: "hidden", sessionVersion: 0 },
+  ));
+  const remote = mockRemote();
+  const manager = createCloudManagement({ store, origin: ORIGIN, secret: SECRET, lookupRegion: () => "California, United States", remote, cloudSsh: options.cloudSsh });
+  return { manager, remote, store, dataPath };
+}
+
+async function begin(manager, account = ALICE, csrf = "alice-csrf", administration = false) {
+  const res = response();
+  assert.equal(await manager.handle(request("POST", { csrf, origin: PANEL, ...(administration ? { administration: "1" } : {}) }), res, new URL(`${ORIGIN}/servers/connect`), account, csrf), true);
+  assert.equal(res.status, 303);
+  const continuation = new URL(res.headers.location, ORIGIN);
+  assert.equal(continuation.origin, ORIGIN);
+  assert.equal(continuation.pathname, "/servers/continue");
+  const state = continuation.searchParams.get("state");
+  assert.match(state, /^[A-Za-z0-9_-]{43}$/);
+
+  let page = response();
+  await manager.handle(request("GET"), page, continuation, BOB, csrf);
+  assert.equal(page.status, 400, "another account cannot read the authorization URL");
+  page = response();
+  await manager.handle(request("GET"), page, continuation, account, "another-session");
+  assert.equal(page.status, 400, "another browser session cannot read the authorization URL");
+
+  page = response();
+  await manager.handle(request("GET"), page, continuation, account, csrf);
+  assert.equal(page.status, 200);
+  const href = page.body.match(/href="(https:\/\/[^"<>]+)"/)?.[1]?.replaceAll("&amp;", "&");
+  assert.ok(href, "the local continuation page contains an ordinary external authorization link");
+  return { res, continuation, state, authorization: new URL(href) };
+}
+
+test("OAuth state is one-use, bound to account and session, and stores only encrypted credentials", async () => {
+  const { manager, remote, store, dataPath } = await fixture();
+  const { authorization, state } = await begin(manager);
+  const challenge = authorization.searchParams.get("code_challenge");
+  assert.match(state, /^[A-Za-z0-9_-]{43}$/);
+  assert.match(challenge, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+  assert.deepEqual(remote.calls.register, [{ origin: PANEL, callback: `${ORIGIN}/servers/callback`, options: { administration: false } }]);
+
+  const pending = store.snapshot().pendingConnections[0];
+  const persistedBefore = await readFile(dataPath, "utf8");
+  assert.equal(persistedBefore.includes(state), false, "plain OAuth state is not stored");
+  assert.equal(persistedBefore.includes("oauth-client-id"), false, "dynamic client and verifier data are encrypted");
+  assert.match(pending.encryptedCredentials, /^v1\./);
+
+  let res = response();
+  await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/callback?state=${state}&code=wrong-account`), BOB, "alice-csrf");
+  assert.equal(res.status, 400);
+  assert.equal(store.snapshot().pendingConnections.length, 1);
+  res = response();
+  await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/callback?state=${state}&code=wrong-session`), ALICE, "another-session");
+  assert.equal(res.status, 400);
+  assert.equal(store.snapshot().pendingConnections.length, 1);
+
+  res = response();
+  await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/callback?state=${state}&code=authorization-code&iss=${encodeURIComponent(PANEL)}`), ALICE, "alice-csrf");
+  assert.equal(res.status, 303);
+  assert.match(res.headers.location, /^\/servers\/[0-9a-f-]{36}$/);
+  assert.equal(store.snapshot().pendingConnections.length, 0);
+  const exchange = remote.calls.exchange.find((call) => call.values.grant_type === "authorization_code");
+  assert.ok(exchange);
+  assert.deepEqual(exchange.options, { administration: false });
+  assert.equal(exchange.values.scope, "panelavo:access");
+  assert.equal(createHash("sha256").update(exchange.values.code_verifier).digest("base64url"), challenge, "the callback uses the verifier paired to the advertised PKCE challenge");
+
+  const connection = store.snapshot().connections[0];
+  assert.equal(connection.accountId, ALICE.id);
+  assert.match(connection.encryptedCredentials, /^v1\./);
+  const persistedAfter = await readFile(dataPath, "utf8");
+  for (const secret of ["authorization-code", "initial-access", "initial-refresh", exchange.values.code_verifier]) assert.equal(persistedAfter.includes(secret), false);
+  const publicRow = sanitizeConnection(connection);
+  assert.equal("encryptedCredentials" in publicRow, false);
+  assert.equal(JSON.stringify(publicRow).includes("initial-access"), false);
+
+  res = response();
+  await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/callback?state=${state}&code=replay`), ALICE, "alice-csrf");
+  assert.equal(res.status, 400, "an OAuth callback cannot replay consumed state");
+  assert.equal(remote.calls.exchange.filter((call) => call.values.grant_type === "authorization_code").length, 1);
+});
+
+test("administration renewal registers, authorizes and exchanges only the explicit admin scope", async () => {
+  const { manager, remote, store } = await fixture();
+  const { authorization, state } = await begin(manager, ALICE, "alice-csrf", true);
+  assert.deepEqual(remote.calls.register, [{ origin: PANEL, callback: `${ORIGIN}/servers/callback`, options: { administration: true } }]);
+  assert.equal(authorization.searchParams.get("scope"), "panelavo:access panelavo:server-admin");
+  assert.equal(store.snapshot().pendingConnections[0].requestAdministration, true);
+  const res = response();
+  await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/callback?state=${state}&code=admin-code&iss=${encodeURIComponent(PANEL)}`), ALICE, "alice-csrf");
+  assert.equal(res.status, 303);
+  const exchange = remote.calls.exchange.find((call) => call.values.grant_type === "authorization_code");
+  assert.deepEqual(exchange.options, { administration: true });
+  assert.equal(exchange.values.scope, "panelavo:access panelavo:server-admin");
+  assert.equal(store.snapshot().connections[0].administrationConsent, true);
+});
+
+test("server workspaces enforce owning account even for the service owner and coalesce refreshes", async () => {
+  const { manager, remote, store } = await fixture();
+  const id = "523e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id,
+    accountId: ALICE.id,
+    origin: PANEL,
+    installationId: INSTALLATION_ID,
+    serverIp: "8.8.8.8",
+    region: "California, United States",
+    version: "1.2.2",
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    connectedAt: new Date(0).toISOString(),
+    lastCheckedAt: new Date(0).toISOString(),
+    status: "active",
+    encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "expired-access", refreshToken: "old-refresh", expiresAt: Date.now() - 1 }, SECRET),
+  }));
+
+  for (const account of [BOB, OWNER]) {
+    const denied = response();
+    await manager.handle(request("GET"), denied, new URL(`${ORIGIN}/servers/${id}`), account, `${account.username}-csrf`);
+    assert.equal(denied.status, 404);
+  }
+  assert.equal(remote.calls.withClient.length, 0, "cross-account requests never reach a remote server");
+
+  const first = response();
+  const second = response();
+  await Promise.all([
+    manager.handle(request("GET"), first, new URL(`${ORIGIN}/servers/${id}`), ALICE, "alice-csrf"),
+    manager.handle(request("GET"), second, new URL(`${ORIGIN}/servers/${id}`), ALICE, "alice-csrf"),
+  ]);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(remote.calls.exchange.filter((call) => call.values.grant_type === "refresh_token").length, 1, "concurrent requests share one token refresh");
+  assert.deepEqual(remote.calls.exchange.find((call) => call.values.grant_type === "refresh_token").options, { administration: false }, "legacy access-only refresh does not expand scope");
+  assert.equal(remote.calls.exchange.find((call) => call.values.grant_type === "refresh_token").values.scope, "panelavo:access");
+  assert.equal(remote.calls.withClient.length, 2);
+  assert.equal(first.body.includes("expired-access"), false);
+  assert.equal(first.body.includes("refreshed-access"), false);
+  assert.equal(store.snapshot().connections[0].version, "1.2.3");
+});
+
+test("refresh validates the administration scope only for a connection that previously consented", async () => {
+  const { manager, remote, store } = await fixture();
+  const id = "573e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, status: "active", administrationConsent: true,
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    encryptedCredentials: sealCredentials({ clientId: "admin-client", accessToken: "expired", refreshToken: "admin-refresh", expiresAt: Date.now() - 1 }, SECRET),
+  }));
+  const res = response();
+  await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/${id}`), ALICE, "alice-csrf");
+  assert.equal(res.status, 200);
+  const refresh = remote.calls.exchange.find((call) => call.values.grant_type === "refresh_token");
+  assert.deepEqual(refresh.options, { administration: true });
+  assert.equal(refresh.values.scope, "panelavo:access panelavo:server-admin");
+});
+
+test("rejected credentials open recovery for the exact server and preserve its approved scopes", async () => {
+  const { manager, remote, store } = await fixture();
+  const id = "523e4567-e89b-42d3-a456-426614174000";
+  const path = `/servers/${id}`;
+  const expired = sealCredentials({ clientId: "old-client", accessToken: "old-access", refreshToken: "old-refresh", expiresAt: 0 }, SECRET);
+  await store.mutate((state) => state.connections.push({
+    id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, status: "active", label: "Production", administrationConsent: true,
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" }, encryptedCredentials: expired,
+  }));
+  const { exchange, withClient } = remote;
+  remote.exchange = async (...args) => {
+    if (args[1].grant_type === "refresh_token") throw new Error("temporary outage");
+    return exchange(...args);
+  };
+  await assert.rejects(manager.withAccountClient(ALICE.id, id, () => assert.fail("work must not start")), /temporary outage/);
+  assert.equal(store.snapshot().connections[0].status, "active");
+  remote.exchange = async (...args) => {
+    if (args[1].grant_type === "refresh_token") throw new ServerAuthorizationError();
+    return exchange(...args);
+  };
+  let res = response();
+  await manager.handle(request("GET"), res, new URL(path, ORIGIN), ALICE, "alice-csrf");
+  assert.equal(res.status, 200);
+  assert.match(res.body, new RegExp(`action="${path}/reconnect"`));
+  assert.match(res.body, /Open local sign-in/);
+  const rejected = store.snapshot().connections[0];
+  assert.equal(rejected.status, "reauthorize");
+  assert.equal(rejected.encryptedCredentials, expired);
+  const dashboard = renderDashboard({ account: ALICE, connections: [sanitizeConnection(rejected)], csrf: "alice-csrf" });
+  assert.match(dashboard, /Reconnect required/);
+  assert.match(dashboard, new RegExp(`action="${path}/reconnect"`));
+  assert.doesNotMatch(dashboard, /Open manager/);
+
+  const reconnect = new URL(`${path}/reconnect`, ORIGIN);
+  res = response();
+  await manager.handle(request("POST", { csrf: "bob-csrf" }), res, reconnect, BOB, "bob-csrf");
+  assert.equal(res.status, 404);
+  assert.equal(remote.calls.register.length, 0);
+
+  const start = async () => {
+    const step = response();
+    await manager.handle(request("POST", { csrf: "alice-csrf", origin: "https://ignored.example" }), step, reconnect, ALICE, "alice-csrf");
+    assert.equal(step.status, 303);
+    const state = new URL(step.headers.location, ORIGIN).searchParams.get("state");
+    return new URL(`/servers/callback?state=${state}&code=authorization-code`, ORIGIN);
+  };
+  const mismatched = await start();
+  remote.withClient = async (_connection, _token, work) => work({ async callTool() { return toolResult({ id: "other-user", username: "other-user", role: "admin", installationId: INSTALLATION_ID, version: "1.2.3" }); } });
+  res = response();
+  await manager.handle(request("GET"), res, mismatched, ALICE, "alice-csrf");
+  assert.equal(res.status, 400);
+  assert.match(res.body, /local account already linked/);
+  assert.deepEqual(store.snapshot().connections, [rejected]);
+
+  remote.withClient = withClient;
+  res = response();
+  await manager.handle(request("GET"), res, await start(), ALICE, "alice-csrf");
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.location, path);
+  assert.deepEqual(remote.calls.register.at(-1), { origin: PANEL, callback: `${ORIGIN}/servers/callback`, options: { administration: true } });
+  assert.equal(remote.calls.exchange.at(-1).values.scope, "panelavo:access panelavo:server-admin");
+  assert.equal(remote.calls.revoke.at(-1).values.client_id, "old-client");
+  const [renewed] = store.snapshot().connections;
+  assert.equal(renewed.id, id);
+  assert.equal(renewed.label, "Production");
+  assert.equal(renewed.status, "active");
+  assert.notEqual(renewed.encryptedCredentials, expired);
+  await manager.withAccountClient(ALICE.id, id, (client) => client.listTools());
+});
+
+test("disconnect revokes only the owning grant, retains safe history, and blocks later management", async () => {
+  const { manager, remote, store } = await fixture();
+  const id = "623e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id,
+    accountId: ALICE.id,
+    origin: PANEL,
+    installationId: INSTALLATION_ID,
+    serverIp: "8.8.8.8",
+    region: "California, United States",
+    version: "1.2.3",
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    connectedAt: new Date(0).toISOString(),
+    lastCheckedAt: new Date(0).toISOString(),
+    status: "active",
+    encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "access", refreshToken: "refresh", expiresAt: Date.now() + 60_000 }, SECRET),
+  }));
+
+  let res = response();
+  await manager.handle(request("POST", { csrf: "bob-csrf" }), res, new URL(`${ORIGIN}/servers/${id}/disconnect`), BOB, "bob-csrf");
+  assert.equal(res.status, 404);
+  assert.equal(remote.calls.revoke.length, 0);
+
+  res = response();
+  await manager.handle(request("POST", { csrf: "alice-csrf" }), res, new URL(`${ORIGIN}/servers/${id}/disconnect`), ALICE, "alice-csrf");
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.location, "/servers");
+  assert.deepEqual(remote.calls.revoke, [{ origin: PANEL, values: { client_id: "client", token: "refresh", token_type_hint: "refresh_token" } }]);
+  const disconnected = store.snapshot().connections[0];
+  assert.equal(disconnected.status, "disconnected");
+  assert.equal(disconnected.encryptedCredentials, null);
+  assert.equal(sanitizeConnection(disconnected).status, "disconnected");
+  assert.ok(store.snapshot().events.some((event) => event.type === "installation.disconnected" && event.accountId === ALICE.id));
+
+  const managed = response();
+  await manager.handle(request("GET"), managed, new URL(`${ORIGIN}/servers/${id}`), ALICE, "alice-csrf");
+  assert.equal(managed.status, 502);
+  assert.match(managed.body, /Reconnect this server/);
+  assert.equal(remote.calls.withClient.length, 0);
+});
+
+test("Cloud SSH routes stay account-scoped and disconnect revokes SSH before the OAuth grant", async () => {
+  const calls = [];
+  const cloudSsh = {
+    async request(value) { calls.push({ name: "request", accountId: value.account.id, connectionId: value.connection.id, domain: value.domain }); },
+    async model() { return { available: true, reason: null, sites: [{ domain: "example.com", label: "example.com" }], authorizations: [] }; },
+    async revokeAll(value) {
+      calls.push({ name: "revokeAll", accountId: value.account.id, connectionId: value.connection.id, grantWasLive: Boolean(value.connection.encryptedCredentials) });
+    },
+  };
+  const { manager, remote, store } = await fixture({ cloudSsh });
+  const id = "823e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID,
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    status: "active", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "access", refreshToken: "refresh", expiresAt: Date.now() + 60_000 }, SECRET),
+    cloudSshAuthorizations: [{ id: "923e4567-e89b-42d3-a456-426614174000", domain: "example.com", status: "approved" }],
+  }));
+
+  let res = response();
+  await manager.handle(request("POST", { csrf: "bob-csrf", domain: "example.com" }), res, new URL(`${ORIGIN}/servers/${id}/ssh/request`), BOB, "bob-csrf");
+  assert.equal(res.status, 404);
+  assert.deepEqual(calls, [], "another account never reaches the Cloud SSH controller");
+
+  res = response();
+  await manager.handle(request("POST", { csrf: "alice-csrf", domain: "example.com" }), res, new URL(`${ORIGIN}/servers/${id}/ssh/request`), ALICE, "alice-csrf");
+  assert.equal(res.status, 200);
+  assert.match(res.body, /Cloud SSH approval requested/);
+  assert.deepEqual(calls[0], { name: "request", accountId: ALICE.id, connectionId: id, domain: "example.com" });
+
+  res = response();
+  await manager.handle(request("POST", { csrf: "alice-csrf" }), res, new URL(`${ORIGIN}/servers/${id}/disconnect`), ALICE, "alice-csrf");
+  assert.equal(res.status, 303);
+  assert.deepEqual(calls[1], { name: "revokeAll", accountId: ALICE.id, connectionId: id, grantWasLive: true });
+  assert.equal(remote.calls.revoke.length, 1, "the OAuth grant is revoked after the SSH controller receives its live client");
+  assert.equal(store.snapshot().connections[0].encryptedCredentials, null);
+});
+
+test("server workspace opens the exact linked manager in a new tab without preparing an embedded interface", async () => {
+  const { manager, remote, store } = await fixture();
+  const id = "723e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID,
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    status: "active", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "access", refreshToken: "refresh", expiresAt: Date.now() + 60_000 }, SECRET),
+  }));
+  const res = response();
+  await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/${id}`), ALICE, "alice-csrf");
+  assert.equal(res.status, 200);
+  assert.doesNotMatch(res.body, /<iframe/);
+  assert.match(res.body, new RegExp(`href="https://panel\\.example/api/auth/panelavo/start\\?connection=${id}" target="_blank" rel="noopener noreferrer"`));
+  assert.match(res.body, /server rechecks the selected connection, current permissions, and MFA/);
+  assert.match(res.body, /Cloud SSH/);
+  assert.equal(remote.calls.tools.includes("panelavo_prepare_cloud_interface"), false);
+  assert.equal(res.body.includes("refreshed-access"), false);
+  const oldAction = response();
+  await manager.handle(request("POST", { csrf: "alice-csrf", action: "terminal", command: "whoami" }), oldAction, new URL(`${ORIGIN}/servers/${id}/action`), ALICE, "alice-csrf");
+  assert.equal(oldAction.status, 405, "management now uses the native server's own APIs and permissions");
+});
+

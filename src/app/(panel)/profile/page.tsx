@@ -7,24 +7,33 @@ import { listUserSessions } from "@/server/auth/session";
 import { getSecuritySettings } from "@/server/settings/store";
 import { ApiTokenManager } from "@/components/users/api-token-manager";
 import { listApiTokens } from "@/server/auth/api-tokens";
+import { listPanelavoSsoLinks } from "@/server/auth/panelavo-sso-store";
+import { PanelavoSsoManager } from "@/components/users/panelavo-sso-manager";
+import { PageHeader } from "@/components/ui/page-header";
 
 export const metadata: Metadata = { title: "My profile" };
 export const dynamic = "force-dynamic";
 
 export default async function ProfilePage() {
   const session = await requireUserOrRedirect({ allowDuringUpdate: true });
-  const [sessions, security, tokens] = await Promise.all([
+  const [sessions, security, tokens, panelavoLinks] = await Promise.all([
     listUserSessions(session.user.username, session.id),
     getSecuritySettings(),
-    listApiTokens(session.user.username),
+    listApiTokens(String(session.user.id)),
+    listPanelavoSsoLinks(String(session.user.id)),
   ]);
   return (
     <div className="mx-auto w-full max-w-3xl space-y-5">
+      <PageHeader
+        title="My profile"
+        description="Your account details, password, two-factor sign-in, sessions and API tokens."
+      />
       <ProfileForm
         user={session.user}
         passwordMinLength={security.passwordMinLength}
       />
       <MfaManager enabled={session.user.mfa === true} />
+      <PanelavoSsoManager initialLinks={panelavoLinks} />
       <SessionManager initialSessions={sessions} />
       <ApiTokenManager initialTokens={tokens} />
     </div>

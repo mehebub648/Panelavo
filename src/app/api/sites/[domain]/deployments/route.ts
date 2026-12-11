@@ -1,24 +1,39 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { requireUser } from "@/server/auth/require-user";
 import { panelActorFromSession } from "@/server/auth/site-access";
 import { fail, ok } from "@/server/http";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
 import { audit } from "@/server/security/log";
-import { listDeployments, startDeployment } from "@/server/deploy/deployments";
+import {
+  listDeploymentSummaries,
+  listDeployments,
+  startDeployment,
+} from "@/server/deploy/deployments";
 
-export async function GET(
-  _request: NextRequest,
+async function handleGET(
+  request: NextRequest,
   { params }: { params: Promise<{ domain: string }> },
 ) {
   try {
     const domain = decodeURIComponent((await params).domain);
     const actor = panelActorFromSession(await requireUser());
+    // `?view=summary[&detail=<job id>]` is the browser's polling view; the
+    // default full listing stays unchanged for API and CI callers.
+    if (request.nextUrl.searchParams.get("view") === "summary")
+      return ok(
+        await listDeploymentSummaries(
+          actor,
+          domain,
+          request.nextUrl.searchParams.get("detail")?.slice(0, 128) || undefined,
+        ),
+      );
     return ok(await listDeployments(actor, domain));
   } catch (error) {
     return fail(error);
   }
 }
-export async function POST(
+async function handlePOST(
   request: NextRequest,
   { params }: { params: Promise<{ domain: string }> },
 ) {
@@ -42,3 +57,6 @@ export async function POST(
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

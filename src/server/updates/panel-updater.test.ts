@@ -4,7 +4,6 @@ import {
   compareReleaseVersions,
   isUpdateCurrent,
   isQueuedUpdateExpired,
-  shouldCompleteUpdateHandoff,
 } from "./panel-updater";
 
 describe("abandoned update recovery", () => {
@@ -31,7 +30,6 @@ describe("abandoned update recovery", () => {
     ).toBe(true);
   });
 });
-
 describe("release comparison", () => {
   it("compares stable semantic versions numerically", () => {
     expect(compareReleaseVersions("0.1.108", "0.1.107")).toBe(1);
@@ -109,31 +107,5 @@ describe("isUpdateCurrent", () => {
       isUpdateCurrent({ installedCommit: "abc", remoteCommit: "def" }),
     ).toBe(false);
     expect(isUpdateCurrent({ installedCommit: "abc" })).toBe(false);
-  });
-});
-
-describe("update reload handoff", () => {
-  it("is completed only by the replacement panel process", () => {
-    expect(
-      shouldCompleteUpdateHandoff({ status: "reloading", previousPid: 10 }, 10),
-    ).toBe(false);
-    expect(
-      shouldCompleteUpdateHandoff({ status: "reloading", previousPid: 10 }, 11),
-    ).toBe(true);
-  });
-
-  it("recovers the legacy stuck state after deployment finished", () => {
-    expect(
-      shouldCompleteUpdateHandoff(
-        { status: "updating", installedCommit: "abc", remoteCommit: "abc" },
-        11,
-      ),
-    ).toBe(true);
-    expect(
-      shouldCompleteUpdateHandoff(
-        { status: "updating", installedCommit: "abc", remoteCommit: "def" },
-        11,
-      ),
-    ).toBe(false);
   });
 });

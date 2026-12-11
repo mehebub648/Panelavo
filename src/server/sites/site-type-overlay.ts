@@ -39,14 +39,13 @@ export async function getSiteTypeOverrides() {
 }
 
 export async function setSiteTypeOverride(domain: string, type: SiteType) {
-  const value = await store.load();
-  value.types[domain.toLowerCase()] = type;
-  await store.save(value);
+  await store.mutate((value) => {
+    value.types[domain.toLowerCase()] = type;
+  });
 }
 
 export async function removeSiteTypeOverride(domain: string) {
-  const value = await store.load();
-  if (!(domain.toLowerCase() in value.types)) return;
-  delete value.types[domain.toLowerCase()];
-  await store.save(value);
+  await store.mutate((value) => {
+    delete value.types[domain.toLowerCase()];
+  });
 }

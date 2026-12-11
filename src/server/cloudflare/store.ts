@@ -40,6 +40,19 @@ async function save(store: Store) {
   await writeFile(tmp, JSON.stringify({ iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64") }), { mode: 0o600 });
   await rename(tmp, file);
 }
+// Serialize read-modify-write cycles so concurrent credential changes in this
+// single process cannot overwrite each other.
+let mutationQueue: Promise<unknown> = Promise.resolve();
+function mutate<T>(operation: (store: Store) => T): Promise<T> {
+  const run = mutationQueue.then(async () => {
+    const store = await load();
+    const result = operation(store);
+    await save(store);
+    return result;
+  });
+  mutationQueue = run.catch(() => undefined);
+  return run;
+}
 export async function cf<T>(token: string, path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...init?.headers }, signal: AbortSignal.timeout(12_000) });
   const body = await response.json() as { success: boolean; result: T; errors?: { message: string }[] };
@@ -52,12 +65,12 @@ export async function listCredentials(userId: string) {
 }
 export async function addCredential(userId: string, label: string, token: string) {
   await cf(token, "/zones?per_page=1");
-  const store = await load(); const item = { id: randomUUID(), label: label.trim(), token: token.trim(), createdAt: new Date().toISOString() };
-  store.users[userId] = [...(store.users[userId] ?? []), item]; await save(store); cache.delete(userId);
+  const item = { id: randomUUID(), label: label.trim(), token: token.trim(), createdAt: new Date().toISOString() };
+  await mutate((store) => { store.users[userId] = [...(store.users[userId] ?? []), item]; }); cache.delete(userId);
   return { id: item.id, label: item.label, createdAt: item.createdAt };
 }
 export async function deleteCredential(userId: string, id: string) {
-  const store = await load(); store.users[userId] = (store.users[userId] ?? []).filter((item) => item.id !== id); await save(store); cache.delete(userId);
+  await mutate((store) => { store.users[userId] = (store.users[userId] ?? []).filter((item) => item.id !== id); }); cache.delete(userId);
 }
 async function credential(userId: string, id: string) {
   const item = (await load()).users[userId]?.find((entry) => entry.id === id);
@@ -81,8 +94,18 @@ export async function getRecords(userId: string, credentialId: string, zoneId: s
   for (let page = 1; page <= 50; page++) { const batch = await cf<CloudflareRecord[]>(cred.token, `/zones/${encodeURIComponent(zoneId)}/dns_records?per_page=100&page=${page}`); records.push(...batch); if (batch.length < 100) break; }
   return records;
 }
+export async function getAddressRecords(userId: string, credentialId: string, zoneId: string, name: string) {
+  const cred = await credential(userId, credentialId);
+  const normalized = name.toLowerCase().replace(/\.$/, "");
+  const records = await cf<CloudflareRecord[]>(cred.token, `/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(normalized)}`);
+  return records.filter((record) =>
+    ["A", "CNAME"].includes(record.type.toUpperCase()) &&
+    record.name.toLowerCase().replace(/\.$/, "") === normalized,
+  );
+}
 export async function checkARecord(userId: string, credentialId: string, zoneId: string, name: string) {
-  const cred = await credential(userId, credentialId); const records = await cf<CloudflareRecord[]>(cred.token, `/zones/${encodeURIComponent(zoneId)}/dns_records?type=A&name=${encodeURIComponent(name)}`); return records[0] ?? null;
+  const records = await getAddressRecords(userId, credentialId, zoneId, name);
+  return records.find((record) => record.type.toUpperCase() === "A") ?? null;
 }
 export async function setARecord(userId: string, input: { credentialId: string; zoneId: string; name: string; ip: string; replace?: boolean; proxied?: boolean }) {
   const cred = await credential(userId, input.credentialId); const existing = await checkARecord(userId, input.credentialId, input.zoneId, input.name);

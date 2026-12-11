@@ -1,0 +1,23 @@
+{
+  "name": "panelavo-registry",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --env-file=.env start.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.3.0",
+    "@modelcontextprotocol/server": "2.3.0",
+    "zod": "4.6.7",
+    "maxmind": "5.0.7"
+  },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn": "7.1.1"
+    }
+  }
+}

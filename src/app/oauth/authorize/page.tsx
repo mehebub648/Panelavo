@@ -12,6 +12,10 @@ import {
   validateMcpAuthorizationRequest,
 } from "@/server/mcp/oauth";
 import { getMcpPublicUrlsFromHeaders } from "@/server/mcp/public-url";
+import {
+  requestsServerAdministration,
+  SERVER_ADMIN_CONSENT_DETAILS,
+} from "./consent-model";
 
 export const metadata: Metadata = { title: "Approve AI connection" };
 
@@ -100,6 +104,7 @@ export default async function McpAuthorizePage({
   }
 
   const consent = await createMcpConsent(authorization, session.user);
+  const administrationRequested = requestsServerAdministration(consent.scope);
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-50 px-6 py-12">
       <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-8 shadow-sm sm:p-10">
@@ -136,6 +141,28 @@ export default async function McpAuthorizePage({
             </div>
           </div>
         </div>
+
+        {administrationRequested ? (
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-5">
+            <div className="flex gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+              <div>
+                <p className="font-semibold text-slate-900">
+                  This app also requests server administration
+                </p>
+                <p className="mt-1 text-sm leading-6 text-slate-700">
+                  These actions work only while {consent.username} has live
+                  Super Admin rights on this server.
+                </p>
+                <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-slate-700">
+                  {SERVER_ADMIN_CONSENT_DETAILS.map((detail) => (
+                    <li key={detail}>{detail}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         <p className="mt-5 text-sm leading-6 text-slate-600">
           You can disconnect this app at any time from <b>AI access</b>. Only

@@ -4,5 +4,9 @@ import path from "node:path";
 export default defineConfig({
   esbuild: { jsx: "automatic" },
   resolve: { alias: { "@": path.resolve(__dirname, "src") } },
-  test: { environment: "node", coverage: { reporter: ["text", "html"] } },
+  test: {
+    include: ["src/**/*.{test,spec}.{ts,tsx}"],
+    environment: "node",
+    coverage: { reporter: ["text", "html"] },
+  },
 });

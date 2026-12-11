@@ -1,14 +1,17 @@
 import { Suspense } from "react";
-import type { Metadata } from "next";
+import type { Viewport } from "next";
+import { connection } from "next/server";
 import { Toaster } from "sonner";
 import { NavigationLoading } from "@/components/layout/navigation-loading";
+import { getPanelMetadata } from "@/server/branding";
 import "./globals.css";
 
-const appName = process.env.NEXT_PUBLIC_APP_NAME ?? "panelavo";
-export const metadata: Metadata = {
-  title: { default: appName, template: `%s · ${appName}` },
-  description: "A secure interface for server and website management.",
-};
+export async function generateMetadata() {
+  await connection();
+  return getPanelMetadata();
+}
+
+export const viewport: Viewport = { themeColor: "#17689f" };
 
 export default function RootLayout({
   children,

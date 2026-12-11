@@ -1,7 +1,7 @@
 import { getCloudPanelClient } from "@/server/cloudpanel";
-import { resolveDnsStatus } from "@/server/network/dns";
+import { AppError } from "@/server/cloudpanel/errors";
+import { resolveDnsOriginStatus } from "@/server/network/dns-origin";
 import { autoPointDns } from "@/server/network/auto-dns";
-import { certAlternativeNames } from "@/lib/domains";
 import type { CloudPanelSession } from "@/types/cloudpanel";
 
 // Certificate lifecycle policy: every panel-created site always carries a
@@ -39,11 +39,7 @@ export async function planSiteSsl(options: {
 }): Promise<SslPlan> {
   const { userId, systemDomain, aliases, serverIp, autoPoint } = options;
   const names = Array.from(
-    new Set(
-      aliases
-        .filter((name) => name !== systemDomain)
-        .flatMap((name) => [name, ...certAlternativeNames(name)]),
-    ),
+    new Set(aliases.filter((name) => name !== systemDomain)),
   );
   if (!names.length) return { san: [], unpointed: [], warnings: [] };
 
@@ -52,17 +48,17 @@ export async function planSiteSsl(options: {
     for (const alias of aliases) {
       if (alias === systemDomain) continue;
       // Best effort: only succeeds when a connected Cloudflare token covers
-      // the alias's zone. autoPointDns also creates the www companion record.
+      // the alias's zone. Every name here is also served by the site's vhost.
       const result = await autoPointDns(userId, alias, serverIp);
       createdRecords = result.changed || createdRecords;
     }
   }
 
-  let statuses = await resolveDnsStatus(names, serverIp);
+  let statuses = await resolveDnsOriginStatus(userId, names, serverIp);
   if (createdRecords && statuses.some((status) => !status.pointed)) {
     // Give just-created records a moment to reach the public resolvers.
     await sleep(2_500);
-    statuses = await resolveDnsStatus(names, serverIp);
+    statuses = await resolveDnsOriginStatus(userId, names, serverIp);
   }
 
   const san = statuses
@@ -71,10 +67,13 @@ export async function planSiteSsl(options: {
   const unpointed = statuses
     .filter((status) => !status.pointed)
     .map((status) => status.name);
-  const warnings = unpointed.map(
-    (name) =>
-      `${name} does not point to this server (${serverIp}) yet, so it was left out of the SSL certificate. Point it here, then use "Recheck DNS & secure" to include it.`,
-  );
+  const warnings = statuses
+    .filter((status) => !status.pointed)
+    .map((status) =>
+      status.providerError
+        ? `${status.name}: ${status.providerError} It was left out of the SSL certificate. Retry "Configure DNS & HTTPS" when Cloudflare is available.`
+        : `${status.name} does not publicly reach this server (${serverIp}) yet, so it was left out of the SSL certificate. Fix its DNS, then use "Configure DNS & HTTPS" to include it.`,
+    );
   return { san, unpointed, warnings };
 }
 
@@ -88,36 +87,32 @@ export async function certificateAlreadyCovers(
   systemDomain: string,
   desired: string[],
 ): Promise<boolean> {
+  const client = getCloudPanelClient();
+  let data: CertificateList;
   try {
-    const data = (await getCloudPanelClient().getSiteSection(
+    data = (await client.getSiteSection(
       session,
       systemDomain,
       "certificates",
-    )) as {
-      items?: {
-        type?: string;
-        domains?: string[];
-        expiresAt?: string | null;
-      }[];
-    };
-    const want = new Set(desired.map((name) => name.toLowerCase()));
-    return (data.items ?? []).some((cert) => {
-      // Only a Let's Encrypt certificate counts as SSL coverage — CloudPanel's
-      // self-signed placeholder (and even an imported cert) must never
-      // suppress a real issuance.
-      if (!isLetsEncrypt(cert.type)) return false;
-      if (!Array.isArray(cert.domains)) return false;
-      if (
-        cert.expiresAt &&
-        new Date(cert.expiresAt).getTime() < Date.now() + 7 * 86_400_000
-      )
-        return false; // expiring soon — let a re-issue happen
-      const have = new Set(cert.domains.map((name) => name.toLowerCase()));
-      return Array.from(want).every((name) => have.has(name));
-    });
+    )) as CertificateList;
   } catch {
     return false; // cannot tell — issue rather than risk serving without SSL
   }
+  const cert = (data.items ?? []).find(
+    (item) =>
+      isLetsEncrypt(item.type) &&
+      covers(item.domains, desired) &&
+      (!item.expiresAt ||
+        new Date(item.expiresAt).getTime() >= Date.now() + 7 * 86_400_000) &&
+      (item.default || item.id),
+  );
+  if (!cert) return false;
+  if (!cert.default)
+    await client.manageSiteSection(session, systemDomain, "certificates", {
+      action: "set-default",
+      id: cert.id,
+    });
+  return true;
 }
 
 type CertificateList = {
@@ -132,6 +127,11 @@ type CertificateList = {
 
 const isLetsEncrypt = (type: unknown) =>
   ["2", "lets-encrypt"].includes(String(type ?? "").toLowerCase());
+
+function covers(domains: string[] | undefined, desired: string[]) {
+  const have = new Set((domains ?? []).map((name) => name.toLowerCase()));
+  return desired.every((name) => have.has(name.toLowerCase()));
+}
 
 /**
  * Issue the Let's Encrypt certificate for the system domain plus SAN, then
@@ -154,25 +154,27 @@ export async function issueSiteSsl(
       : { action: "lets-encrypt" },
   )) as CertificateList;
 
-  try {
-    const freshest = (data.items ?? [])
-      .filter((cert) => isLetsEncrypt(cert.type) && cert.id)
-      .sort(
-        (a, b) =>
-          new Date(b.expiresAt ?? 0).getTime() -
-          new Date(a.expiresAt ?? 0).getTime(),
-      )[0];
-    if (freshest && !freshest.default)
-      await client.manageSiteSection(session, systemDomain, "certificates", {
-        action: "set-default",
-        id: freshest.id,
-      });
-  } catch (error) {
-    // The certificate is installed either way; default promotion is cosmetic
-    // consistency between CloudPanel's records and what nginx serves.
-    console.error(
-      `Could not promote the new certificate for ${systemDomain}:`,
-      error,
+  const freshest = (data.items ?? [])
+    .filter(
+      (cert) =>
+        isLetsEncrypt(cert.type) &&
+        cert.id &&
+        covers(cert.domains, [systemDomain, ...san]),
+    )
+    .sort(
+      (a, b) =>
+        new Date(b.expiresAt ?? 0).getTime() -
+        new Date(a.expiresAt ?? 0).getTime(),
+    )[0];
+  if (!freshest)
+    throw new AppError(
+      "INTERNAL_ERROR",
+      "Certificate issuance did not return a certificate covering the requested addresses. Recheck DNS and retry HTTPS setup.",
+      502,
     );
-  }
+  if (!freshest.default)
+    await client.manageSiteSection(session, systemDomain, "certificates", {
+      action: "set-default",
+      id: freshest.id,
+    });
 }

@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { SERVICE_SECTIONS, isSiteSection } from "@/lib/site-sections";
+import {
+  SERVICE_SECTIONS,
+  WRITE_ONLY_SITE_SECTIONS,
+  isSiteSection,
+} from "@/lib/site-sections";
 import {
   backupRequestSchema,
   envRequestSchema,
@@ -14,6 +18,8 @@ import {
 } from "@/server/auth/site-access";
 import { AppError } from "@/server/cloudpanel/errors";
 import { getDeployHooks } from "@/server/deploy/hooks";
+import { getBackupSchedule } from "@/server/backups/schedule";
+import { audit, auditContext } from "@/server/security/log";
 import { getSiteMeta } from "@/server/sites/site-meta";
 import { assertDiskGrowthAllowed } from "@/server/system/storage-hygiene";
 import type { SiteSectionExecutionOptions } from "@/types/cloudpanel";
@@ -103,7 +109,14 @@ function acquireOperation(
   section: string,
   action: string,
 ) {
-  if (!LONG_RUNNING_SECTIONS.has(section)) return () => undefined;
+  // Running a cron job now and importing a database dump can take minutes;
+  // the other actions of those sections are quick.
+  if (
+    !LONG_RUNNING_SECTIONS.has(section) &&
+    !(section === "cron-jobs" && action === "run") &&
+    !(section === "databases" && action === "import")
+  )
+    return () => undefined;
   const key = operationKey(domain);
   const current = inFlightOperations.get(key);
   if (current && current.expiresAt > Date.now())
@@ -133,7 +146,7 @@ function assertSection(section: string) {
 
 const STORAGE_GROWING_ACTIONS: Record<string, Set<string>> = {
   actions: new Set(["deploy", "fix"]),
-  backups: new Set(["create", "restore"]),
+  backups: new Set(["create", "restore", "recover"]),
   databases: new Set(["create", "import"]),
   "file-manager": new Set([
     "compress",
@@ -145,7 +158,7 @@ const STORAGE_GROWING_ACTIONS: Record<string, Set<string>> = {
     "save-file",
     "upload",
   ]),
-  git: new Set(["checkout", "clone", "fetch", "pull"]),
+  git: new Set(["checkout", "clone", "fetch", "pull", "merge", "resolve-conflict", "continue"]),
 };
 
 const STORAGE_GROWING_OPERATION_COMMANDS = new Set([
@@ -200,10 +213,9 @@ export async function getSiteSectionForActor(
   section: string,
 ) {
   assertSection(section);
-  const access =
-    section === "env"
-      ? await writableSiteForActor(actor, domain)
-      : await accessibleSiteForActor(actor, domain);
+  const access = WRITE_ONLY_SITE_SECTIONS.has(section)
+    ? await writableSiteForActor(actor, domain)
+    : await accessibleSiteForActor(actor, domain);
   await assertSectionAvailable(domain, section);
   if (section === "settings") return access.site;
   return access.client.getSiteSection(actor.cloudPanel, domain, section);
@@ -229,6 +241,31 @@ export async function manageSiteSectionForActor(
     submitted && typeof submitted === "object" && "action" in submitted
       ? String((submitted as { action?: unknown }).action ?? "")
       : "";
+  const submittedFix =
+    submitted && typeof submitted === "object" && "fix" in submitted
+      ? String((submitted as { fix?: unknown }).fix ?? "")
+      : "";
+  const socketAuthorizationFix =
+    section === "actions" &&
+    submittedAction === "fix" &&
+    (submittedFix === "authorize-rootless-socket" ||
+      submittedFix === "revoke-rootless-socket");
+  if (socketAuthorizationFix && actor.authentication !== "session")
+    throw new AppError(
+      "FORBIDDEN",
+      "Rootless Docker socket authorization can only be changed from the Panelavo browser interface.",
+      403,
+    );
+  if (
+    section === "databases" &&
+    submittedAction === "rotate-password" &&
+    actor.authentication !== "session"
+  )
+    throw new AppError(
+      "FORBIDDEN",
+      "Database passwords can only be rotated from the Panelavo browser interface, which shows the new password once.",
+      403,
+    );
   const databaseExposure =
     section === "databases" && submittedAction.startsWith("exposure-");
   if (databaseExposure && actor.authentication !== "session")
@@ -264,7 +301,11 @@ export async function manageSiteSectionForActor(
   const operation =
     section === "git" && input.action === "pull"
       ? { ...input, deployOperations: "filesOnly" in input && input.filesOnly ? [] : await getDeployHooks(domain) }
-      : securedInput;
+      : section === "backups" && input.action === "create"
+        ? // A manual backup keeps the site's configured retention, so it never
+          // prunes snapshots the schedule promises to keep.
+          { ...input, retention: (await getBackupSchedule(domain)).retention }
+        : securedInput;
   const release = acquireOperation(
     actor,
     domain,
@@ -272,13 +313,39 @@ export async function manageSiteSectionForActor(
     String(input.action),
   );
   try {
-    return await client.manageSiteSection(
+    const result = await client.manageSiteSection(
       actor.cloudPanel,
       domain,
       section,
       operation,
       execution,
     );
+    const run =
+      result && typeof result === "object" && "run" in result
+        ? (result as { run?: { exitCode?: unknown } }).run
+        : undefined;
+    if (socketAuthorizationFix && run?.exitCode === 0) {
+      const socketRequest =
+        "socketRequest" in input && typeof input.socketRequest === "string"
+          ? input.socketRequest
+          : undefined;
+      await audit(
+        submittedFix === "authorize-rootless-socket"
+          ? "sites.docker_socket.authorized"
+          : "sites.docker_socket.revoked",
+        "success",
+        auditContext({
+          actor: actor.user,
+          target: { type: "site", id: domain },
+          details: {
+            authentication: actor.authentication,
+            action: submittedFix,
+            ...(socketRequest ? { socketRequest } : {}),
+          },
+        }),
+      );
+    }
+    return result;
   } finally {
     release();
   }

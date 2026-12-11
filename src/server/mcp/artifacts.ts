@@ -40,6 +40,7 @@ export type ArtifactUpload = Omit<
 > & {
   uploadPath: string;
   maximumChunkBytes: number;
+  maximumConnectorChunkBytes: number;
   authentication: string;
   protocol: string;
 };
@@ -56,6 +57,9 @@ const store = jsonStore<ArtifactStore>(
   },
 );
 
+// A lock, not just a store queue: a chunk write streams the request body to
+// disk and may save a failed upload before throwing, so it cannot be one
+// store.mutate. Every write to this store goes through it.
 let mutationQueue: Promise<unknown> = Promise.resolve();
 
 function dataDirectory() {
@@ -88,10 +92,11 @@ function publicUpload(record: ArtifactUploadRecord): ArtifactUpload {
     ...value,
     uploadPath: `/api/mcp/artifacts/${record.id}`,
     maximumChunkBytes: MAX_CHUNK_BYTES,
+    maximumConnectorChunkBytes: 2 * 1024 * 1024,
     authentication:
-      "Every PUT, HEAD, GET and DELETE requires Authorization: Bearer <MCP access token> from the same Panelavo credential that created this upload. The URL is not a signed public upload URL. A browser cookie, deployment token or another MCP credential will not work. If your client cannot access its connector token, use panelavo_upload_file for files up to 64 MiB, or create a new upload through a client that controls its own MCP credential. Never paste tokens into chat.",
+      "Direct PUT, HEAD, GET and DELETE requests require the same Panelavo MCP bearer credential that created this upload. Connector callers should use panelavo_upload_artifact_chunk, which keeps that credential inside the connector and supports 2 MiB decoded chunks. Never paste tokens into chat.",
     protocol:
-      "PUT raw binary chunks with Content-Type: application/octet-stream and Content-Range: bytes <start>-<end>/<total>. Each chunk must be at most 32 MiB. Use authenticated HEAD (Upload-Offset) or panelavo_get_artifact_upload (receivedBytes) to resume. On HTTP 401 refresh or reconnect the creating credential; on 403 restore website-write access. Recreate the upload if reconnecting changes the credential.",
+      "Connector flow: call panelavo_upload_artifact_chunk with canonical base64, the reported receivedBytes as start, and expectedBytes as total; each decoded chunk may be at most 2 MiB. Direct HTTP flow: PUT raw binary chunks with Content-Range bytes <start>-<end>/<total>, at most 32 MiB. Use panelavo_get_artifact_upload to resume. Panelavo accepts the artifact only after its complete SHA-256 checksum matches.",
   };
 }
 

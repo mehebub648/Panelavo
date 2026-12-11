@@ -2,12 +2,10 @@ import type { PanelActor } from "@/server/auth/site-access";
 import { writableSiteForActor } from "@/server/auth/site-access";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
-import { getAllUptimeStates, removeUptime } from "@/server/monitoring/store";
+import { getAllUptimeStates, type UptimeState } from "@/server/monitoring/store";
 import { autoDeleteDns } from "@/server/network/auto-dns";
 import { getServerPublicIp } from "@/server/network/server-ip";
 import { getBaseDomain } from "@/server/settings/store";
-import { removeBackupSchedule } from "@/server/backups/schedule";
-import { removeOffsiteDestination } from "@/server/backups/offsite";
 import { secureCreatedSite } from "@/server/sites/initial-site-ssl";
 import {
   getLabelsForSites,
@@ -29,13 +27,13 @@ import {
 } from "@/server/sites/site-meta";
 import {
   getSiteRootOverride,
-  removeSiteRootOverride,
   setSiteRootOverride,
 } from "@/server/sites/site-root-overlay";
 import {
   localSiteProxyUrl,
   managedApplicationPort,
   managedSiteIdForApplicationPort,
+  managedSiteIdsForExistingApplicationPort,
 } from "@/lib/site-url";
 import type { ValidCreateSiteInput } from "@/schemas/sites";
 import type { z } from "zod";
@@ -75,7 +73,8 @@ export async function listManagedSites(actor: PanelActor) {
       categoryOrder:
         categoryIndex >= 0 ? categoryIndex : SITE_CATEGORIES.length,
       ...(siteMeta ? { meta: siteMeta } : {}),
-      uptime: uptime[site.domain.toLowerCase()],
+      // Websites without uptime checks have no state.
+      uptime: uptime[site.domain.toLowerCase()] as UptimeState | undefined,
     };
   });
 }
@@ -105,12 +104,12 @@ export async function getSiteCreationDetails(actor: PanelActor) {
   ]);
   const reserved = [
     ...Object.values(meta).map((item) => item.id),
-    ...[
-      ...sites
-        .map((site) => site.appPort)
-        .filter((port): port is number => typeof port === "number"),
-      ...options.reservedPorts,
-    ].flatMap((port) => {
+    ...sites.flatMap((site) =>
+      typeof site.appPort === "number"
+        ? managedSiteIdsForExistingApplicationPort(site.appPort)
+        : [],
+    ),
+    ...options.reservedPorts.flatMap((port) => {
       const siteId = managedSiteIdForApplicationPort(port);
       return siteId === null ? [] : [siteId];
     }),
@@ -132,6 +131,10 @@ export async function createManagedSite(
   options: { serverIp?: string } = {},
 ) {
   assertCreateAccess(actor);
+  const { getSystemStatus } = await import("@/server/network/system-status");
+  const status = await getSystemStatus({ refresh: true });
+  if (!status.ready)
+    throw new AppError("INVALID_REQUEST", "Generated website addresses are not ready. Check address setup before creating a website. Existing websites have not been changed.", 409);
   const baseDomain = await getBaseDomain();
   if (!baseDomain)
     throw new AppError(
@@ -153,14 +156,16 @@ export async function createManagedSite(
     client.getSiteCreationOptions(actor.cloudPanel),
   ]);
   const reservedIds = [
-    ...existingSites
-      .map((site) => site.appPort)
-      .filter((port): port is number => typeof port === "number"),
-    ...creationOptions.reservedPorts,
-  ].flatMap((port) => {
-    const siteId = managedSiteIdForApplicationPort(port);
-    return siteId === null ? [] : [siteId];
-  });
+    ...existingSites.flatMap((site) =>
+      typeof site.appPort === "number"
+        ? managedSiteIdsForExistingApplicationPort(site.appPort)
+        : [],
+    ),
+    ...creationOptions.reservedPorts.flatMap((port) => {
+      const siteId = managedSiteIdForApplicationPort(port);
+      return siteId === null ? [] : [siteId];
+    }),
+  ];
   const { id, category } = await allocateSiteId(input.category, reservedIds);
   const appPort = managedApplicationPort(id)!;
   const domain = systemDomainFor(id, serverIp, baseDomain);
@@ -207,13 +212,14 @@ export async function createManagedSite(
 
   const site = await client.createSite(actor.cloudPanel, createInput);
   const warnings: string[] = [];
+  let servedAliases: string[] = [];
   try {
     if (actor.user.panelRole === "admin")
       await client.assignSite(actor.cloudPanel, domain);
     await setSiteMeta(domain, {
       id,
       category: category.id,
-      aliases,
+      aliases: [],
       block: "none",
     });
     await setSiteLabel(domain, site.id, input.label ?? "");
@@ -232,9 +238,24 @@ export async function createManagedSite(
         aliases,
         block: "none",
       });
+      await setSiteMeta(domain, {
+        id,
+        category: category.id,
+        aliases,
+        block: "none",
+      });
+      servedAliases = aliases;
     } catch {
+      await client
+        .manageSiteSection(actor.cloudPanel, domain, "domains", {
+          action: "sync",
+          systemDomain: domain,
+          aliases: [],
+          block: "none",
+        })
+        .catch(() => undefined);
       warnings.push(
-        "Website was created, but failed to configure your domain aliases. Try saving them again from the Settings tab.",
+        "Website was created, but your domains could not be attached. Open the Domains tab and add them again.",
       );
     }
   }
@@ -242,7 +263,7 @@ export async function createManagedSite(
     ...(await secureCreatedSite(actor.cloudPanel, {
       userId: actor.user.id,
       systemDomain: domain,
-      aliases,
+      aliases: servedAliases,
       serverIp,
     })),
   );
@@ -256,14 +277,19 @@ export async function createManagedSite(
       categoryOrder: SITE_CATEGORIES.findIndex(
         (item) => item.id === category.id,
       ),
-      meta: { id, category: category.id, aliases, block: "none" },
+      meta: {
+        id,
+        category: category.id,
+        aliases: servedAliases,
+        block: "none",
+      },
     },
     warnings,
     ...(input.type === "nodejs" ||
     input.type === "python" ||
     input.type === "docker"
       ? {
-          applicationPortGuidance: `Application port ${appPort} is site id ${id} + 10,000. ${input.type === "docker" ? "Publish your container's HTTP port on host" : "Bind your application to"} 127.0.0.1:${appPort}; this is the CloudPanel proxy port. The site id is not the application port.`,
+          applicationPortGuidance: `Application port ${appPort} matches site id ${id}. ${input.type === "docker" ? "Publish your container's HTTP port on host" : "Bind your application to"} 127.0.0.1:${appPort}; this is the CloudPanel proxy port. Adapt the application to this assigned port unless an advanced custom upstream is required.`,
         }
       : {}),
   };
@@ -339,15 +365,8 @@ export async function deleteManagedSite(
       409,
     );
 
+  // The CloudPanel client clears the site's local state after deleting it.
   await client.deleteSite(actor.cloudPanel, domain);
-  await Promise.all([
-    removeSiteMeta(domain).catch(() => undefined),
-    removeSiteRootOverride(domain).catch(() => undefined),
-    removeBackupSchedule(domain).catch(() => undefined),
-    removeOffsiteDestination(domain).catch(() => undefined),
-    removeUptime(domain).catch(() => undefined),
-    removeSiteLabel(domain).catch(() => undefined),
-  ]);
 
   void (async () => {
     try {

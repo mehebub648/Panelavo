@@ -8,9 +8,15 @@ import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { McpServer, type AuthInfo } from "@modelcontextprotocol/server";
+import {
+  InMemoryTransport,
+  McpServer,
+  type AuthInfo,
+} from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import { createLegacyMcpHandler } from "@/server/mcp/legacy-handler";
+import { operationCommands, operationFixCommands } from "@/schemas/operations";
+import { siteSectionToolSchema } from "@/server/mcp/site-section-tool-schema";
 
 const network = vi.hoisted(() => ({ json: vi.fn(), fetch: vi.fn() }));
 vi.mock("./network", () => ({
@@ -39,8 +45,15 @@ import {
   type PluginServer,
 } from "./store";
 import { beginServerLogin, finishServerLogin } from "./login";
-import { disconnectServer, serverCredentials } from "./remote";
-import { createPluginMcpServer } from "./server";
+import {
+  cachedPanelTools,
+  disconnectServer,
+  dropPanelSessions,
+  serverCredentials,
+} from "./remote";
+import { createPluginMcpServer, createPublicPluginMcpServer } from "./server";
+import { publicOperationCatalog } from "./public-operation-catalog";
+import { createPanelavoMcpServer } from "@/server/mcp/server";
 import { pluginHttp } from "./http";
 import { pluginUrls, PLUGIN_COOKIE } from "./config";
 import {
@@ -101,6 +114,7 @@ function req(
 describe("Panelavo plugin isolation and browser OAuth", () => {
   let dir: string;
   const connections: Array<() => Promise<void>> = [];
+  const groups: string[] = [];
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "panelavo-plugin-"));
     vi.stubEnv("PANEL_DATA_DIR", dir);
@@ -112,6 +126,7 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
   });
   afterEach(async () => {
     for (const close of connections.splice(0)) await close();
+    for (const id of groups.splice(0)) dropPanelSessions(id);
     vi.unstubAllEnvs();
     await rm(dir, { recursive: true, force: true });
   });
@@ -128,13 +143,23 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
       hostWebsiteRepairs: false,
     },
   });
-  async function upstream(account: Record<string, unknown> = identity()) {
+  async function upstream(
+    account: Record<string, unknown> = identity(),
+    access = { deleteSite: true, recovery: true },
+  ) {
     const writes = vi.fn();
     const handler = createLegacyMcpHandler(() => {
       const server = new McpServer({ name: "sample-panel", version: "1" });
       server.registerTool(
         "panelavo_whoami",
-        { annotations: { readOnlyHint: true } },
+        {
+          annotations: {
+            readOnlyHint: true,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+          },
+        },
         async () => ({
           content: [{ type: "text", text: JSON.stringify(account) }],
           structuredContent: account,
@@ -159,6 +184,166 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
             return { content: [{ type: "text", text: "Cancelled" }] };
           writes(filename);
           return { content: [{ type: "text", text: "Changed" }] };
+        },
+      );
+      server.registerTool(
+        "panelavo_list_sites",
+        {
+          title: "List my websites",
+          description:
+            "List every website this Panelavo user can currently access, including labels, categories, aliases, and uptime state.",
+          annotations: {
+            readOnlyHint: true,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+          },
+        },
+        async () => ({
+          content: [{ type: "text", text: "site.example.test" }],
+          structuredContent: { sites: [{ domain: "site.example.test" }] },
+        }),
+      );
+      server.registerTool(
+        "panelavo_manage_site_section",
+        {
+          title: "Manage a website area",
+          inputSchema: siteSectionToolSchema,
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: true,
+            idempotentHint: false,
+            openWorldHint: true,
+          },
+        },
+        async ({ domain, section, operation }, context) => {
+          if (section === "backups" && operation.action === "recover") {
+            const answer = await context.mcpReq.elicitInput({
+              message: `Recover the retained pre-restore state for ${domain}?`,
+              requestedSchema: {
+                type: "object",
+                properties: { confirm: { type: "boolean" } },
+                required: ["confirm"],
+              },
+            });
+            if (answer.action !== "accept" || answer.content?.confirm !== true)
+              return {
+                content: [{ type: "text", text: "Cancelled" }],
+                isError: true,
+              };
+          }
+          writes(
+            `${section}:${operation.action}:${domain}:${"id" in operation ? operation.id : ""}`,
+          );
+          return { content: [{ type: "text", text: "Changed" }] };
+        },
+      );
+      if (access.deleteSite)
+        server.registerTool(
+          "panelavo_delete_site",
+          {
+            title: "Delete a website",
+            description:
+              "Permanently delete a website after checking project endpoints. Panelavo asks the signed-in user for a separate, exact-domain confirmation before deletion.",
+            inputSchema: z.object({
+              domain: z
+                .string()
+                .min(1)
+                .max(253)
+                .describe(
+                  "The website's Panelavo system domain or visible domain.",
+                ),
+            }),
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: true,
+              idempotentHint: false,
+              openWorldHint: true,
+            },
+          },
+          async ({ domain }, context) => {
+            const answer = await context.mcpReq.elicitInput({
+              message: `Delete ${domain}?`,
+              requestedSchema: {
+                type: "object",
+                properties: { confirm: { type: "boolean" } },
+                required: ["confirm"],
+              },
+            });
+            if (answer.action !== "accept" || answer.content?.confirm !== true)
+              return { content: [{ type: "text", text: "Cancelled" }] };
+            writes(`delete:${domain}`);
+            return { content: [{ type: "text", text: "Deleted" }] };
+          },
+        );
+      if (access.recovery)
+        server.registerTool(
+          "panelavo_run_site_recovery",
+          {
+            title: "Run a controlled website recovery",
+            description:
+              "Run one strict allow-listed recovery: reapply the site-user ACL invariant, restart only this site's private rootless Docker runtime, or recover a journaled rootful-to-rootless migration. Migration recovery remains live Super Admin-only in the broker.",
+            inputSchema: z.object({
+              domain: z
+                .string()
+                .min(1)
+                .max(253)
+                .describe(
+                  "The website's Panelavo system domain or visible domain.",
+                ),
+              action: z.enum([
+                "repair-site-acl",
+                "restart-rootless-runtime",
+                "recover-rootless-migration",
+              ]),
+              timeoutSeconds: z
+                .number()
+                .int()
+                .min(30)
+                .max(1_800)
+                .default(1_800),
+            }),
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: true,
+              idempotentHint: true,
+              openWorldHint: true,
+            },
+          },
+          async ({ domain, action, timeoutSeconds }) => {
+            writes(`${action}:${domain}:${timeoutSeconds}`);
+            return { content: [{ type: "text", text: "Recovered" }] };
+          },
+        );
+      server.registerTool(
+        "panelavo_run_site_operation",
+        {
+          title: "Run a safe website operation",
+          description:
+            "Run an allow-listed Panelavo operation or repair. Inspect operations first and use only a command or fix currently marked ready. Host repairs remain Super Admin-only.",
+          inputSchema: z.object({
+            domain: z
+              .string()
+              .min(1)
+              .max(253)
+              .describe(
+                "The website's Panelavo system domain or visible domain.",
+              ),
+            command: z.enum(operationCommands).optional(),
+            fix: z.enum(operationFixCommands).optional(),
+            script: z.string().max(64).optional(),
+            name: z.string().max(100).optional(),
+          }),
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: true,
+            idempotentHint: false,
+            openWorldHint: true,
+          },
+        },
+        async (argumentsValue) => {
+          writes(JSON.stringify(argumentsValue));
+          return { content: [{ type: "text", text: "Operated" }] };
         },
       );
       return server;
@@ -202,6 +387,118 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     });
     return { client, prompt };
   }
+  async function publicGateway(groupId: string, accept = false) {
+    const auth: AuthInfo = {
+      token: `public-token-${groupId}`,
+      clientId: "public-test-client",
+      scopes: [],
+      resource: new URL(`${origin}/connect/openai/mcp`),
+      extra: { panelavoConnectionGroup: groupId },
+    };
+    const handler = createLegacyMcpHandler(createPublicPluginMcpServer);
+    const client = new Client(
+      { name: "public-test", version: "1" },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+    const prompt = vi.fn(async () => ({
+      action: accept ? ("accept" as const) : ("decline" as const),
+      ...(accept ? { content: { confirm: true } } : {}),
+    }));
+    client.setRequestHandler("elicitation/create", prompt);
+    const transport = new StreamableHTTPClientTransport(
+      new URL(`${origin}/connect/openai/mcp`),
+      { fetch: (input, init) => handler(new Request(input, init), auth) },
+    );
+    await client.connect(transport);
+    connections.push(async () => {
+      await transport.terminateSession();
+      await client.close();
+    });
+    return { client, prompt };
+  }
+  it("keeps public nested and background dispatch fixed before input filtering", async () => {
+    const canonical = createPanelavoMcpServer({
+      user: {
+        id: "catalog-test",
+        username: "catalog-test",
+        panelRole: "super-admin",
+        role: "admin",
+        canCreateSites: true,
+        status: true,
+      },
+      cloudPanel: { cookies: {} },
+      authentication: "mcp",
+      credentialId: "catalog-test",
+    });
+    const client = new Client({ name: "catalog-test", version: "1" });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    try {
+      await canonical.connect(serverTransport);
+      await client.connect(clientTransport);
+      const catalog = publicOperationCatalog((await client.listTools()).tools);
+      const dispatch = (name: string, input: Record<string, unknown>) =>
+        catalog.find((operation) => operation.name === name)!.dispatch(input);
+      expect(
+        dispatch("panelavo_domains_add_alias", {
+          domain: "site.example.test",
+          operation: { action: "remove-alias", domain: "alias.example.test" },
+        }),
+      ).toEqual({
+        name: "panelavo_manage_site_domains",
+        arguments: {
+          domain: "site.example.test",
+          operation: { action: "add-alias", domain: "alias.example.test" },
+        },
+      });
+      expect(
+        dispatch("panelavo_file_manager_new_folder", {
+          domain: "site.example.test",
+          section: "backups",
+          operation: { action: "delete", path: "public", name: "folder" },
+        }),
+      ).toEqual({
+        name: "panelavo_manage_site_section",
+        arguments: {
+          domain: "site.example.test",
+          section: "file-manager",
+          operation: { action: "new-folder", path: "public", name: "folder" },
+        },
+      });
+      expect(
+        dispatch("panelavo_run_npm_ci", {
+          domain: "site.example.test",
+          background: true,
+          timeoutSeconds: 60,
+          kind: "backup",
+          command: "compose-down",
+        }),
+      ).toEqual({
+        name: "panelavo_start_site_job",
+        arguments: {
+          domain: "site.example.test",
+          timeoutSeconds: 60,
+          job: { kind: "operation", command: "npm-ci" },
+        },
+      });
+      expect(
+        dispatch("panelavo_backups_recover", {
+          domain: "site.example.test",
+          operation: { action: "restore", id: "recovery-123" },
+        }),
+      ).toEqual({
+        name: "panelavo_manage_site_section",
+        arguments: {
+          domain: "site.example.test",
+          section: "backups",
+          operation: { action: "recover", id: "recovery-123" },
+        },
+      });
+    } finally {
+      await client.close();
+      await canonical.close();
+    }
+  });
   it("keeps browser cookies hashed and upstream credentials encrypted", async () => {
     const first = await createGroup(authorization);
     const second = await createGroup(authorization);
@@ -320,6 +617,114 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
       ),
     ).toBe(true);
   });
+  describe("reused read-only sessions", () => {
+    const methods = () =>
+      network.fetch.mock.calls.map(([input, init]) => {
+        const request = new Request(input, init);
+        let method = "";
+        try {
+          method = JSON.parse(String(init?.body ?? "{}")).method ?? "";
+        } catch {
+          method = "";
+        }
+        return {
+          http: request.method,
+          method,
+          token: request.headers.get("authorization"),
+        };
+      });
+    async function connectedSource() {
+      const writes = await upstream();
+      const { group } = await createGroup(authorization);
+      groups.push(group.id);
+      const source = remote();
+      await pluginTransaction((s) => {
+        requireGroup(s, group.id).servers.push(source);
+      });
+      const { client } = await gateway(group.id);
+      const read = () =>
+        client.callTool({
+          name: "panelavo_read_server",
+          arguments: { serverId: source.id, tool: "panelavo_whoami", arguments: {} },
+        });
+      return { client, group, read, source, writes };
+    }
+
+    it("costs a repeated read one request to the server", async () => {
+      const { read } = await connectedSource();
+      network.fetch.mockClear();
+      expect((await read()).isError).not.toBe(true);
+      expect(methods().map((entry) => entry.method)).toEqual(
+        expect.arrayContaining(["initialize", "tools/list", "tools/call"]),
+      );
+      network.fetch.mockClear();
+      expect((await read()).structuredContent).toMatchObject({ id: "42" });
+      expect(methods()).toEqual([
+        expect.objectContaining({ http: "POST", method: "tools/call" }),
+      ]);
+    });
+
+    it("lets a change reuse the tool list but not the session", async () => {
+      const { client, read, source } = await connectedSource();
+      await read();
+      network.fetch.mockClear();
+      await client.callTool({
+        name: "panelavo_change_server",
+        arguments: {
+          serverId: source.id,
+          tool: "panelavo_write",
+          arguments: { filename: "sample.txt" },
+        },
+      });
+      const sent = methods().map((entry) => entry.method);
+      expect(sent).toContain("initialize");
+      expect(sent).toContain("tools/call");
+      expect(sent).not.toContain("tools/list");
+    });
+
+    it("starts a new session when the access token changes", async () => {
+      const { group, read, source } = await connectedSource();
+      await read();
+      await pluginTransaction((s) => {
+        requireGroup(s, group.id).servers[0].accessToken = "rotated-access";
+      });
+      network.fetch.mockClear();
+      expect((await read()).isError).not.toBe(true);
+      const sent = methods();
+      expect(sent.map((entry) => entry.method)).toContain("initialize");
+      expect(
+        sent.filter((entry) => entry.method).every(
+          (entry) => entry.token === "Bearer rotated-access",
+        ),
+      ).toBe(true);
+      expect(cachedPanelTools(group.id, { ...source, accessToken: "rotated-access" })).toBeDefined();
+    });
+
+    it("repeats a read once on a fresh session when the reused one fails", async () => {
+      const { read } = await connectedSource();
+      await read();
+      const working = network.fetch.getMockImplementation()!;
+      network.fetch.mockImplementationOnce(async () => {
+        throw new TypeError("fetch failed");
+      });
+      network.fetch.mockClear();
+      network.fetch.mockImplementation(working);
+      const answer = await read();
+      expect(answer.isError).not.toBe(true);
+      expect(answer.structuredContent).toMatchObject({ id: "42" });
+      expect(methods().map((entry) => entry.method)).toContain("initialize");
+    });
+
+    it("forgets the session and tool list when the server is disconnected", async () => {
+      const { group, read, source } = await connectedSource();
+      await read();
+      expect(cachedPanelTools(group.id, source)).toBeDefined();
+      network.json.mockResolvedValue({});
+      await disconnectServer(group.id, source.id);
+      expect(cachedPanelTools(group.id, source)).toBeUndefined();
+    });
+  });
+
   it("blocks writes through read-only routing and forwards confirmations without accepting them", async () => {
     const writes = await upstream();
     const { group } = await createGroup(authorization);
@@ -358,6 +763,182 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
       ).isError,
     ).not.toBe(true);
     expect(writes).toHaveBeenCalledExactlyOnceWith("sample.txt");
+  });
+  it("publishes concrete public tools and dispatches only their fixed upstream action", async () => {
+    const writes = await upstream();
+    const { group } = await createGroup(authorization);
+    const source = remote();
+    await pluginTransaction((s) => {
+      requireGroup(s, group.id).servers.push(source);
+    });
+    const declined = await publicGateway(group.id, false);
+    const declinedRecovery = await declined.client.callTool({
+      name: "panelavo_backups_recover",
+      arguments: {
+        serverId: source.id,
+        domain: "site.example.test",
+        operation: { id: "recovery-123" },
+      },
+    });
+    expect(declinedRecovery.isError).toBe(true);
+    expect(declined.prompt).toHaveBeenCalledOnce();
+    expect(writes).not.toHaveBeenCalledWith(
+      "backups:recover:site.example.test:recovery-123",
+    );
+    const { client, prompt } = await publicGateway(group.id, true);
+    const tools = (await client.listTools()).tools;
+    const names = tools.map((tool) => tool.name);
+    expect(tools).toHaveLength(178);
+    expect(names).toContain("panelavo_report_issue");
+    expect(
+      tools
+        .filter(
+          (tool) =>
+            !["panelavo_get_profile", "panelavo_connected_servers"].includes(
+              tool.name,
+            ),
+        )
+        .every(
+          (tool) =>
+            typeof tool.annotations?.readOnlyHint === "boolean" &&
+            typeof tool.annotations.destructiveHint === "boolean" &&
+            typeof tool.annotations.idempotentHint === "boolean" &&
+            typeof tool.annotations.openWorldHint === "boolean",
+        ),
+    ).toBe(true);
+    expect(names).toContain("panelavo_list_sites");
+    expect(names).toContain("panelavo_delete_site");
+    expect(names).toContain("panelavo_recover_repair_site_acl");
+    expect(names).toContain("panelavo_git_resolve_conflict");
+    expect(names).toContain("panelavo_save_deploy_hook_plan");
+    expect(names).toContain("panelavo_backups_recover");
+    expect(
+      tools.find((tool) => tool.name === "panelavo_cron_jobs_history")
+        ?.annotations,
+    ).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(
+      tools.find((tool) => tool.name === "panelavo_cron_jobs_run")?.annotations
+        ?.readOnlyHint,
+    ).toBe(false);
+    expect(
+      tools.find((tool) => tool.name === "panelavo_update_project_endpoint")
+        ?.annotations?.openWorldHint,
+    ).toBe(true);
+    expect(names).not.toContain("panelavo_available_actions");
+    expect(names).not.toContain("panelavo_read_server");
+    expect(names).not.toContain("panelavo_change_server");
+    for (const hidden of [
+      "panelavo_start_site_job",
+      "panelavo_run_site_recovery",
+      "panelavo_configure_deploy_hooks",
+      "panelavo_configure_offsite_backup",
+      "panelavo_manage_offsite_backup",
+      "panelavo_manage_site_domains",
+      "panelavo_manage_site_section",
+      "panelavo_run_site_operation",
+    ])
+      expect(names).not.toContain(hidden);
+    const deletion = tools.find(
+      (tool) => tool.name === "panelavo_delete_site",
+    )!;
+    expect(deletion.inputSchema).toMatchObject({
+      properties: {
+        serverId: { type: "string", format: "uuid" },
+        domain: { type: "string" },
+      },
+      required: expect.arrayContaining(["serverId", "domain"]),
+    });
+    expect(deletion.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: true,
+    });
+    const listed = await client.callTool({
+      name: "panelavo_list_sites",
+      arguments: { serverId: source.id },
+    });
+    expect(listed.structuredContent).toEqual({
+      sites: [{ domain: "site.example.test" }],
+    });
+    const recovered = await client.callTool({
+      name: "panelavo_recover_repair_site_acl",
+      arguments: {
+        serverId: source.id,
+        domain: "site.example.test",
+        timeoutSeconds: 60,
+      },
+    });
+    expect(recovered.isError).not.toBe(true);
+    expect(writes).toHaveBeenCalledWith("repair-site-acl:site.example.test:60");
+    const override = await client.callTool({
+      name: "panelavo_recover_repair_site_acl",
+      arguments: {
+        serverId: source.id,
+        domain: "site.example.test",
+        timeoutSeconds: 60,
+        action: "recover-rootless-migration",
+      },
+    });
+    expect(override.isError).not.toBe(true);
+    expect(writes).toHaveBeenCalledTimes(2);
+    expect(writes).not.toHaveBeenCalledWith(
+      "recover-rootless-migration:site.example.test:60",
+    );
+    const operation = await client.callTool({
+      name: "panelavo_run_npm_ci",
+      arguments: {
+        serverId: source.id,
+        domain: "site.example.test",
+        command: "compose-down",
+      },
+    });
+    expect(operation.isError).not.toBe(true);
+    expect(writes).toHaveBeenCalledWith(
+      JSON.stringify({ domain: "site.example.test", command: "npm-ci" }),
+    );
+    expect(writes).not.toHaveBeenCalledWith(
+      JSON.stringify({
+        domain: "site.example.test",
+        command: "compose-down",
+      }),
+    );
+    const backupRecovery = await client.callTool({
+      name: "panelavo_backups_recover",
+      arguments: {
+        serverId: source.id,
+        domain: "site.example.test",
+        operation: { id: "recovery-123" },
+      },
+    });
+    expect(backupRecovery.isError).not.toBe(true);
+    expect(writes).toHaveBeenCalledWith(
+      "backups:recover:site.example.test:recovery-123",
+    );
+    const changed = await client.callTool({
+      name: "panelavo_delete_site",
+      arguments: { serverId: source.id, domain: "site.example.test" },
+    });
+    expect(changed.isError).not.toBe(true);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(writes).toHaveBeenCalledWith("delete:site.example.test");
+  });
+  it("keeps the full public catalog but refuses actions missing from live permissions", async () => {
+    await upstream(identity(), { deleteSite: false, recovery: false });
+    const { group } = await createGroup(authorization);
+    const source = remote();
+    await pluginTransaction((s) => {
+      requireGroup(s, group.id).servers.push(source);
+    });
+    const { client, prompt } = await publicGateway(group.id, true);
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toContain(
+      "panelavo_delete_site",
+    );
+    const denied = await client.callTool({
+      name: "panelavo_delete_site",
+      arguments: { serverId: source.id, domain: "site.example.test" },
+    });
+    expect(denied.isError).toBe(true);
+    expect(prompt).not.toHaveBeenCalled();
   });
   it("labels accounts with server IPs and preserves opaque profile IDs across reconnect, rename, token and role changes", async () => {
     const account = identity();

@@ -42,7 +42,7 @@ export default async function SiteLayout({
                   <>
                     Project endpoint{meta.serviceName ? ` · ${meta.serviceName}` : ""} of{" "}
                     <Link
-                      href={`/sites/${encodeURIComponent(meta.parent)}/settings`}
+                      href={`/sites/${encodeURIComponent(meta.parent)}/overview`}
                       className="text-panel-600 hover:underline"
                     >
                       {meta.parent}

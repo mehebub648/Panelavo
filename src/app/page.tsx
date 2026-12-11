@@ -3,5 +3,5 @@ import { getSession } from "@/server/auth/session";
 
 export default async function Home() {
   const session = await getSession();
-  redirect(session?.record.user ? "/sites" : "/login");
+  redirect(session?.record.user ? "/dashboard" : "/login");
 }

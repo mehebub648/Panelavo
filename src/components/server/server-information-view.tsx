@@ -1,4 +1,5 @@
 import React from "react";
+import { formatBytes, formatUptime } from "@/lib/format";
 import {
   Cpu,
   Globe2,
@@ -15,26 +16,7 @@ import {
 import { CopyValue } from "@/components/ui/copy-value";
 import type { ServerInformation } from "@/types/cloudpanel";
 
-function formatBytes(bytes: number) {
-  if (!bytes) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const index = Math.min(
-    Math.floor(Math.log(bytes) / Math.log(1024)),
-    units.length - 1,
-  );
-  return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
-}
 
-function formatUptime(seconds: number) {
-  const days = Math.floor(seconds / 86_400);
-  const hours = Math.floor((seconds % 86_400) / 3_600);
-  const minutes = Math.floor((seconds % 3_600) / 60);
-  return days > 0
-    ? `${days} days, ${hours}h`
-    : hours > 0
-      ? `${hours}h ${minutes}m`
-      : `${minutes}m`;
-}
 
 export function ServerInformationView({ info }: { info: ServerInformation }) {
   // Older connected panels can briefly return the pre-v0.1.129 shape during a

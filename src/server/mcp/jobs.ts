@@ -27,6 +27,7 @@ export function startMcpJob(
       kind: input.kind,
       timeoutSeconds: input.timeoutSeconds,
       cancellable: input.cancellable,
+      durableOperation: true,
     },
     work,
   );

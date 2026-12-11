@@ -11,7 +11,9 @@ const MAX_SESSIONS = 500;
 const MAX_PER_CREDENTIAL = 20;
 
 /** Keep negotiated capabilities and reverse requests on authenticated sessions. */
-export function createLegacyMcpHandler(factory: (auth: AuthInfo) => McpServer) {
+export function createLegacyMcpHandler(
+  factory: (auth: AuthInfo) => McpServer | Promise<McpServer>,
+) {
   const sessions = new Map<
     string,
     {
@@ -21,6 +23,7 @@ export function createLegacyMcpHandler(factory: (auth: AuthInfo) => McpServer) {
       touched: number;
     }
   >();
+  const pending = new Map<string, { binding: string; touched: number }>();
   const failure = (status: number, message: string) =>
     Response.json(
       {
@@ -46,6 +49,9 @@ export function createLegacyMcpHandler(factory: (auth: AuthInfo) => McpServer) {
         await session.server.close();
       }
     }
+    for (const [id, reservation] of pending) {
+      if (now - reservation.touched > IDLE_MS) pending.delete(id);
+    }
     const id = request.headers.get("mcp-session-id");
     if (id) {
       const session = sessions.get(id);
@@ -68,9 +74,10 @@ export function createLegacyMcpHandler(factory: (auth: AuthInfo) => McpServer) {
     if (!isInitializeRequest(body))
       return failure(400, "Initialize an MCP session first.");
     if (
-      sessions.size >= MAX_SESSIONS ||
-      [...sessions.values()].filter((s) => s.binding === binding).length >=
-        MAX_PER_CREDENTIAL
+      sessions.size + pending.size >= MAX_SESSIONS ||
+      [...sessions.values(), ...pending.values()].filter(
+        (s) => s.binding === binding,
+      ).length >= MAX_PER_CREDENTIAL
     )
       return failure(
         429,
@@ -78,7 +85,15 @@ export function createLegacyMcpHandler(factory: (auth: AuthInfo) => McpServer) {
       );
 
     const sessionId = randomUUID();
-    const server = factory(auth);
+    pending.set(sessionId, { binding, touched: now });
+    let server: McpServer;
+    try {
+      server = await factory(auth);
+    } catch (error) {
+      pending.delete(sessionId);
+      throw error;
+    }
+    pending.delete(sessionId);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => sessionId,
       onsessionclosed: () => {

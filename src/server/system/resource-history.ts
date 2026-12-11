@@ -6,17 +6,22 @@ import { evaluateResourceAlerts } from "@/server/monitoring/resource-alerts";
 
 // In-process resource sampler: one point per minute (CPU / memory / disk
 // percentages), kept for 24 hours and mirrored to disk so history survives
-// panel restarts. Reading /proc and statfs needs no privileges, so this runs
+// panel restarts. Each complete hour is also kept as an average for 30 days,
+// in its own file. Reading /proc and statfs needs no privileges, so this runs
 // inside the Next.js server rather than the root bridge.
 const SAMPLE_INTERVAL_MS = 60_000;
 const MAX_POINTS = 1_440;
 const PERSIST_EVERY = 5;
+const HOUR_MS = 3_600_000;
+const MAX_HOURLY = 30 * 24;
 
-const historyFile = () =>
-  join(process.env.PANEL_DATA_DIR || join(process.cwd(), ".data"), "resource-history.json");
+const dataDirectory = () => process.env.PANEL_DATA_DIR || join(process.cwd(), ".data");
+const historyFile = () => join(dataDirectory(), "resource-history.json");
+const hourlyFile = () => join(dataDirectory(), "resource-history-hourly.json");
 
 type SamplerState = {
   points: ResourceHistoryPoint[];
+  hourly: ResourceHistoryPoint[];
   timer?: NodeJS.Timeout;
   lastCpu?: { total: number; idle: number };
   sinceLastPersist: number;
@@ -28,33 +33,85 @@ const globalState = globalThis as typeof globalThis & {
 };
 const state = (globalState.__panelResourceHistory ??= {
   points: [],
+  hourly: [],
   sinceLastPersist: 0,
   loaded: false,
 });
+// A sampler started by an older module copy has no hourly list yet.
+state.hourly ??= [];
+
+/**
+ * Adds the average of every complete hour the minute samples cover that is
+ * not stored yet, keeping the newest 30 days. The current hour waits until it
+ * is over.
+ */
+export function rollUpHours(
+  points: ResourceHistoryPoint[],
+  hourly: ResourceHistoryPoint[],
+  now: number,
+) {
+  const current = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const first = points.length ? Math.floor(points[0].t / HOUR_MS) * HOUR_MS : current;
+  const stored = hourly.at(-1)?.t;
+  const next = [...hourly];
+  for (let hour = stored === undefined ? first : Math.max(stored + HOUR_MS, first); hour < current; hour += HOUR_MS) {
+    const inHour = points.filter((point) => point.t >= hour && point.t < hour + HOUR_MS);
+    if (!inHour.length) continue;
+    const average = (key: "cpu" | "mem" | "disk") =>
+      Math.round((inHour.reduce((sum, point) => sum + point[key], 0) / inHour.length) * 10) / 10;
+    next.push({ t: hour, cpu: average("cpu"), mem: average("mem"), disk: average("disk") });
+  }
+  return next.length > MAX_HOURLY ? next.slice(-MAX_HOURLY) : next;
+}
+
+function validPoints(value: unknown, cutoff: number) {
+  return Array.isArray(value)
+    ? (value as ResourceHistoryPoint[]).filter((point) => point && typeof point.t === "number" && point.t > cutoff)
+    : [];
+}
+
+/** Rolls up finished hours; writes the hourly file only when one was added. */
+async function updateHourly(now: number) {
+  const hourly = rollUpHours(state.points, state.hourly, now);
+  if (hourly.at(-1)?.t === state.hourly.at(-1)?.t) return;
+  state.hourly = hourly;
+  await writeJson(hourlyFile(), hourly);
+}
 
 async function loadPersisted() {
   if (state.loaded) return;
   state.loaded = true;
   try {
-    const parsed = JSON.parse(await readFile(historyFile(), "utf8")) as ResourceHistoryPoint[];
-    const cutoff = Date.now() - MAX_POINTS * SAMPLE_INTERVAL_MS;
-    if (Array.isArray(parsed) && !state.points.length)
-      state.points = parsed.filter((point) => point && typeof point.t === "number" && point.t > cutoff);
+    const parsed: unknown = JSON.parse(await readFile(historyFile(), "utf8"));
+    if (!state.points.length)
+      state.points = validPoints(parsed, Date.now() - MAX_POINTS * SAMPLE_INTERVAL_MS);
   } catch {
     // No history yet.
+  }
+  try {
+    const parsed: unknown = JSON.parse(await readFile(hourlyFile(), "utf8"));
+    if (!state.hourly.length)
+      state.hourly = validPoints(parsed, Date.now() - MAX_HOURLY * HOUR_MS);
+  } catch {
+    // No hourly history yet.
+  }
+  // The first load after an update fills the hours the minute samples cover.
+  await updateHourly(Date.now());
+}
+
+async function writeJson(path: string, value: unknown) {
+  try {
+    await mkdir(dataDirectory(), { recursive: true, mode: 0o700 });
+    const tmp = `${path}.${randomUUID()}.tmp`;
+    await writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
+    await rename(tmp, path);
+  } catch {
+    // Best effort; the in-memory buffer remains authoritative.
   }
 }
 
 async function persist() {
-  try {
-    const dir = process.env.PANEL_DATA_DIR || join(process.cwd(), ".data");
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const tmp = `${historyFile()}.${randomUUID()}.tmp`;
-    await writeFile(tmp, JSON.stringify(state.points), { mode: 0o600 });
-    await rename(tmp, historyFile());
-  } catch {
-    // Best effort; the in-memory buffer remains authoritative.
-  }
+  await writeJson(historyFile(), state.points);
 }
 
 async function readCpu(): Promise<{ total: number; idle: number } | null> {
@@ -95,6 +152,7 @@ async function sample() {
     state.points.push(point);
     void evaluateResourceAlerts(point).catch(() => undefined);
     if (state.points.length > MAX_POINTS) state.points.splice(0, state.points.length - MAX_POINTS);
+    await updateHourly(point.t);
     if (++state.sinceLastPersist >= PERSIST_EVERY) {
       state.sinceLastPersist = 0;
       await persist();
@@ -116,4 +174,10 @@ export async function ensureResourceSampler() {
 export async function getResourceHistory(): Promise<ResourceHistoryPoint[]> {
   await ensureResourceSampler();
   return state.points;
+}
+
+/** Hourly averages for the last 30 days, oldest first. */
+export async function getHourlyResourceHistory(): Promise<ResourceHistoryPoint[]> {
+  await ensureResourceSampler();
+  return state.hourly;
 }

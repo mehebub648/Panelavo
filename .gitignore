@@ -6,4 +6,5 @@ coverage
 *.log
 .DS_Store
 .data/
+apps/registry/data/
 tsconfig.tsbuildinfo

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import {
@@ -22,22 +23,23 @@ const createSchema = z.object({
     .optional(),
 });
 
-export async function GET() {
+async function handleGET() {
   try {
     const session = await requireUser();
-    return ok(await listApiTokens(session.user.username));
+    return ok(await listApiTokens(String(session.user.id)));
   } catch (error) {
     return fail(error);
   }
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireUser();
     rateLimit(`profile:tokens:${session.user.id}`, 10, 60_000);
     const created = await createApiToken(
       session.user.username,
+      String(session.user.id),
       createSchema.parse(await request.json()),
     );
     await audit("profile.api_token.created", "success", {
@@ -51,20 +53,24 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function DELETE(request: NextRequest) {
+async function handleDELETE(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireUser();
     const id = String(((await request.json()) as { id?: unknown }).id ?? "");
     if (!/^[0-9a-f-]{36}$/.test(id))
       throw new AppError("INVALID_REQUEST", "Choose a valid token.", 400);
-    await revokeApiToken(session.user.username, id);
+    await revokeApiToken(String(session.user.id), id);
     await audit("profile.api_token.revoked", "success", {
       actor: session.user,
       target: { type: "api-token", id },
     });
-    return ok(await listApiTokens(session.user.username));
+    return ok(await listApiTokens(String(session.user.id)));
   } catch (error) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);
+export const DELETE = withRequestScope(handleDELETE);

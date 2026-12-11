@@ -1,9 +1,9 @@
-import { createInviteToken } from "./invites";
+import { createInvite } from "./invites";
 import { AppError } from "@/server/cloudpanel/errors";
 import type { PanelActor } from "./site-access";
 import type { PanelRole } from "@/types/cloudpanel";
 const PANEL_ROLES: PanelRole[] = ["super-admin", "manager", "admin", "user"];
-export function createUserInvitation(
+export async function createUserInvitation(
   actor: PanelActor,
   body: Record<string, unknown>,
   origin: string,
@@ -18,7 +18,7 @@ export function createUserInvitation(
   const email = String(body.email ?? "").trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
     throw new AppError("INVALID_REQUEST", "Enter a valid email address.", 400);
-  const token = createInviteToken({
+  const { token, invitation } = await createInvite({
     username,
     email,
     firstName: String(body.firstName ?? "")
@@ -37,5 +37,5 @@ export function createUserInvitation(
       : "UTC",
     invitedBy: actor.user.username,
   });
-  return { inviteUrl: `${origin}/invite/${token}` };
+  return { inviteUrl: `${origin}/invite/${token}`, invitation };
 }

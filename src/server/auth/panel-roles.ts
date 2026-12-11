@@ -25,14 +25,14 @@ export async function isPanelAdmin(username: string) {
 }
 
 export async function setPanelAdmin(username: string, enabled: boolean) {
-  const value = await store.load();
   const name = username.toLowerCase();
-  const has = value.admins.includes(name);
-  if (enabled === has) return;
-  value.admins = enabled
-    ? [...value.admins, name]
-    : value.admins.filter((item) => item !== name);
-  await store.save(value);
+  await store.mutate((value) => {
+    const has = value.admins.includes(name);
+    if (enabled === has) return;
+    value.admins = enabled
+      ? [...value.admins, name]
+      : value.admins.filter((item) => item !== name);
+  });
 }
 
 // CloudPanel role that backs each panel role (used when writing users).

@@ -1,0 +1,95 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  getSchedulerProgress,
+  trackSchedulerCycle,
+} from "./scheduler-progress";
+
+describe("scheduler progress", () => {
+  let directory: string;
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "panelavo-scheduler-progress-"));
+    process.env.PANEL_DATA_DIR = directory;
+  });
+
+  afterEach(async () => {
+    delete process.env.PANEL_DATA_DIR;
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it("records running only while actual work is pending, then records success", async () => {
+    let finish!: () => void;
+    let started!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const cycle = trackSchedulerCycle(
+      "backups",
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+          started();
+        }),
+    );
+
+    await entered;
+    expect(
+      (await getSchedulerProgress()).find((item) => item.name === "backups"),
+    ).toMatchObject({ status: "running", lastAttemptAt: expect.any(String) });
+    const running = (await getSchedulerProgress()).find(
+      (item) => item.name === "backups",
+    )!;
+    expect(
+      (
+        await getSchedulerProgress(
+          new Date(new Date(running.lastAttemptAt!).getTime() + 30 * 60_000),
+        )
+      ).find((item) => item.name === "backups"),
+    ).toMatchObject({ status: "running" });
+    expect(
+      (
+        await getSchedulerProgress(
+          new Date(
+            new Date(running.lastAttemptAt!).getTime() + 35 * 60_000 + 1,
+          ),
+        )
+      ).find((item) => item.name === "backups"),
+    ).toMatchObject({ status: "stale" });
+
+    finish();
+    await cycle;
+    expect(
+      (await getSchedulerProgress()).find((item) => item.name === "backups"),
+    ).toMatchObject({ status: "healthy", lastSuccessAt: expect.any(String) });
+  });
+
+  it("records failures without persisting the thrown message and becomes stale", async () => {
+    await expect(
+      trackSchedulerCycle("monitoring", async () => {
+        throw new Error("secret host detail");
+      }),
+    ).rejects.toThrow("secret host detail");
+    expect(
+      (await getSchedulerProgress()).find((item) => item.name === "monitoring"),
+    ).toMatchObject({ status: "failed", lastFailureAt: expect.any(String) });
+    expect(
+      await readFile(join(directory, "scheduler-progress.json"), "utf8"),
+    ).not.toContain("secret host detail");
+
+    await trackSchedulerCycle("backups", async () => undefined);
+    const state = (await getSchedulerProgress()).find(
+      (item) => item.name === "backups",
+    )!;
+    const staleAt = new Date(
+      new Date(state.lastSuccessAt!).getTime() + 5 * 60_000 + 1,
+    );
+    expect(
+      (await getSchedulerProgress(staleAt)).find(
+        (item) => item.name === "backups",
+      ),
+    ).toMatchObject({ status: "stale" });
+  });
+});

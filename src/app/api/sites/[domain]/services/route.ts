@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { requireUser } from "@/server/auth/require-user";
@@ -13,7 +14,7 @@ import {
 
 type Context = { params: Promise<{ domain: string }> };
 
-export async function GET(_request: NextRequest, context: Context) {
+async function handleGET(_request: NextRequest, context: Context) {
   const requestId = randomUUID();
   try {
     const parentDomain = decodeURIComponent(
@@ -32,7 +33,7 @@ export async function GET(_request: NextRequest, context: Context) {
   }
 }
 
-export async function POST(request: NextRequest, context: Context) {
+async function handlePOST(request: NextRequest, context: Context) {
   const requestId = randomUUID();
   try {
     assertWriteRequest(request);
@@ -75,3 +76,6 @@ export async function POST(request: NextRequest, context: Context) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

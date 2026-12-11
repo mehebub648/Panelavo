@@ -43,6 +43,10 @@ describe("MCP confirmation policy", () => {
     ],
     [
       "panelavo_manage_site_section",
+      { section: "backups", operation: { action: "recover" } },
+    ],
+    [
+      "panelavo_manage_site_section",
       { section: "file-manager", operation: { action: "delete" } },
     ],
     [

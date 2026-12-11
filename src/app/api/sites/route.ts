@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { createSiteSchema } from "@/schemas/sites";
@@ -7,17 +8,15 @@ import { fail, ok } from "@/server/http";
 import { getRequestServerPublicIp } from "@/server/network/server-ip";
 import { audit } from "@/server/security/log";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
-import {
-  createManagedSite,
-  listManagedSites,
-} from "@/server/sites/site-service";
+import { listSitesWithHealth } from "@/server/health/site-health";
+import { createManagedSite } from "@/server/sites/site-service";
 
-export async function GET() {
+async function handleGET() {
   const requestId = randomUUID();
   try {
     const session = await requireUser();
     return ok({
-      sites: await listManagedSites(panelActorFromSession(session)),
+      sites: await listSitesWithHealth(panelActorFromSession(session)),
     });
   } catch (error) {
     void audit("sites.list", "failure", { requestId });
@@ -25,7 +24,7 @@ export async function GET() {
   }
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   const requestId = randomUUID();
   try {
     assertWriteRequest(request);
@@ -50,3 +49,6 @@ export async function POST(request: NextRequest) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

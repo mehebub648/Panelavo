@@ -1,10 +1,11 @@
+import { withRequestScope } from "@/server/request-scope";
 import { NextResponse } from "next/server";
 import { getReadiness } from "@/server/health/readiness";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-export async function GET() {
+async function handleGET() {
   const result = await getReadiness();
   return NextResponse.json(
     {
@@ -17,3 +18,5 @@ export async function GET() {
     },
   );
 }
+
+export const GET = withRequestScope(handleGET);

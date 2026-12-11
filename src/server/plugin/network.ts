@@ -1,5 +1,5 @@
 import { request as httpsRequest } from "node:https";
-import { resolveFleetOrigin } from "@/server/fleet/network";
+import { resolvePublicOrigin } from "@/server/network/public-origin";
 
 const ALLOWED_PATHS = new Set([
   "/mcp",
@@ -18,7 +18,7 @@ export async function panelFetch(
   const target = new URL(request.url);
   if (!ALLOWED_PATHS.has(target.pathname) || target.search || target.hash)
     throw new Error("Only Panelavo MCP and OAuth endpoints can be contacted.");
-  const { url, addresses } = await resolveFleetOrigin(target.origin);
+  const { url, addresses } = await resolvePublicOrigin(target.origin);
   // Allow ordinary global IPv6 only; reject mapped/translation/tunnel ranges.
   if (
     addresses.some(

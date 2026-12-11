@@ -1,5 +1,9 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
-import { authenticateMcpBearer } from "@/server/mcp/oauth";
+import {
+  authenticateMcpBearer,
+  isMcpCloudInterfaceGrantActive,
+} from "@/server/mcp/oauth";
 import {
   serveMcpRequest,
   validateMcpRequestOrigin,
@@ -21,6 +25,17 @@ async function handle(request: NextRequest) {
   if (rejected) return rejected;
   const authenticated = await authenticateMcpBearer(request);
   if (authenticated instanceof Response) return authenticated;
+  const credentialId = authenticated.actor.credentialId;
+  authenticated.authInfo.extra = {
+    ...authenticated.authInfo.extra,
+    panelavoCloudInterface: Boolean(
+      credentialId &&
+        (await isMcpCloudInterfaceGrantActive(
+          credentialId,
+          String(authenticated.actor.user.id),
+        )),
+    ),
+  };
   try {
     rateLimit(
       `mcp:${authenticated.actor.credentialId ?? authenticated.authInfo.clientId}`,
@@ -41,11 +56,11 @@ async function handle(request: NextRequest) {
   return serveMcpRequest(request, authenticated.authInfo);
 }
 
-export const GET = handle;
-export const POST = handle;
-export const DELETE = handle;
+export const GET = withRequestScope(handle);
+export const POST = withRequestScope(handle);
+export const DELETE = withRequestScope(handle);
 
-export function OPTIONS() {
+function handleOPTIONS() {
   return new Response(null, {
     status: 204,
     headers: {
@@ -54,3 +69,5 @@ export function OPTIONS() {
     },
   });
 }
+
+export const OPTIONS = withRequestScope(handleOPTIONS);

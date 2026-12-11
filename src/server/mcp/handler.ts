@@ -7,7 +7,10 @@ import {
 } from "@modelcontextprotocol/server";
 import { resolveMcpActor } from "@/server/mcp/oauth";
 import { createPanelavoMcpServer } from "@/server/mcp/server";
-import { getMcpPublicUrls } from "@/server/mcp/public-url";
+import {
+  getMcpPublicUrls,
+  type McpPublicUrls,
+} from "@/server/mcp/public-url";
 import { createLegacyMcpHandler } from "./legacy-handler";
 
 function getActor(authInfo?: AuthInfo) {
@@ -15,8 +18,20 @@ function getActor(authInfo?: AuthInfo) {
   return resolveMcpActor(authInfo);
 }
 
+function cloudInterfaceEnabled(authInfo?: AuthInfo) {
+  return authInfo?.extra?.panelavoCloudInterface === true;
+}
+
+function scopes(authInfo?: AuthInfo) {
+  return authInfo?.scopes ?? [];
+}
+
 const handler = createMcpHandler(
-  ({ authInfo }) => createPanelavoMcpServer(getActor(authInfo)),
+  ({ authInfo }) =>
+    createPanelavoMcpServer(getActor(authInfo), {
+      cloudInterface: cloudInterfaceEnabled(authInfo),
+      scopes: scopes(authInfo),
+    }),
   {
     legacy: "reject",
     responseMode: "auto",
@@ -27,15 +42,21 @@ const handler = createMcpHandler(
 );
 
 const legacyHandler = createLegacyMcpHandler((authInfo) =>
-  createPanelavoMcpServer(getActor(authInfo)),
+  createPanelavoMcpServer(getActor(authInfo), {
+    cloudInterface: cloudInterfaceEnabled(authInfo),
+    scopes: scopes(authInfo),
+  }),
 );
 
-function allowedHostname(request: Request) {
-  return new URL(getMcpPublicUrls(request).origin).hostname;
+function allowedHostname(request: Request, urls?: McpPublicUrls) {
+  return new URL((urls ?? getMcpPublicUrls(request)).origin).hostname;
 }
 
-export function validateMcpRequestOrigin(request: Request) {
-  const host = allowedHostname(request);
+export function validateMcpRequestOrigin(
+  request: Request,
+  urls?: McpPublicUrls,
+) {
+  const host = allowedHostname(request, urls);
   const hostHeader = request.headers.get("host")?.split(":")[0]?.toLowerCase();
   const productionLoopbackProxy =
     process.env.NODE_ENV === "production" &&

@@ -13,6 +13,7 @@ import { decorateUser } from "@/server/auth/panel-roles";
 export type ApiTokenScope = "sites:read" | "sites:write" | "deployments:write";
 type TokenRecord = {
   id: string;
+  ownerUserId?: string;
   deployment?: { siteId: string; domain: string; ownerUserId: string };
   username: string;
   name: string;
@@ -23,7 +24,12 @@ type TokenRecord = {
   lastUsedAt?: string;
 };
 type Store = { tokens: TokenRecord[] };
-export type PublicApiToken = Omit<TokenRecord, "hash" | "username">;
+// Bearer use is recorded at most this often; it only feeds a display field.
+const LAST_USED_WRITE_INTERVAL_MS = 60_000;
+export type PublicApiToken = Omit<
+  TokenRecord,
+  "hash" | "ownerUserId" | "username"
+>;
 
 const store = jsonStore<Store>(
   "api-tokens.json",
@@ -31,12 +37,6 @@ const store = jsonStore<Store>(
   undefined,
   true,
 );
-let mutationQueue: Promise<unknown> = Promise.resolve();
-function mutate<T>(work: () => Promise<T>): Promise<T> {
-  const pending = mutationQueue.then(work, work);
-  mutationQueue = pending.catch(() => undefined);
-  return pending;
-}
 
 function digest(id: string, secret: string) {
   return createHmac("sha256", appSecret())
@@ -57,17 +57,18 @@ function publicRecord(record: TokenRecord): PublicApiToken {
 }
 
 export async function listApiTokens(
-  username: string,
+  ownerUserId: string,
 ): Promise<PublicApiToken[]> {
   const value = await store.load();
   return value.tokens
-    .filter((item) => item.username.toLowerCase() === username.toLowerCase())
+    .filter((item) => tokenOwnerUserId(item) === ownerUserId)
     .map(publicRecord)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function createApiToken(
   username: string,
+  ownerUserId: string,
   input: {
     name: string;
     scopes: ApiTokenScope[];
@@ -94,10 +95,17 @@ export async function createApiToken(
       400,
     );
   if (input.deployment && !input.expiresInDays) input.expiresInDays = 90;
-  return mutate(async () => {
-    const value = await store.load();
+  if (input.scopes.includes("sites:write") && !input.expiresInDays)
+    input.expiresInDays = 90;
+  if (input.deployment && input.deployment.ownerUserId !== ownerUserId)
+    throw new AppError(
+      "INVALID_REQUEST",
+      "The deployment token owner does not match the current account.",
+      400,
+    );
+  return store.mutate((value) => {
     const owned = value.tokens.filter(
-      (item) => item.username.toLowerCase() === username.toLowerCase(),
+      (item) => tokenOwnerUserId(item) === ownerUserId,
     );
     if (owned.length >= 50)
       throw new AppError(
@@ -109,6 +117,7 @@ export async function createApiToken(
     const secret = randomBytes(32).toString("base64url");
     const record: TokenRecord = {
       id,
+      ownerUserId,
       deployment: input.deployment,
       username,
       name: input.name.trim().slice(0, 80),
@@ -124,23 +133,38 @@ export async function createApiToken(
         : {}),
     };
     value.tokens.push(record);
-    await store.save(value);
     return { token: `pnl_${id}_${secret}`, record: publicRecord(record) };
   });
 }
 
-export async function revokeApiToken(username: string, id: string) {
-  return mutate(async () => {
-    const value = await store.load();
+export async function revokeApiToken(ownerUserId: string, id: string) {
+  await store.mutate((value) => {
+    value.tokens = value.tokens.filter(
+      (item) => !(item.id === id && tokenOwnerUserId(item) === ownerUserId),
+    );
+  });
+}
+
+/**
+ * Revokes a user's tokens after a credential event. Site-bound deployment
+ * tokens survive the user's own password change (CI keeps deploying) but not
+ * an administrator's reset, disable or deletion.
+ */
+export async function revokeAllApiTokens(
+  ownerUserId: string,
+  options: { includeDeployment: boolean },
+) {
+  await store.mutate((value) => {
     value.tokens = value.tokens.filter(
       (item) =>
-        !(
-          item.id === id &&
-          item.username.toLowerCase() === username.toLowerCase()
-        ),
+        tokenOwnerUserId(item) !== ownerUserId ||
+        (!options.includeDeployment && Boolean(item.deployment)),
     );
-    await store.save(value);
   });
+}
+
+function tokenOwnerUserId(record: TokenRecord) {
+  return record.ownerUserId ?? record.deployment?.ownerUserId;
 }
 
 export async function authenticateApiToken(
@@ -187,6 +211,12 @@ export async function authenticateApiToken(
   const user = await decorateUser(
     await getCloudPanelClient().getCurrentUser(cloudPanel),
   );
+  if (tokenOwnerUserId(record) !== String(user.id))
+    throw new AppError(
+      "SESSION_EXPIRED",
+      "The API token is invalid or expired.",
+      401,
+    );
   if (user.status === false)
     throw new AppError("FORBIDDEN", "This account is disabled.", 403);
   if (record.deployment) {
@@ -215,8 +245,7 @@ export async function authenticateApiToken(
         403,
       );
   }
-  await mutate(async () => {
-    const current = await store.load();
+  await store.mutate((current) => {
     const active = current.tokens.find(
       (item) => item.id === record.id && item.hash === record.hash,
     );
@@ -229,8 +258,12 @@ export async function authenticateApiToken(
         "The API token was revoked or expired.",
         401,
       );
+    // Record use at most once a minute (an unchanged store is not
+    // rewritten); the revocation check above still runs against the freshly
+    // loaded store on every request.
+    const lastUsed = active.lastUsedAt ? Date.parse(active.lastUsedAt) : NaN;
+    if (Date.now() - lastUsed < LAST_USED_WRITE_INTERVAL_MS) return;
     active.lastUsedAt = new Date().toISOString();
-    await store.save(current);
   });
   return { id: record.id, user, cloudPanel, scopes: record.scopes };
 }

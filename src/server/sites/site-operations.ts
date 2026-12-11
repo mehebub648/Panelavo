@@ -232,6 +232,14 @@ const FIXES: Record<
       confirmText: "Fix port configuration",
     },
   },
+  "authorize-rootless-socket": {
+    id: "authorize-rootless-socket",
+    label: "Authorize rootless socket",
+    description:
+      "Authorize the exact site-owned rootless Docker socket requested by this Compose configuration.",
+    risk: "disruptive",
+    scope: "site",
+  },
   "initialize-rootless-docker": {
     id: "initialize-rootless-docker",
     label: "Initialize rootless Docker",
@@ -315,7 +323,122 @@ const FIXES: Record<
       confirmText: "Install Composer",
     },
   },
+  "revoke-rootless-socket": {
+    id: "revoke-rootless-socket",
+    label: "Revoke socket authorization",
+    description:
+      "Prevent future Panelavo deployments from mounting this rootless Docker socket.",
+    risk: "disruptive",
+    scope: "site",
+  },
 };
+
+function rootlessSocketCheck(raw: RawOperationsData): OperationCheck | undefined {
+  const access = raw.compose?.socketAccess;
+  if (!access || (!access.requested && !access.hasAuthorization)) return undefined;
+
+  const services = access.services.length
+    ? access.services.map((service) => `\`${service}\``).join(", ")
+    : "the detected Compose service";
+  const identity = `${access.user} (UID ${access.uid})`;
+  const warning = `This grants ${services} control of the entire private Docker daemon at ${access.socket} as ${identity}, including its other projects and volumes and files accessible to the site user. Processes using the socket can bypass Panelavo's Compose restrictions inside that daemon.`;
+  const revokeMessage = `${warning} Revoking this authorization prevents future Panelavo deployments from mounting the socket; it does not stop or remove existing containers, and Panelavo will not restart the project automatically.`;
+
+  const authorizeFix =
+    access.canAuthorize && access.requestDigest
+      ? makeFix(raw, {
+          ...FIXES["authorize-rootless-socket"],
+          socketRequest: access.requestDigest,
+          description: `Authorize ${access.socket} for ${services}.`,
+          confirmation: {
+            title: "Authorize this rootless Docker socket?",
+            message: `${warning} This authorization is limited to this exact verified socket request. Panelavo will not restart the project automatically.`,
+            confirmText: "Authorize socket access",
+          },
+        })
+      : undefined;
+  const revokeFix = access.hasAuthorization
+    ? makeFix(raw, {
+          ...FIXES["revoke-rootless-socket"],
+          description: `Revoke the saved authorization for ${access.socket}.`,
+          confirmation: {
+            title: "Revoke this rootless Docker socket authorization?",
+            message: revokeMessage,
+            confirmText: "Revoke socket access",
+          },
+        })
+    : undefined;
+
+  if (access.authorized)
+    return {
+      id: "rootless-socket-access",
+      label: "Rootless socket access",
+      status: "warning",
+      detail: `${access.detail} ${warning}`,
+      blocker: false,
+      remediation:
+        "Keep this authorization only while the application needs daemon-wide container orchestration.",
+      fix: revokeFix,
+    };
+
+  if (access.requested)
+    return {
+      id: "rootless-socket-access",
+      label: "Rootless socket access",
+      status: "blocked",
+      detail: access.detail,
+      blocker: true,
+      remediation: access.canAuthorize
+        ? "Review the exact socket, site user, UID, and services, then explicitly authorize this request."
+        : "Refresh the preflight to obtain a current verifiable socket request, or remove the socket mount from Compose.",
+      fix: authorizeFix,
+    };
+
+  return {
+    id: "rootless-socket-access",
+    label: "Rootless socket access",
+    status: "warning",
+    detail: `${access.detail} The saved authorization is not used by the current Compose configuration.`,
+    blocker: false,
+    remediation:
+      "Revoke the unused authorization unless this website will use the same verified socket request again.",
+    fix: revokeFix,
+  };
+}
+
+function staleRootlessSocketAuthorizationCheck(
+  raw: RawOperationsData,
+): OperationCheck | undefined {
+  const access = raw.compose?.socketAccess;
+  if (
+    !access?.hasAuthorization ||
+    !access.requested ||
+    access.authorized
+  )
+    return undefined;
+  const services = access.services.length
+    ? access.services.map((service) => `\`${service}\``).join(", ")
+    : "the detected Compose service";
+  return {
+    id: "rootless-socket-saved-authorization",
+    label: "Saved socket authorization",
+    status: "warning",
+    detail:
+      "A previous rootless Docker socket authorization exists, but it does not authorize the current exact Compose request.",
+    blocker: false,
+    remediation:
+      "Authorize the current request above to replace the stale authorization, or revoke the saved authorization if socket access is no longer needed.",
+    fix: makeFix(raw, {
+      ...FIXES["revoke-rootless-socket"],
+      description: `Revoke the saved authorization for ${access.socket}.`,
+      confirmation: {
+        title: "Revoke the saved rootless Docker socket authorization?",
+        message: `This revokes the saved authorization for ${services} to mount ${access.socket} as ${access.user} (UID ${access.uid}). It prevents future Panelavo deployments using that authorization, but does not stop or remove existing containers. Panelavo will not restart the project automatically.`,
+        confirmText: "Revoke socket access",
+      },
+    }),
+  };
+}
 
 function preflightChecks(raw: RawOperationsData, type: string) {
   const composeFailure = composeConfigFailure(raw.compose?.detail);
@@ -346,6 +469,9 @@ function preflightChecks(raw: RawOperationsData, type: string) {
     const rootlessRuntimeFix = raw.compose?.rootless?.hostRootlessReady
       ? makeFix(raw, FIXES["initialize-rootless-runtime"])
       : makeFix(raw, FIXES["initialize-rootless-docker"]);
+    const socketCheck = rootlessSocketCheck(raw);
+    const staleSocketAuthorizationCheck =
+      staleRootlessSocketAuthorizationCheck(raw);
     checks.push(
       check(
         "compose-file",
@@ -436,6 +562,27 @@ function preflightChecks(raw: RawOperationsData, type: string) {
         composeFailure.detail,
         composeFailure.remediation,
       ),
+      ...(raw.compose?.projectIdentity
+        ? [
+            check(
+              "compose-project",
+              "Compose project",
+              Boolean(
+                raw.compose.projectIdentity.name &&
+                  ["existing", "new"].includes(
+                    raw.compose.projectIdentity.status,
+                  ),
+              ),
+              raw.compose.projectIdentity.detail,
+              raw.compose.projectIdentity.detail,
+              "Resolve the conflicting or unavailable project evidence, then refresh preflight. Panelavo will not start a replacement project or change data volumes.",
+            ),
+          ]
+        : []),
+      ...(socketCheck ? [socketCheck] : []),
+      ...(staleSocketAuthorizationCheck
+        ? [staleSocketAuthorizationCheck]
+        : []),
       raw.compose?.configValid !== true
         ? {
             id: "compose-safety",
@@ -684,8 +831,10 @@ function preflightChecks(raw: RawOperationsData, type: string) {
         raw.port.listening,
         raw.port.detail,
         raw.port.detail,
-        raw.portRepair?.detail ||
-          `The deployment will provide PORT=${raw.port.expected} and verify 127.0.0.1:${raw.port.expected}. If an ecosystem file overrides PORT, update it to match the configured port.`,
+        raw.port.inspectionAvailable === false
+          ? "Refresh this check. If it remains unavailable, ask a server administrator to restore the listener-inspection tool and broker permissions before changing the application."
+          : raw.portRepair?.detail ||
+              `The deployment will provide PORT=${raw.port.expected} and verify 127.0.0.1:${raw.port.expected}. If an ecosystem file overrides PORT, update it to match the configured port.`,
         {
           warning: !raw.port.conflict,
           fix: raw.portRepair?.canApply
@@ -695,6 +844,7 @@ function preflightChecks(raw: RawOperationsData, type: string) {
       ),
     );
   } else if (type === "reverse-proxy" && raw.port?.expected) {
+    const inspectionUnavailable = raw.port.inspectionAvailable === false;
     checks.push(
       check(
         "upstream-port",
@@ -702,7 +852,10 @@ function preflightChecks(raw: RawOperationsData, type: string) {
         raw.port.listening,
         raw.port.detail,
         raw.port.detail,
-        `Start the upstream on 127.0.0.1:${raw.port.expected}, or change the reverse-proxy URL in Settings.`,
+        inspectionUnavailable
+          ? "Refresh this check. If it remains unavailable, ask a server administrator to restore the listener-inspection tool and broker permissions before changing the upstream."
+          : `Start the upstream on 127.0.0.1:${raw.port.expected}, or change the reverse-proxy URL in Settings.`,
+        { warning: inspectionUnavailable },
       ),
     );
   }
@@ -1826,6 +1979,129 @@ function planFor(
   return undefined;
 }
 
+function guidanceFor(
+  raw: RawOperationsData,
+  type: string,
+  architecture: OperationsData["architecture"],
+): NonNullable<OperationsData["guidance"]> {
+  const recommendations: NonNullable<
+    OperationsData["guidance"]
+  >["recommendations"] = [];
+  const rootManifest =
+    raw.hasPackageJson ||
+    raw.hasComposer ||
+    raw.hasWordPress ||
+    raw.hasRequirements ||
+    raw.hasPyproject ||
+    raw.hasPipfile ||
+    raw.hasIndexHtml ||
+    raw.hasCompose;
+  if (!rootManifest && raw.structure?.candidates.length) {
+    recommendations.push({
+      id: "application-folder",
+      title: "Check which folder contains your application",
+      detail: `Application files were found in ${raw.structure.candidates.map((item) => `${item.path} (${item.kinds.join(" / ")})`).join(", ")}. Choose the intended application folder in Settings, then recheck. Panelavo will keep using the current folder until you change it.`,
+      section: "settings",
+    });
+  }
+  if (raw.hasWorkspace)
+    recommendations.push({
+      id: "workspace",
+      title: "Choose the website’s workspace entry point",
+      detail:
+        "This project contains a workspace. Its build and start scripts must target the intended website. Panelavo does not choose between frontend, API, or worker packages; keep the workspace root if its scripts coordinate them.",
+      section: "file-manager",
+    });
+  if (type === "static" && raw.hasPackageJson)
+    recommendations.push({
+      id: "static-output",
+      title: "Serve the generated website folder",
+      detail:
+        "The deployment builds the declared frontend scripts. Set the public document root in Settings to the framework’s generated output folder, such as dist or out. A Node.js server application needs a Node.js website instead.",
+      section: "settings",
+    });
+  if (type === "php" && raw.hasArtisan)
+    recommendations.push({
+      id: "laravel-public",
+      title: "Keep Laravel’s public folder separate from application files",
+      detail:
+        "Operations runs from the folder containing artisan and composer.json. The public document root should point to its public subfolder. Database migrations require a separate reviewed action and a backup.",
+      section: "settings",
+    });
+  if (raw.hasComposer && raw.hasPackageJson && type === "php")
+    recommendations.push({
+      id: "php-assets",
+      title: "Build PHP dependencies and frontend assets together",
+      detail:
+        "This website has both Composer and Node.js manifests. The PHP deployment uses both dependency definitions and runs the declared frontend build; Node.js files alone do not change how the website serves traffic.",
+    });
+  if (raw.hasCompose && type !== "docker")
+    recommendations.push({
+      id: "compose-site-type",
+      title: "Check the website type before using containers",
+      detail:
+        "A Compose file was found, but this website is configured for another runtime. Detection does not change its serving type or enable container operations. Use a Docker website for a managed Compose deployment.",
+      section: "settings",
+    });
+  if (
+    type === "docker" &&
+    raw.compose?.entryService &&
+    raw.compose.containerPort &&
+    (raw.expectedPort ?? raw.compose.expectedPort)
+  )
+    recommendations.push({
+      id: "container-port",
+      title: "Use the assigned port outside the container",
+      detail: `The ${raw.compose.entryService} service uses container port ${raw.compose.containerPort}. Keep that internal port and publish it privately as 127.0.0.1:${raw.expectedPort ?? raw.compose.expectedPort}:${raw.compose.containerPort}. Other service ports remain separate.`,
+      section: "file-manager",
+    });
+  const expected = raw.port?.expected ?? raw.expectedPort;
+  if (
+    expected &&
+    ["nodejs", "python", "docker", "reverse-proxy"].includes(type)
+  ) {
+    recommendations.push({
+      id: "application-port",
+      title: "Make the application match its website port",
+      detail: `${raw.assignedPort ? `Panelavo assigns port ${raw.assignedPort}, matching the site ID. ` : ""}This website currently sends traffic to 127.0.0.1:${expected}. ${type === "docker" ? "Use that host port in the Compose mapping." : `Make your application read PORT=${expected} and bind to 127.0.0.1.`} ${raw.assignedPort && expected !== raw.assignedPort ? "The existing custom or legacy upstream is preserved; review it in Settings before changing either side." : "If the application cannot use this port, Settings offers an advanced custom proxy fallback."}`,
+      section: type === "docker" ? "file-manager" : "env",
+    });
+  }
+  if (type === "python")
+    recommendations.push({
+      id: "python-entry",
+      title: "Check the production Python entry point",
+      detail:
+        "Panelavo prepares the detected Python environment and Django checks when available. Confirm the production server command and website port in Settings before starting it; a dependency file does not prove the application is running.",
+      section: "settings",
+    });
+  if (
+    (raw.runtime?.env ?? []).some(
+      (item) => item.status === "differs" || item.status === "missing",
+    )
+  )
+    recommendations.push({
+      id: "environment-restart",
+      title: "Apply the saved environment changes",
+      detail: raw.hasCompose
+        ? "The running containers use older environment values. Deploy the current files to recreate them with the saved configuration."
+        : "The running application uses older environment values. Restart it after reviewing the saved configuration.",
+      section: "env",
+    });
+  if (!rootManifest && !raw.structure?.candidates.length)
+    recommendations.push({
+      id: "add-files",
+      title: "Add the website files or choose the correct folder",
+      detail:
+        "No supported application manifest was found in the current folder. Upload your project in Files or connect its Git repository, then choose the folder containing its production configuration and recheck.",
+      section: "file-manager",
+    });
+  return {
+    summary: `${architecture.primary.label} detected${raw.hasWorkspace ? " in a workspace" : ""}. Panelavo checks this project’s files, available tools, permissions, and live runtime separately.`,
+    recommendations,
+  };
+}
+
 export function normalizeOperationsData(
   raw: RawOperationsData,
   options: NormalizeOptions = {},
@@ -1858,6 +2134,7 @@ export function normalizeOperationsData(
     type,
     path: raw.path ?? "",
     architecture,
+    guidance: guidanceFor(normalizedRaw, type, architecture),
     preflight: {
       status: !permissions.manage
         ? "unauthorized"

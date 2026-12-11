@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import { OAuthErrorCode } from "@modelcontextprotocol/server";
 import type { NextRequest } from "next/server";
 import { AppError } from "@/server/cloudpanel/errors";
@@ -19,7 +20,7 @@ function routeError(error: unknown) {
   return mcpOAuthErrorResponse(error);
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     getMcpPublicUrls(request);
     rateLimit(`mcp-register:${clientKey(request)}`, 30, 60 * 60_000);
@@ -65,3 +66,5 @@ export async function POST(request: NextRequest) {
     return routeError(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

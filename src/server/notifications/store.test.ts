@@ -26,4 +26,15 @@ describe("notification settings", () => {
       smtp: { password: "", hasPassword: true },
     });
   });
+
+  it("keeps muted alert topics when a save leaves them out", async () => {
+    const channels = {
+      smtp: { enabled: false, host: "", port: 587, secure: false, username: "", password: "", from: "" as const, to: "" as const },
+      webhook: { enabled: true, url: "https://hooks.example.com/panel" },
+    };
+    expect(await saveNotificationSettings(channels)).toMatchObject({ mutedTopics: [] });
+    await saveNotificationSettings({ ...channels, mutedTopics: ["uptime", "uptime", "ssl"] });
+    expect(await saveNotificationSettings(channels)).toMatchObject({ mutedTopics: ["uptime", "ssl"] });
+    expect(await saveNotificationSettings({ ...channels, mutedTopics: [] })).toMatchObject({ mutedTopics: [] });
+  });
 });

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import {
   getMcpPublicUrls,
   mcpProtectedResourceMetadata,
@@ -5,7 +6,7 @@ import {
 
 export const runtime = "nodejs";
 
-export function GET(request: Request) {
+function handleGET(request: Request) {
   try {
     return Response.json(
       mcpProtectedResourceMetadata(getMcpPublicUrls(request)),
@@ -21,3 +22,5 @@ export function GET(request: Request) {
     );
   }
 }
+
+export const GET = withRequestScope(handleGET);

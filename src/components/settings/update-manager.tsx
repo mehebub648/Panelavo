@@ -1,19 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
+import { useState } from "react";
 import { DownloadCloud, LoaderCircle, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import type { UpdateState } from "@/server/updates/panel-updater";
+import { usePolling } from "@/lib/use-polling";
 
-export function UpdateManager({
-  initialState,
-  apiBase = "",
-}: {
-  initialState: UpdateState;
-  apiBase?: string;
-}) {
+export function UpdateManager({ initialState }: { initialState: UpdateState }) {
   const [state, setState] = useState(initialState);
   const [repository, setRepository] = useState(initialState.repository);
   const [busy, setBusy] = useState<"check" | "save" | "update" | null>(null);
@@ -26,18 +24,18 @@ export function UpdateManager({
   );
   const installable = state.status === "available";
 
-  async function call(url: string, init?: RequestInit) {
-    const response = await fetch(url, init);
-    const body = await response.json();
-    if (!body.success)
-      throw new Error(body.error?.message || "Update operation failed.");
-    setState(body.data);
-    return body.data as UpdateState;
+  async function call(url: string, body?: Record<string, unknown>) {
+    const data = await apiFetch<UpdateState>(url, {
+      body,
+      errorMessage: "Update operation failed.",
+    });
+    setState(data);
+    return data;
   }
   async function check() {
     setBusy("check");
     try {
-      await call(`${apiBase}/api/updates?check=true`);
+      await call("/api/updates?check=true");
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Update check failed.",
@@ -49,10 +47,9 @@ export function UpdateManager({
   async function save() {
     setBusy("save");
     try {
-      await call(`${apiBase}/api/updates`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "save-repository", repository }),
+      await call("/api/updates", {
+        action: "save-repository",
+        repository,
       });
       toast.success("Update repository saved.");
     } catch (error) {
@@ -66,11 +63,7 @@ export function UpdateManager({
   async function update() {
     setBusy("update");
     try {
-      await call(`${apiBase}/api/updates`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "update" }),
-      });
+      await call("/api/updates", { action: "update" });
       toast.success(
         "Update started. Panelavo will reload when the staged build is ready.",
       );
@@ -82,13 +75,9 @@ export function UpdateManager({
       setBusy(null);
     }
   }
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => {
-      void call(`${apiBase}/api/updates`).catch(() => undefined);
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [running, apiBase]);
+  usePolling(() => call("/api/updates").catch(() => undefined), running, {
+    intervalMs: 3000,
+  });
 
   const short = (value?: string) => (value ? value.slice(0, 10) : "unknown");
   const installLabel = running
@@ -103,20 +92,14 @@ export function UpdateManager({
             ? "Broker upgrade required"
             : "Install latest";
   return (
-    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-6">
-        <div>
-          <h3 className="font-bold">Panel updates</h3>
-          <p className="text-sm text-slate-500">
-            Stage, build, and deploy Panelavo without restarting hosted
-            websites.
-          </p>
-        </div>
-        <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold uppercase text-slate-600">
-          {state.status}
-        </span>
-      </div>
-      <div className="space-y-4 p-5 sm:p-6">
+    <Card className="overflow-hidden">
+      <CardHeader
+        icon={DownloadCloud}
+        title="Panel updates"
+        description="Stage, build, and deploy Panelavo without restarting hosted websites."
+        actions={<Badge className="uppercase">{state.status}</Badge>}
+      />
+      <CardBody className="space-y-4">
         <div>
           <label className="mb-1.5 block text-sm font-medium text-slate-700">
             Public update repository
@@ -226,7 +209,7 @@ export function UpdateManager({
           environment secrets are preserved. Panelavo reloads briefly; managed
           websites continue running.
         </p>
-      </div>
-    </section>
+      </CardBody>
+    </Card>
   );
 }

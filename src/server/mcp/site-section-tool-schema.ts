@@ -121,6 +121,25 @@ const databaseOperationSchema = limitedOperation(
         ),
       })
       .strict(),
+    z
+      .object({
+        action: z.literal("import"),
+        name: databaseIdentifierSchema.describe(
+          "An existing database owned by this website.",
+        ),
+        path: z
+          .string()
+          .min(5)
+          .max(1024)
+          .regex(/\.sql(\.gz)?$/i)
+          .describe(
+            "A .sql or .sql.gz file relative to the site's home folder, such as htdocs/dump.sql.gz. Upload it with the file tools first.",
+          ),
+      })
+      .strict()
+      .describe(
+        "Load a dump into the database with the database user's own rights. A database-only backup is taken first, so Backups can undo it.",
+      ),
   ]),
 );
 
@@ -380,9 +399,13 @@ const gitPathSchema = z
   .min(1)
   .max(4096)
   .refine(noNul, "Git paths cannot contain NUL bytes.");
-const gitBranchSchema = z
-  .union([z.string().regex(/^[A-Za-z0-9._\/-]{1,200}$/), z.literal("")])
-  .optional();
+const gitReferenceSchema = z.string().min(1).max(200)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/)
+  .refine((value) => !value.includes("..") && !value.includes("//") &&
+    !value.endsWith("/") && !value.endsWith(".") &&
+    !value.split("/").some((part) => part.startsWith(".") || part.endsWith(".lock")),
+    "Choose a valid branch name.");
+const gitBranchSchema = z.union([gitReferenceSchema, z.literal("")]).optional();
 const gitRemoteSchema = z
   .string()
   .min(1)
@@ -396,19 +419,32 @@ const gitOperationSchema = z.discriminatedUnion("action", [
       action: z.literal("clone"),
       url: gitRemoteSchema,
       branch: gitBranchSchema,
+      preserveExisting: z.boolean().optional(),
     })
     .strict(),
   z.object({ action: z.literal("init") }).strict(),
   z.object({ action: z.literal("set-remote"), url: gitRemoteSchema }).strict(),
   z.object({ action: z.literal("fetch") }).strict(),
-  z.object({ action: z.literal("pull"), branch: gitBranchSchema }).strict(),
+  z
+    .object({
+      action: z.literal("pull"),
+      branch: gitBranchSchema,
+      filesOnly: z.boolean().optional(),
+    })
+    .strict(),
   z.object({ action: z.literal("push"), branch: gitBranchSchema }).strict(),
   z
     .object({
       action: z.literal("checkout"),
-      branch: z.string().regex(/^[A-Za-z0-9._\/-]{1,200}$/),
+      branch: gitReferenceSchema,
     })
     .strict(),
+  z.object({ action: z.literal("create-branch"), branch: gitReferenceSchema }).strict(),
+  z.object({ action: z.literal("set-upstream"), branch: gitReferenceSchema }).strict(),
+  z.object({ action: z.literal("merge"), branch: gitReferenceSchema }).strict(),
+  z.object({ action: z.literal("resolve-conflict"), path: gitPathSchema, choice: z.enum(["ours", "theirs", "working"]) }).strict(),
+  z.object({ action: z.literal("continue") }).strict(),
+  z.object({ action: z.literal("abort") }).strict(),
   z
     .object({
       action: z.literal("commit"),
@@ -532,6 +568,7 @@ const backupOperationSchema = z.discriminatedUnion("action", [
       scope: z.enum(["all", "files", "databases"]).optional(),
     })
     .strict(),
+  z.object({ action: z.literal("recover"), id: backupIdSchema }).strict(),
 ]);
 
 function cronCommands(value: string) {
@@ -555,27 +592,78 @@ const cronCommandSchema = z.string().superRefine((value, context) => {
     });
 });
 
+const cronScheduleSchema = z
+  .string()
+  .refine((value) => {
+    const fields = value.trim().split(/\s+/);
+    return (
+      fields.length === 5 &&
+      fields.every((field) => /^[0-9A-Za-z*,/-]{1,64}$/.test(field))
+    );
+  }, "A cron schedule must contain exactly five cron fields, such as */5 * * * *.");
+
 const cronOperationSchema = limitedOperation(
   z.discriminatedUnion("action", [
     z
       .object({
         action: z.literal("add"),
-        schedule: z
-          .string()
-          .refine(
-            (value) => value.trim().split(/\s+/).length === 5,
-            "A cron schedule must contain exactly five fields.",
-          ),
+        schedule: cronScheduleSchema,
         command: cronCommandSchema,
       })
       .strict(),
+    z
+      .object({
+        action: z.literal("edit"),
+        id: resourceIdSchema,
+        schedule: cronScheduleSchema,
+        command: cronCommandSchema,
+      })
+      .strict()
+      .describe("Replace a job's schedule and command. A paused job stays paused."),
+    z
+      .object({ action: z.literal("pause"), id: resourceIdSchema })
+      .strict()
+      .describe("Stop a job from running without deleting it."),
+    z.object({ action: z.literal("resume"), id: resourceIdSchema }).strict(),
+    z
+      .object({ action: z.literal("run"), id: resourceIdSchema })
+      .strict()
+      .describe(
+        "Run a job's command once now as the site user, the way cron would, and return its exit code and output (5-minute limit, 64 KiB of output).",
+      ),
+    z
+      .object({ action: z.literal("history") })
+      .strict()
+      .describe(
+        "When cron last started each job in the past eight days, read from the system journal. Changes nothing.",
+      ),
     z.object({ action: z.literal("delete"), id: resourceIdSchema }).strict(),
   ]),
 );
 
+export const logOffsetSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER)
+  .describe("Byte position to read from. Omit it for the newest part of the log.");
+export const logLimitSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(524288)
+  .describe("Bytes to read, at most 524288 (the default).");
+
 const logOperationSchema = limitedOperation(
   z.discriminatedUnion("action", [
-    z.object({ action: z.literal("read"), name: requiredPathSchema }).strict(),
+    z
+      .object({
+        action: z.literal("read"),
+        name: requiredPathSchema,
+        offset: logOffsetSchema.optional(),
+        limit: logLimitSchema.optional(),
+      })
+      .strict(),
     z.object({ action: z.literal("clear"), name: requiredPathSchema }).strict(),
   ]),
 );
@@ -635,8 +723,16 @@ export const siteSectionToolSchema = z
       backupOperationSchema,
       "On-server website backups.",
     ),
-    sectionInput("cron-jobs", cronOperationSchema, "Website cron jobs."),
-    sectionInput("logs", logOperationSchema, "Website log files."),
+    sectionInput(
+      "cron-jobs",
+      cronOperationSchema,
+      "Website cron jobs: add, edit, pause, resume, run once now, delete, or read when each last started (history).",
+    ),
+    sectionInput(
+      "logs",
+      logOperationSchema,
+      "Website log files in ~/logs, and PM2 logs named .pm2/<file>.",
+    ),
   ])
   .refine((value) => {
     const maximumBytes = UNTYPED_SECTION_LIMITS.get(value.section);

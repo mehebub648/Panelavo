@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import { requireUser } from "@/server/auth/require-user";
 import { panelActorFromSession } from "@/server/auth/site-access";
@@ -13,7 +14,7 @@ import {
 
 type Context = { params: Promise<{ domain: string }> };
 
-export async function GET(request: NextRequest, context: Context) {
+async function handleGET(request: NextRequest, context: Context) {
   try {
     const { domain } = await context.params;
     const session = await requireUser();
@@ -29,7 +30,7 @@ export async function GET(request: NextRequest, context: Context) {
   }
 }
 
-export async function POST(request: NextRequest, context: Context) {
+async function handlePOST(request: NextRequest, context: Context) {
   try {
     assertWriteRequest(request);
     const { domain } = await context.params;
@@ -53,3 +54,6 @@ export async function POST(request: NextRequest, context: Context) {
     return fail(error);
   }
 }
+
+export const GET = withRequestScope(handleGET);
+export const POST = withRequestScope(handlePOST);

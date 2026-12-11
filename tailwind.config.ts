@@ -5,13 +5,21 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: "#132238",
+        // Brand colors are CSS variables (src/app/globals.css) so a theme can
+        // override them; <alpha-value> keeps opacity modifiers working.
+        ink: "rgb(var(--ink) / <alpha-value>)",
+        page: "rgb(var(--page) / <alpha-value>)",
         panel: {
-          50: "#f4f8fb",
-          100: "#e9f1f7",
-          500: "#2878b5",
-          600: "#17689f",
-          700: "#135681",
+          50: "rgb(var(--panel-50) / <alpha-value>)",
+          100: "rgb(var(--panel-100) / <alpha-value>)",
+          200: "rgb(var(--panel-200) / <alpha-value>)",
+          300: "rgb(var(--panel-300) / <alpha-value>)",
+          400: "rgb(var(--panel-400) / <alpha-value>)",
+          500: "rgb(var(--panel-500) / <alpha-value>)",
+          600: "rgb(var(--panel-600) / <alpha-value>)",
+          700: "rgb(var(--panel-700) / <alpha-value>)",
+          800: "rgb(var(--panel-800) / <alpha-value>)",
+          900: "rgb(var(--panel-900) / <alpha-value>)",
         },
       },
       boxShadow: {
@@ -22,6 +30,7 @@ export default {
       animation: {
         "slide-up-fade": "slide-up-fade 0.4s cubic-bezier(0.16, 1, 0.3, 1)",
         "fade-in": "fade-in 0.3s ease-out",
+        "zoom-in": "zoom-in 0.2s ease-out",
       },
       keyframes: {
         "slide-up-fade": {
@@ -31,6 +40,10 @@ export default {
         "fade-in": {
           "0%": { opacity: "0" },
           "100%": { opacity: "1" },
+        },
+        "zoom-in": {
+          "0%": { opacity: "0", transform: "scale(0.95)" },
+          "100%": { opacity: "1", transform: "scale(1)" },
         },
       },
     },

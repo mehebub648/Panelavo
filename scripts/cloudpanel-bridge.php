@@ -17,6 +17,7 @@ use App\Entity\CronJob;
 use App\Entity\DatabaseUser;
 use App\Kernel;
 use App\Database\Manager as DatabaseManager;
+use App\Database\Connection as DatabaseConnection;
 use App\Service\Crypto;
 use App\Security\Authenticator\MfaAuthenticator;
 use App\Site\NodejsSite as NodejsSiteModel;
@@ -32,10 +33,25 @@ use App\Site\Updater\StaticSite as StaticSiteUpdater;
 use Symfony\Component\Dotenv\Dotenv;
 
 const CLOUDPANEL_ROOT = '/home/clp/htdocs/app/files';
-const PANELAVO_BROKER_PROTOCOL_VERSION = 27;
+const PANELAVO_BROKER_PROTOCOL_VERSION = 39;
 const PANELAVO_BROKER_MAX_INPUT_BYTES = 100663296;
+const PANELAVO_BROKER_INSTALLED_PATH = '/usr/local/libexec/panelavo/cloudpanel-bridge.php';
+const PANELAVO_BROKER_SOCKET = '/run/panelavo-broker/broker.sock';
+// The long-lived broker runs at most this many requests at once (later ones
+// wait in the socket backlog) and ends a worker after this many seconds, above
+// the panel's 120-second limit for the calls it sends there.
+const PANELAVO_BROKER_WORKERS = 8;
+const PANELAVO_BROKER_WORKER_SECONDS = 150;
+const PANELAVO_BROKER_READ_SECONDS = 10;
+const PANELAVO_OPERATION_ROOT = '/var/lib/panelavo/operations';
+const PANELAVO_OPERATION_MAX_RESULT_BYTES = 1048576;
+const PANELAVO_CLOUD_SSH_KEYS = '/etc/ssh/panelavo-cloud-keys/authorized_keys';
+const PANELAVO_CLOUD_SSH_GATE = '/usr/local/libexec/panelavo/panelavo-cloud-ssh';
+const PANELAVO_ACCOUNT_SSH_GATE = '/usr/local/libexec/panelavo/panelavo-account-ssh';
+const PANELAVO_ACCOUNT_SSH_STATE = '/var/lib/panelavo/account-ssh';
 const PANELAVO_ROOTLESS_MIGRATION_ROOT = '/var/lib/panelavo/rootless-migrations';
 const PANELAVO_ROOTLESS_MIGRATION_TTL = 86400;
+const PANELAVO_ROOTLESS_SOCKET_ROOT = '/var/lib/panelavo/rootless-socket-grants';
 const PANELAVO_FRESH_SITE_SCAFFOLD_ROOT = '/var/lib/panelavo/fresh-site-scaffolds';
 const PANELAVO_PORT_BACKUP_ROOT = '/var/lib/panelavo/port-source-backups';
 const PANELAVO_DATABASE_GATEWAY_ROOT = '/var/lib/panelavo/database-gateway';
@@ -63,8 +79,172 @@ final class VpnOperationException extends RuntimeException
 
 function respond(array $value, int $status = 0): never
 {
-    echo json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES), PHP_EOL;
+    finishDurableOperation($value, $status);
+    // Command output (terminal, cron runs, logs) may hold invalid UTF-8;
+    // replace those bytes rather than fail the whole response.
+    echo json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), PHP_EOL;
+    // The caller of a long-lived broker worker cannot see its exit status.
+    if (defined('PANELAVO_BROKER_WORKER')) echo 'PANELAVO_EXIT ', $status, PHP_EOL;
     exit($status);
+}
+
+function durableOperationIdentity(Site $site, string $operationId, string $root = PANELAVO_OPERATION_ROOT): array
+{
+    if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $operationId) !== 1) invalidBrokerRequest();
+    $account = function_exists('posix_getpwnam') ? posix_getpwnam($site->getUser()) : false;
+    $uid = is_array($account) ? (int) ($account['uid'] ?? -1) : -1;
+    if ($uid < 1) respond(['ok' => false, 'code' => 'BROKER_INTEGRITY_FAILED'], 1);
+    $siteKey = preg_replace('/[^A-Za-z0-9_-]/', '-', (string) $site->getId());
+    if (!is_string($siteKey) || $siteKey === '') $siteKey = hash('sha256', (string) $site->getId());
+    $directory = rtrim($root, '/') . '/' . $uid . '/' . $siteKey;
+    return [$directory, $directory . '/' . $operationId . '.json'];
+}
+
+function durableOperationProcessIdentity(): array
+{
+    $pid = getmypid();
+    $stat = @file_get_contents('/proc/' . $pid . '/stat');
+    $parts = is_string($stat) ? preg_split('/\s+/', trim($stat)) : [];
+    return ['pid' => $pid, 'processStart' => is_array($parts) ? (string) ($parts[21] ?? '') : '', 'bootId' => trim((string) @file_get_contents('/proc/sys/kernel/random/boot_id'))];
+}
+
+function durableOperationWrite(string $path, array $record): bool
+{
+    $encoded = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    if (!is_string($encoded)) return false;
+    $temporary = $path . '.tmp-' . bin2hex(random_bytes(6));
+    $handle = @fopen($temporary, 'x');
+    if ($handle === false) return false;
+    $written = fwrite($handle, $encoded) === strlen($encoded) && fflush($handle);
+    if ($written && function_exists('fsync')) $written = fsync($handle);
+    fclose($handle);
+    if (!$written || !@chmod($temporary, 0600) || !@rename($temporary, $path)) {
+        @unlink($temporary);
+        return false;
+    }
+    return true;
+}
+
+function durableOperationDigest(array $input): string
+{
+    $normalize = static function (mixed $value) use (&$normalize): mixed {
+        if (!is_array($value)) return $value;
+        if (array_is_list($value)) return array_map($normalize, $value);
+        ksort($value, SORT_STRING);
+        foreach ($value as $key => $item) $value[$key] = $normalize($item);
+        return $value;
+    };
+    return hash('sha256', json_encode($normalize($input), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+}
+
+function cleanupDurableOperations(string $directory, ?int $now = null): void
+{
+    $cutoff = ($now ?? time()) - 14 * 86400;
+    foreach (glob($directory . '/*.json') ?: [] as $path) {
+        if (is_link($path) || !is_file($path) || preg_match('/\/[0-9a-f-]{36}\.json$/', str_replace('\\', '/', $path)) !== 1) continue;
+        $record = json_decode((string) @file_get_contents($path), true);
+        if (!is_array($record) || ($record['status'] ?? '') !== 'completed') continue;
+        $completed = strtotime((string) ($record['completedAt'] ?? ''));
+        if ($completed !== false && $completed < $cutoff) @unlink($path);
+    }
+}
+
+function durableOperationIsRunning(array $record): bool
+{
+    $pid = (int) ($record['pid'] ?? 0);
+    if ($pid < 1 || !function_exists('posix_kill') || !@posix_kill($pid, 0)) return false;
+    $stat = @file_get_contents('/proc/' . $pid . '/stat');
+    $parts = is_string($stat) ? preg_split('/\s+/', trim($stat)) : [];
+    return is_array($parts)
+        && hash_equals((string) ($record['processStart'] ?? ''), (string) ($parts[21] ?? ''))
+        && hash_equals((string) ($record['bootId'] ?? ''), trim((string) @file_get_contents('/proc/sys/kernel/random/boot_id')));
+}
+
+function startDurableOperation(Site $site, User $actor, string $operationId, string $requestDigest): void
+{
+    global $panelavoDurableOperation;
+    [$directory, $path] = durableOperationIdentity($site, $operationId);
+    if (!is_dir($directory) && !@mkdir($directory, 0700, true) && !is_dir($directory)) respond(['ok' => false, 'code' => 'BROKER_INTEGRITY_FAILED', 'message' => 'The durable operation store is unavailable.'], 1);
+    @chmod(dirname(dirname($directory)), 0700); @chmod(dirname($directory), 0700); @chmod($directory, 0700);
+    cleanupDurableOperations($directory);
+    if (is_link($path) || (file_exists($path) && !is_file($path))) respond(['ok' => false, 'code' => 'BROKER_INTEGRITY_FAILED'], 1);
+    if (is_file($path)) {
+        $existing = json_decode((string) @file_get_contents($path), true);
+        if (!is_array($existing)
+            || !hash_equals((string) $actor->getId(), (string) ($existing['actorId'] ?? ''))
+            || !hash_equals($requestDigest, (string) ($existing['requestDigest'] ?? ''))) {
+            respond(['ok' => false, 'code' => 'OPERATION_ID_CONFLICT', 'message' => 'That operation id is already bound to a different request.']);
+        }
+        if (is_array($existing) && ($existing['status'] ?? '') === 'completed' && is_array($existing['result'] ?? null)) respond($existing['result'], (int) ($existing['exitStatus'] ?? 0));
+        $status = is_array($existing) && durableOperationIsRunning($existing) ? 'running' : 'unknown';
+        respond(['ok' => false, 'code' => $status === 'running' ? 'OPERATION_BUSY' : 'OPERATION_UNKNOWN', 'data' => ['operationId' => $operationId, 'siteId' => (string) $site->getId(), 'status' => $status]]);
+    }
+    $record = durableOperationProcessIdentity() + ['version' => 1, 'operationId' => $operationId, 'siteId' => (string) $site->getId(), 'actorId' => (string) $actor->getId(), 'requestDigest' => $requestDigest, 'status' => 'running', 'startedAt' => gmdate(DATE_ATOM)];
+    $handle = @fopen($path, 'x');
+    if ($handle === false) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
+    $encoded = json_encode($record, JSON_UNESCAPED_SLASHES);
+    $written = is_string($encoded) && fwrite($handle, $encoded) === strlen($encoded) && fflush($handle);
+    if ($written && function_exists('fsync')) $written = fsync($handle);
+    fclose($handle); @chmod($path, 0600);
+    if (!$written) respond(['ok' => false, 'code' => 'BROKER_INTEGRITY_FAILED', 'message' => 'The durable operation could not be registered.'], 1);
+    $panelavoDurableOperation = ['path' => $path, 'record' => $record];
+}
+
+function finishDurableOperation(array $result, int $exitStatus): void
+{
+    global $panelavoDurableOperation;
+    if (!is_array($panelavoDurableOperation ?? null)) return;
+    $record = $panelavoDurableOperation['record'];
+    $encoded = json_encode($result, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    if (!is_string($encoded) || strlen($encoded) > PANELAVO_OPERATION_MAX_RESULT_BYTES) $result = ['ok' => false, 'code' => 'OPERATION_RESULT_TOO_LARGE', 'message' => 'The operation finished, but its result exceeded the durable record limit.'];
+    $record['status'] = 'completed'; $record['completedAt'] = gmdate(DATE_ATOM); $record['exitStatus'] = $exitStatus; $record['result'] = $result;
+    durableOperationWrite((string) $panelavoDurableOperation['path'], $record);
+    $panelavoDurableOperation = null;
+}
+
+function durableOperationStatus(Site $site, User $actor, string $operationId): array
+{
+    [$directory, $path] = durableOperationIdentity($site, $operationId);
+    cleanupDurableOperations($directory);
+    $base = ['operationId' => $operationId, 'siteId' => (string) $site->getId()];
+    if (!is_file($path) || is_link($path)) return $base + ['status' => 'missing'];
+    $record = json_decode((string) @file_get_contents($path), true);
+    if (!is_array($record)
+        || !hash_equals($operationId, (string) ($record['operationId'] ?? ''))
+        || !hash_equals((string) $site->getId(), (string) ($record['siteId'] ?? ''))
+        || !hash_equals((string) $actor->getId(), (string) ($record['actorId'] ?? ''))) return $base + ['status' => 'missing'];
+    if (($record['status'] ?? '') === 'completed') return $base + ['status' => 'completed', 'result' => $record['result'] ?? null];
+    return $base + ['status' => durableOperationIsRunning($record) ? 'running' : 'unknown'];
+}
+
+function runDurableOperationSelfTest(): never
+{
+    global $panelavoDurableOperation;
+    $temporary = sys_get_temp_dir() . '/panelavo-operation-self-test-' . bin2hex(random_bytes(4));
+    if (!mkdir($temporary, 0700)) throw new RuntimeException('Durable operation self-test staging could not be created.');
+    $path = $temporary . '/operation.json';
+    try {
+        $record = durableOperationProcessIdentity() + ['operationId' => '11111111-1111-4111-8111-111111111111', 'siteId' => 'site-1', 'status' => 'running'];
+        if (!durableOperationWrite($path, $record)) throw new RuntimeException('A live operation record could not be written.');
+        if (function_exists('posix_kill') && !durableOperationIsRunning($record)) throw new RuntimeException('A live operation record was not recognized.');
+        $panelavoDurableOperation = ['path' => $path, 'record' => $record];
+        finishDurableOperation(['ok' => true, 'data' => ['value' => 1]], 0);
+        $completed = json_decode((string) file_get_contents($path), true);
+        if (!is_array($completed) || ($completed['status'] ?? '') !== 'completed' || ($completed['result']['data']['value'] ?? null) !== 1) throw new RuntimeException('A completed operation result was not persisted.');
+        $record['pid'] = 999999999;
+        if (durableOperationIsRunning($record)) throw new RuntimeException('A stale operation record was reported as running.');
+        if (!hash_equals(durableOperationDigest(['b' => 2, 'a' => ['y' => 2, 'x' => 1]]), durableOperationDigest(['a' => ['x' => 1, 'y' => 2], 'b' => 2]))) throw new RuntimeException('Canonical request digests are unstable.');
+        $oldCompleted = $temporary . '/22222222-2222-4222-8222-222222222222.json';
+        $oldUnknown = $temporary . '/33333333-3333-4333-8333-333333333333.json';
+        durableOperationWrite($oldCompleted, ['status' => 'completed', 'completedAt' => gmdate(DATE_ATOM, time() - 15 * 86400)]);
+        durableOperationWrite($oldUnknown, ['status' => 'running', 'startedAt' => gmdate(DATE_ATOM, time() - 15 * 86400)]);
+        cleanupDurableOperations($temporary);
+        if (is_file($oldCompleted) || !is_file($oldUnknown)) throw new RuntimeException('Durable operation retention removed unresolved evidence or retained expired results.');
+        echo "Durable operation record self-test passed.\n";
+    } finally {
+        deleteTree($temporary);
+    }
+    exit(0);
 }
 
 function publicUser(User $user): array
@@ -113,7 +293,35 @@ function publicSite(Site $site): array
         'status' => 'active',
         'createdAt' => $site->getCreatedAt()?->format(DATE_ATOM),
         'url' => 'https://' . $site->getDomainName(),
+        'certificate' => activeCertificate($site),
     ];
+}
+
+// Certificate::TYPE_SELF_SIGNED = 1, TYPE_LETS_ENCRYPT = 2, TYPE_IMPORTED = 3 —
+// exported as semantic strings so no consumer ever has to guess the numeric
+// mapping again.
+function certificateType(int $type): string
+{
+    return match ($type) {
+        1 => 'self-signed',
+        2 => 'lets-encrypt',
+        3 => 'imported',
+        default => (string) $type,
+    };
+}
+
+// The certificate Nginx serves for the site, from CloudPanel's own records, so
+// expiry is known for every website without probing it over the network.
+function activeCertificate(Site $site): ?array
+{
+    foreach ($site->getCertificates() as $cert) {
+        if (!$cert->getDefaultCertificate()) continue;
+        return [
+            'type' => certificateType((int) $cert->getType()),
+            'expiresAt' => $cert->getExpiresAt()?->format(DATE_ATOM),
+        ];
+    }
+    return null;
 }
 
 function authorizedSite($manager, User $user, string $domain): Site
@@ -162,78 +370,601 @@ function siteModel(Site $site): array
     return [$model, new $updater($model)];
 }
 
-function fileManagerBase(Site $site): string
+// --- Paths inside site homes --------------------------------------------------
+// A site user owns their home folder, so they can swap any entry in it for a
+// link to a system path at any moment. Root therefore:
+// - treats a folder in a home as the site's own (htdocs, backups, logs) only
+//   when nothing below the home is a link;
+// - opens a log file only when it is a regular file reached without links,
+//   and checks after opening that the opened file is the one the path names,
+//   so a link swapped in and back out meanwhile is caught;
+// - reads and writes the user's own files (.env, ~/.profile, the deploy key)
+//   as that user, so the kernel applies the user's own permissions.
+
+/** $home/$relative when it is a real folder with no link below $home. */
+function realDirectoryBelow(string $home, string $relative = ''): ?string
 {
-    $base = realpath('/home/' . $site->getUser());
-    if (!$base || !is_dir($base)) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
-    return $base;
+    $home = realpath($home);
+    if (!$home || !is_dir($home)) return null;
+    $relative = trim($relative, '/');
+    $path = $relative === '' ? $home : $home . '/' . $relative;
+    clearstatcache(true);
+    return realpath($path) === $path && is_dir($path) ? $path : null;
 }
 
-function safeFileManagerPath(string $base, string $relative, bool $mustExist = true): string
+/**
+ * Lists, reads and clears a website's logs as the site user, so root never
+ * opens a file in a folder the site user controls. A name is a file or
+ * folder/file in ~/logs, or ".pm2/<file>" for ~/.pm2/logs; links and names
+ * starting with a dot are refused. A read returns at most 512 KiB: the newest
+ * part by default, or from a byte offset. A follow read continues from the
+ * previous end and jumps to the newest part when it falls too far behind.
+ * Other partial reads start at a line. No read ends inside a UTF-8 character.
+ * When the file was replaced (another inode) or shrank, the read starts again
+ * from the newest part and says so (reset). Exit 2: no such log; exit 3: the
+ * site user may not read or change it.
+ */
+const SITE_LOGS_SCRIPT = <<<'PHP'
+$home = (string) ($argv[1] ?? '');
+$mode = (string) ($argv[2] ?? '');
+$request = json_decode((string) stream_get_contents(STDIN), true);
+if (!is_array($request) || $home === '') exit(2);
+$kind = static fn(string $path): int => is_array($stat = @lstat($path)) ? $stat['mode'] & 0170000 : 0;
+$valid = static fn(string $part): bool => $part !== '' && $part[0] !== '.' && strlen($part) <= 255
+    && !str_contains($part, "\0") && preg_match('//u', $part) === 1;
+$roots = ['' => $home . '/logs', '.pm2/' => $home . '/.pm2/logs'];
+$ready = static fn(string $prefix): bool => $kind($roots[$prefix]) === 0040000
+    && ($prefix === '' || $kind($home . '/.pm2') === 0040000);
+$flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE;
+if ($mode === 'list') {
+    $files = [];
+    $add = static function (string $name, string $path) use (&$files): void {
+        $stat = @lstat($path);
+        if (count($files) >= 500 || !is_array($stat) || ($stat['mode'] & 0170000) !== 0100000) return;
+        $files[] = ['name' => $name, 'size' => (int) $stat['size'], 'modified' => (int) $stat['mtime'], 'readable' => is_readable($path)];
+    };
+    $folders = [];
+    if ($ready('')) {
+        foreach (@scandir($roots['']) ?: [] as $entry) {
+            if (!$valid($entry)) continue;
+            $type = $kind($roots[''] . '/' . $entry);
+            if ($type === 0100000) $add($entry, $roots[''] . '/' . $entry);
+            elseif ($type === 0040000) $folders[] = $entry;
+        }
+    }
+    foreach ($folders as $folder) {
+        foreach (@scandir($roots[''] . '/' . $folder) ?: [] as $entry) {
+            if ($valid($entry)) $add($folder . '/' . $entry, $roots[''] . '/' . $folder . '/' . $entry);
+        }
+    }
+    if ($ready('.pm2/')) {
+        foreach (@scandir($roots['.pm2/']) ?: [] as $entry) {
+            if ($valid($entry)) $add('.pm2/' . $entry, $roots['.pm2/'] . '/' . $entry);
+        }
+    }
+    echo json_encode(['files' => $files], $flags);
+    exit(0);
+}
+$name = (string) ($request['name'] ?? '');
+$prefix = str_starts_with($name, '.pm2/') ? '.pm2/' : '';
+$parts = explode('/', substr($name, strlen($prefix)));
+if (!in_array($mode, ['read', 'clear'], true) || count($parts) > ($prefix === '' ? 2 : 1) || !$ready($prefix)) exit(2);
+foreach ($parts as $part) {
+    if (!$valid($part)) exit(2);
+}
+$path = $roots[$prefix] . '/' . implode('/', $parts);
+if ((count($parts) === 2 && $kind($roots[$prefix] . '/' . $parts[0]) !== 0040000) || $kind($path) !== 0100000) exit(2);
+$handle = @fopen($path, $mode === 'clear' ? 'r+n' : 'rn');
+if (!$handle) exit(3);
+$stat = fstat($handle);
+if (!is_array($stat) || ($stat['mode'] & 0170000) !== 0100000) exit(2);
+if ($mode === 'clear') {
+    if (!ftruncate($handle, 0)) exit(3);
+    echo json_encode(['name' => $name, 'cleared' => true], $flags);
+    exit(0);
+}
+$size = (int) $stat['size'];
+$limit = is_int($request['limit'] ?? null) ? max(1, min(524288, $request['limit'])) : 524288;
+$offset = is_int($request['offset'] ?? null) && $request['offset'] >= 0 ? $request['offset'] : null;
+$reset = $offset !== null && ($offset > $size || (is_int($request['inode'] ?? null) && $request['inode'] !== (int) $stat['ino']));
+$follow = !empty($request['follow']) && $offset !== null && !$reset;
+$skipped = $follow && $size - $offset > $limit;
+$start = $offset === null || $reset || $skipped ? max(0, $size - $limit) : $offset;
+$bytes = '';
+if ($size > $start && fseek($handle, $start) === 0) $bytes = (string) stream_get_contents($handle, min($limit, $size - $start));
+if ($start > 0 && (!$follow || $skipped)) {
+    $newline = strpos($bytes, "\n");
+    if ($newline !== false && $newline + 1 < strlen($bytes)) {
+        $drop = $newline + 1;
+    } else {
+        $drop = 0;
+        while ($drop < 3 && $drop < strlen($bytes) && (ord($bytes[$drop]) & 0xC0) === 0x80) $drop++;
+    }
+    $bytes = (string) substr($bytes, $drop);
+    $start += $drop;
+}
+$length = strlen($bytes);
+for ($back = 1; $back <= min(3, $length); $back++) {
+    $byte = ord($bytes[$length - $back]);
+    if ($byte < 0x80) break;
+    if ($byte >= 0xC0) {
+        if (($byte >= 0xF0 ? 4 : ($byte >= 0xE0 ? 3 : 2)) > $back) $bytes = substr($bytes, 0, $length - $back);
+        break;
+    }
+}
+echo json_encode([
+    'name' => $name,
+    'size' => $size,
+    'modified' => (int) $stat['mtime'],
+    'inode' => (int) $stat['ino'],
+    'start' => $start,
+    'end' => $start + strlen($bytes),
+    'content' => $bytes,
+    'truncated' => $start > 0,
+    'reset' => $reset,
+    'skipped' => $skipped,
+], $flags);
+PHP;
+
+/** Runs SITE_LOGS_SCRIPT as $user (null: the bridge itself, for self-tests). */
+function runSiteLogsScript(?string $user, string $home, string $mode, array $request = []): array
+{
+    $result = runAsAccount($user, $home, [PHP_BINARY, '-n', '-r', SITE_LOGS_SCRIPT, '--', $home, $mode], (string) json_encode($request, JSON_UNESCAPED_SLASHES), 60, 4194304);
+    $data = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    return is_array($data) ? ['code' => 0, 'data' => $data] : ['code' => $result['code'] ?: 1, 'data' => null];
+}
+
+/** A website's log listing, or one log's read or clear result, as the site user. */
+function siteLogs(Site $site, string $mode, array $request = []): array
+{
+    $home = realSiteDirectory($site);
+    $result = $home === null ? ['code' => 1, 'data' => null] : runSiteLogsScript((string) $site->getUser(), $home, $mode, $request);
+    if ($result['data'] !== null) return $result['data'];
+    if ($mode === 'list') return ['files' => [], 'error' => 'The log folders could not be listed as the site user.'];
+    respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => match ($result['code']) {
+        2 => 'That log no longer exists. Refresh the list of logs.',
+        3 => $mode === 'clear'
+            ? 'The site user may not change this log, so it cannot be cleared here. CloudPanel rotates it daily.'
+            : 'The site user may not read this log.',
+        default => $mode === 'clear' ? 'The log could not be cleared.' : 'The log could not be read.',
+    }]);
+}
+
+/**
+ * Wraps a command so it runs only when the folder it starts in is
+ * $directory itself. Start it with $directory as its working directory
+ * and name that folder "." in the command: a process keeps the folder it
+ * started in whatever later happens to its path, so a link swapped in for
+ * part of the path cannot redirect the command.
+ */
+function pinnedToDirectory(string $directory, array $command): array
+{
+    return array_merge([
+        '/bin/sh', '-c',
+        '[ "$(pwd -P)" = "$1" ] || { echo "The folder moved while the command was starting." >&2; exit 97; }; shift; exec "$@"',
+        'sh', $directory,
+    ], $command);
+}
+
+/** The site user's folder at $relative below their home, when it is real. */
+function realSiteDirectory(Site $site, string $relative = ''): ?string
+{
+    $user = (string) $site->getUser();
+    if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user) !== 1) return null;
+    return realDirectoryBelow('/home/' . $user, $relative);
+}
+
+/**
+ * Reads files as the site user. Each result is null when the path is missing
+ * or not a regular file, false when it is larger than $limit bytes or the user
+ * may not read it, and the content otherwise.
+ */
+function readFilesAsSiteUser(Site $site, array $paths, int $limit = 262144): array
+{
+    if (!$paths) return [];
+    $home = realSiteDirectory($site);
+    if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $paths = array_values($paths);
+    $read = '$limit = (int) $argv[1]; $out = [];'
+        . 'foreach (array_slice($argv, 2) as $path) {'
+        . ' if (!is_file($path)) { $out[] = null; continue; }'
+        . ' $size = @filesize($path);'
+        . ' $data = is_int($size) && $size <= $limit ? @file_get_contents($path, false, null, 0, $limit) : false;'
+        . ' $out[] = is_string($data) ? base64_encode($data) : false;'
+        . '}'
+        . 'echo json_encode($out, JSON_UNESCAPED_SLASHES);';
+    $result = runSiteCommand(
+        $site,
+        array_merge([PHP_BINARY, '-n', '-r', $read, '--', (string) $limit], $paths),
+        30,
+        false,
+        [],
+        $home,
+        outputLimit: count($paths) * (intdiv($limit + 2, 3) * 4 + 8) + 64,
+    );
+    $decoded = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    if (!is_array($decoded) || count($decoded) !== count($paths)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Website files could not be read as the site user.']);
+    }
+    return array_map(static fn($item) => is_string($item) ? (string) base64_decode($item, true) : $item, $decoded);
+}
+
+/** Writes a file as the site user, then sets its mode where the user may. */
+function writeFileAsSiteUser(Site $site, string $path, string $content, int $mode): bool
+{
+    $home = realSiteDirectory($site);
+    if (!$home) return false;
+    $write = '$data = stream_get_contents(STDIN);'
+        . 'if (!is_string($data) || @file_put_contents($argv[1], $data) === false) exit(1);'
+        . '@chmod($argv[1], octdec($argv[2]));';
+    $result = runSiteCommand($site, [PHP_BINARY, '-n', '-r', $write, '--', $path, decoct($mode)], 30, false, [], $home, stdin: $content);
+    return $result['code'] === 0;
+}
+
+/** Runs a short command as the site user from their home; true when it succeeds. */
+function siteUserRun(Site $site, array $command, int $timeout = 120): bool
+{
+    $home = realSiteDirectory($site);
+    return $home !== null && runSiteCommand($site, $command, $timeout, false, [], $home)['code'] === 0;
+}
+
+/** Deletes paths as the site user, so root never walks or follows anything there. */
+function removeAsSiteUser(Site $site, string ...$paths): bool
+{
+    return siteUserRun($site, array_merge(['/usr/bin/rm', '-rf', '--'], $paths), 900);
+}
+
+/** Size and SHA-256 of a regular file, read as the site user. */
+function siteFileDigest(Site $site, string $path): ?array
+{
+    $home = realSiteDirectory($site);
+    if (!$home) return null;
+    $script = '$p = $argv[1]; if (is_link($p) || !is_file($p)) exit(2);'
+        . 'echo json_encode(["bytes" => filesize($p), "sha256" => hash_file("sha256", $p)]);';
+    $result = runSiteCommand($site, [PHP_BINARY, '-n', '-r', $script, '--', $path], 900, false, [], $home);
+    $digest = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    return is_array($digest) && is_int($digest['bytes'] ?? null) && is_string($digest['sha256'] ?? null) ? $digest : null;
+}
+
+/**
+ * Runs a root command whose working folder is pinned to $directory, a real
+ * folder; the command must work on names relative to it. Refused (97) when
+ * the folder is not real or moved while the command started.
+ */
+function runPinnedAsRoot(Site $site, string $directory, array $command, int $timeout = 900): array
+{
+    if (realpath($directory) !== $directory) {
+        return ['code' => 97, 'timedOut' => false, 'stdout' => '', 'stderr' => 'The folder is not a real folder.'];
+    }
+    return runSiteCommand($site, pinnedToDirectory($directory, $command), $timeout, true, [], $directory);
+}
+
+// --- File Manager ------------------------------------------------------------
+// Every File Manager action runs as the site user in one short PHP process, so
+// the kernel applies that user's own permissions: a link anywhere in the home,
+// including the item an action names, can never point root at a system file.
+// Root only validates the request and relays the listing or file content.
+
+const FILE_MANAGER_READ_LIMIT = 5 * 1024 * 1024;
+
+// Run as the site user with: home action path [name] [extra]. Exit codes:
+// 2 invalid request, 3 not permitted, 4 archive tool failed, 5 partly deleted,
+// 6 unsafe archive, 7 too large to open. Mutations print the folder listing.
+const FILE_MANAGER_SCRIPT = <<<'PHP'
+ini_set('display_errors', 'stderr');
+error_reporting(E_ALL);
+
+function within(string $home, string $real): bool
+{
+    return $real === $home || str_starts_with($real, $home . '/');
+}
+
+function present(string $path): bool
+{
+    return file_exists($path) || is_link($path);
+}
+
+/** The real path of an existing item named relative to the home. */
+function existing(string $home, string $relative): string
 {
     $relative = trim(str_replace('\\', '/', $relative), '/');
-    if ($relative === '') return $base;
+    if ($relative === '') return $home;
     foreach (explode('/', $relative) as $part) {
-        if ($part === '' || $part === '.' || $part === '..') respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+        if ($part === '' || $part === '.' || $part === '..') exit(2);
     }
-    $path = $base . '/' . $relative;
-    if ($mustExist) {
-        $real = realpath($path);
-        if (!$real || ($real !== $base && !str_starts_with($real, $base . '/'))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-        return $real;
-    }
-    $parent = realpath(dirname($path));
-    if (!$parent || ($parent !== $base && !str_starts_with($parent, $base . '/'))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    $real = realpath($home . '/' . $relative);
+    if ($real === false || !within($home, $real)) exit(2);
+    return $real;
+}
+
+function folder(string $home, string $relative): string
+{
+    $path = existing($home, $relative);
+    if (!is_dir($path)) exit(2);
     return $path;
 }
 
-function fileManagerListing(Site $site, ?string $relative = null): array
+/** $folder/$name for a plain name. The item itself is never resolved. */
+function child(string $folder, string $name): string
 {
-    $base = fileManagerBase($site);
-    $relative ??= 'htdocs/' . configuredSiteRootDirectory($site);
-    $directory = safeFileManagerPath($base, $relative);
-    if (!is_dir($directory)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    if ($name === '' || $name === '.' || $name === '..' || str_contains($name, '/')) exit(2);
+    return $folder . '/' . $name;
+}
+
+/** An existing item: its folder is resolved, a link it names is not followed. */
+function item(string $home, string $relative): string
+{
+    $relative = trim(str_replace('\\', '/', $relative), '/');
+    $slash = strrpos($relative, '/');
+    $path = child(
+        folder($home, $slash === false ? '' : substr($relative, 0, $slash)),
+        $slash === false ? $relative : substr($relative, $slash + 1),
+    );
+    if (!present($path)) exit(2);
+    return $path;
+}
+
+/** Creates the missing folders of $relative below the home, never through a link. */
+function makeFolders(string $home, string $relative): string
+{
+    $relative = trim(str_replace('\\', '/', $relative), '/');
+    if ($relative === '') return $home;
+    $path = $home;
+    foreach (explode('/', $relative) as $part) {
+        if ($part === '' || $part === '.' || $part === '..') exit(2);
+        $path .= '/' . $part;
+        if (is_link($path) || (file_exists($path) && !is_dir($path))) exit(2);
+        if (!is_dir($path) && !@mkdir($path, 0770)) exit(3);
+    }
+    $real = realpath($path);
+    if ($real === false || !within($home, $real)) exit(2);
+    return $real;
+}
+
+function listing(string $home, string $relative): void
+{
+    $directory = folder($home, $relative);
+    $names = @scandir($directory);
+    if ($names === false) exit(3);
     $items = [];
-    foreach (scandir($directory) ?: [] as $name) {
+    foreach ($names as $name) {
         if ($name === '.' || $name === '..') continue;
         $path = $directory . '/' . $name;
         $items[] = [
             'name' => $name,
             'type' => is_dir($path) ? 'directory' : 'file',
-            'size' => is_file($path) ? (filesize($path) ?: 0) : 0,
-            'modified' => gmdate(DATE_ATOM, filemtime($path) ?: time()),
-            'permissions' => substr(sprintf('%o', fileperms($path)), -4),
+            'size' => is_file($path) ? (int) @filesize($path) : 0,
+            'modified' => gmdate(DATE_ATOM, @filemtime($path) ?: time()),
+            'permissions' => substr(sprintf('%o', (int) @fileperms($path)), -4),
         ];
     }
     usort($items, fn($a, $b) => $a['type'] === $b['type'] ? strcasecmp($a['name'], $b['name']) : ($a['type'] === 'directory' ? -1 : 1));
-    return ['path' => $base, 'relativePath' => trim($relative, '/'), 'items' => $items];
+    echo json_encode(
+        ['path' => $home, 'relativePath' => trim($relative, '/'), 'items' => $items],
+        JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE,
+    );
 }
 
-// Creates (and owns as the site user) every missing directory level of a
-// validated relative path, so uploads and extractions can target folders that
-// do not exist yet. Symlinked levels are rejected and the final path is
-// re-verified against the base after creation.
-function ensureFileManagerDirectory(Site $site, string $base, string $relative): string
+/** Copies an item. Links are copied as links, never followed. */
+function copyItem(string $from, string $to): bool
 {
-    $relative = trim(str_replace('\\', '/', $relative), '/');
-    if ($relative === '') return $base;
-    $parts = explode('/', $relative);
-    foreach ($parts as $part) {
-        if ($part === '' || $part === '.' || $part === '..') respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    if (is_link($from)) {
+        $target = readlink($from);
+        return $target !== false && @symlink($target, $to);
     }
-    $path = $base;
-    foreach ($parts as $part) {
-        $path .= '/' . $part;
-        if (is_link($path) || (file_exists($path) && !is_dir($path))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-        if (!is_dir($path)) {
-            if (!mkdir($path, 0770)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            chown($path, $site->getUser());
-            chgrp($path, $site->getUser());
+    if (is_file($from)) return @copy($from, $to);
+    if (!is_dir($from) || !@mkdir($to, 0700)) return false;
+    $names = @scandir($from);
+    if ($names === false) return false;
+    foreach ($names as $name) {
+        if ($name !== '.' && $name !== '..' && !copyItem($from . '/' . $name, $to . '/' . $name)) return false;
+    }
+    return @chmod($to, (fileperms($from) & 0777) & ~umask());
+}
+
+/** Deletes an item without following links. */
+function removeItem(string $path): bool
+{
+    if (is_link($path) || !is_dir($path)) return @unlink($path);
+    $names = @scandir($path);
+    if ($names === false) return false;
+    $removed = true;
+    foreach ($names as $name) {
+        if ($name !== '.' && $name !== '..') $removed = removeItem($path . '/' . $name) && $removed;
+    }
+    return $removed && @rmdir($path);
+}
+
+function writeInput(string $path): bool
+{
+    $output = @fopen($path, 'w');
+    if (!$output) return false;
+    $copied = stream_copy_to_stream(STDIN, $output);
+    return fclose($output) && $copied !== false;
+}
+
+/** Runs an archive tool and returns its exit status and output. */
+function tool(array $command, string $directory): array
+{
+    if (!is_executable($command[0])) exit(4);
+    $process = proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $directory);
+    if (!is_resource($process)) exit(4);
+    $output = (string) stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    return [proc_close($process), $output];
+}
+
+$home = (string) ($argv[1] ?? '');
+$action = (string) ($argv[2] ?? '');
+$relative = (string) ($argv[3] ?? '');
+$name = (string) ($argv[4] ?? '');
+$extra = (string) ($argv[5] ?? '');
+if ($home === '' || realpath($home) !== $home || !is_dir($home)) exit(2);
+
+if ($action === 'list') {
+    listing($home, $relative);
+    exit(0);
+}
+if ($action === 'read') {
+    $path = existing($home, $relative);
+    $limit = (int) $name;
+    if (!is_file($path)) exit(2);
+    if (filesize($path) > $limit) exit(7);
+    $input = @fopen($path, 'rn');
+    if (!$input) exit(3);
+    stream_copy_to_stream($input, STDOUT, $limit + 1);
+    exit(0);
+}
+if ($action === 'paste') {
+    $directory = folder($home, $relative);
+    $source = item($home, $name);
+    $destination = child($directory, substr($source, strrpos($source, '/') + 1));
+    if (present($destination) || str_starts_with($destination . '/', $source . '/')) exit(2);
+    if ($extra === 'cut') {
+        if (!@rename($source, $destination)) exit(3);
+    } elseif (!copyItem($source, $destination)) {
+        if (present($destination)) removeItem($destination);
+        exit(3);
+    }
+    listing($home, $relative);
+    exit(0);
+}
+
+$directory = folder($home, $relative);
+$path = child($directory, $name);
+switch ($action) {
+    case 'new-file':
+        if (present($path)) exit(2);
+        $handle = @fopen($path, 'x');
+        if (!$handle) exit(3);
+        fclose($handle);
+        break;
+    case 'new-folder':
+        if (present($path)) exit(2);
+        if (!@mkdir($path, 0770)) exit(3);
+        break;
+    case 'upload':
+        if (is_dir($path)) exit(2);
+        if (!writeInput($path)) exit(3);
+        break;
+    case 'save-file':
+        if (!is_file($path)) exit(2);
+        if (!writeInput($path)) exit(3);
+        break;
+    case 'rename':
+        $destination = child($directory, $extra);
+        if (!present($path) || present($destination)) exit(2);
+        if (!@rename($path, $destination)) exit(3);
+        break;
+    case 'duplicate':
+        $extension = pathinfo($name, PATHINFO_EXTENSION);
+        $destination = child($directory, pathinfo($name, PATHINFO_FILENAME) . '-copy' . ($extension !== '' ? '.' . $extension : ''));
+        if (!present($path) || is_dir($path) || present($destination)) exit(2);
+        if (!@copy($path, $destination)) exit(3);
+        break;
+    case 'chmod':
+        if (!present($path) || preg_match('/^[0-7]{3,4}$/', $extra) !== 1) exit(2);
+        if (!@chmod($path, octdec($extra))) exit(3);
+        break;
+    case 'delete':
+        if (!present($path)) exit(2);
+        if (!removeItem($path)) exit(5);
+        break;
+    case 'compress':
+        if (!present($path) || preg_match('/^.+\.(zip|7z|rar|tar\.gz|tgz)$/i', $extra) !== 1) exit(2);
+        $destination = child($directory, $extra);
+        if (present($destination)) exit(2);
+        $type = preg_match('/\.(tar\.gz|tgz)$/i', $extra) ? 'tar.gz' : strtolower(pathinfo($extra, PATHINFO_EXTENSION));
+        $command = match ($type) {
+            'zip' => ['/usr/bin/zip', '-r', '-q', $destination, $name],
+            '7z' => ['/usr/bin/7z', 'a', $destination, $name],
+            'rar' => ['/usr/bin/rar', 'a', $destination, $name],
+            default => ['/usr/bin/tar', 'czf', $destination, '--', $name],
+        };
+        if (tool($command, $directory)[0] !== 0) exit(4);
+        break;
+    case 'extract':
+        if (!is_file($path)) exit(2);
+        $type = preg_match('/\.(tar\.gz|tgz)$/i', $name) ? 'tar.gz' : strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if (!in_array($type, ['zip', '7z', 'rar', 'tar.gz'], true)) exit(2);
+        $target = makeFolders($home, $extra);
+        if ($type === 'tar.gz') {
+            // Paths and entry types are checked first: absolute or parent
+            // paths, links and special files are refused.
+            [$listed, $names] = tool(['/usr/bin/tar', 'tzf', $path], $directory);
+            [$described, $details] = tool(['/usr/bin/tar', 'tvzf', $path], $directory);
+            if ($listed !== 0 || $described !== 0) exit(4);
+            foreach (preg_split('/\R/', trim($names)) ?: [] as $entry) {
+                $entry = str_replace('\\', '/', $entry);
+                if (str_starts_with($entry, '/') || in_array('..', explode('/', trim($entry, '/')), true)) exit(6);
+            }
+            foreach (preg_split('/\R/', trim($details)) ?: [] as $entry) {
+                if ($entry !== '' && !in_array($entry[0], ['-', 'd'], true)) exit(6);
+            }
+            $command = ['/usr/bin/tar', 'xzf', $path, '--no-same-owner', '--no-same-permissions', '-C', $target];
+        } else {
+            $command = match ($type) {
+                'zip' => ['/usr/bin/unzip', '-q', '-o', $path, '-d', $target],
+                '7z' => ['/usr/bin/7z', 'x', '-y', '-o' . $target, $path],
+                default => ['/usr/bin/unrar', 'x', '-y', $path, $target . '/'],
+            };
         }
+        if (tool($command, $directory)[0] !== 0) exit(4);
+        break;
+    default:
+        exit(2);
+}
+listing($home, $relative);
+PHP;
+
+/**
+ * Runs one File Manager action as the site user. Returns the file content for
+ * read and the folder listing otherwise; responds with an error on failure.
+ */
+function runFileManager(Site $site, string $action, array $args, ?string $stdin = null): array|string
+{
+    $home = realSiteDirectory($site);
+    if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $args = array_map('strval', $args);
+    foreach ($args as $value) {
+        if (strlen($value) > 4096 || str_contains($value, "\0")) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     }
-    $real = realpath($path);
-    if (!$real || ($real !== $base && !str_starts_with($real, $base . '/'))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    return $real;
+    $read = $action === 'read';
+    $result = runSiteCommand(
+        $site,
+        array_merge([PHP_BINARY, '-n', '-r', FILE_MANAGER_SCRIPT, '--', $home, $action], $args),
+        600,
+        false,
+        [],
+        $home,
+        $stdin,
+        $read ? FILE_MANAGER_READ_LIMIT + 1 : 64 * 1024 * 1024,
+    );
+    if ($result['timedOut']) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The file operation took too long and was stopped.']);
+    }
+    $failure = [
+        3 => 'The site user does not have permission to do that.',
+        4 => 'The archive tool failed. Check that the archive is valid and the tool is installed.',
+        5 => 'Some items could not be deleted with the site user\'s permissions.',
+        6 => 'The archive contains links, special files or paths outside the destination folder.',
+    ][$result['code']] ?? null;
+    if ($failure !== null) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => $failure]);
+    if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    if ($read) {
+        if (strlen($result['stdout']) > FILE_MANAGER_READ_LIMIT) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+        return $result['stdout'];
+    }
+    $listing = json_decode($result['stdout'], true);
+    if (!is_array($listing) || !is_array($listing['items'] ?? null)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The folder listing could not be read.']);
+    }
+    return $listing;
+}
+
+function fileManagerListing(Site $site, ?string $relative = null): array
+{
+    return runFileManager($site, 'list', [$relative ?? 'htdocs/' . configuredSiteRootDirectory($site)]);
 }
 
 function deleteTree(string $path): void
@@ -242,14 +973,6 @@ function deleteTree(string $path): void
     foreach (scandir($path) ?: [] as $name) if ($name !== '.' && $name !== '..') deleteTree($path . '/' . $name);
     rmdir($path);
 }
-
-function copyTree(string $source, string $destination): void
-{
-    if (is_link($source) || is_file($source)) { if (!copy($source, $destination)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']); return; }
-    if (!mkdir($destination, fileperms($source) & 0777)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    foreach (scandir($source) ?: [] as $name) if ($name !== '.' && $name !== '..') copyTree($source . '/' . $name, $destination . '/' . $name);
-}
-
 
 
 // --- Environment management ---------------------------------------------------
@@ -334,9 +1057,9 @@ function siteProfilePath(Site $site): string
     return '/home/' . $site->getUser() . '/.profile';
 }
 
-function readSiteProfileEnv(Site $site): array
+/** Variables in the managed export block of a profile's content. */
+function profileEnvEntries(string $content): array
 {
-    $content = (string) @file_get_contents(siteProfilePath($site), false, null, 0, 262144);
     $inside = false;
     $block = [];
     foreach (preg_split('/\R/', $content) ?: [] as $line) {
@@ -349,11 +1072,17 @@ function readSiteProfileEnv(Site $site): array
 
 // Replaces the managed export block (creating ~/.profile when missing) so a
 // login shell — SSH, the panel terminal, cron — sees the same variables as
-// the synced .env. Everything outside the markers is preserved verbatim.
+// the synced .env. Everything outside the markers is preserved verbatim. The
+// profile is the site user's own file, so it is read and written as them.
 function writeSiteProfileEnv(Site $site, array $entries): void
 {
     $path = siteProfilePath($site);
-    $content = (string) @file_get_contents($path, false, null, 0, 262144);
+    $content = readFilesAsSiteUser($site, [$path])[0];
+    // Never rewrite a profile that could not be read whole.
+    if ($content === false) {
+        respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The site user\'s ~/.profile is too large or unreadable to update.']);
+    }
+    $content = (string) $content;
     $kept = [];
     $inside = false;
     foreach ($content === '' ? [] : (preg_split('/\R/', $content) ?: []) as $line) {
@@ -368,29 +1097,30 @@ function writeSiteProfileEnv(Site $site, array $entries): void
     }
     $block[] = PANELAVO_PROFILE_END;
     $next = ($kept ? implode("\n", $kept) . "\n\n" : '') . implode("\n", $block) . "\n";
-    if (@file_put_contents($path, $next) === false) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    @chmod($path, 0644);
-    @chown($path, $site->getUser());
-    @chgrp($path, $site->getUser());
+    if (!writeFileAsSiteUser($site, $path, $next, 0644)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
 }
 
 function envSection(Site $site): array
 {
     $root = siteRootPath($site);
+    // One read as the site user: the dotenv files, then ~/.profile.
+    $contents = readFilesAsSiteUser($site, array_merge(
+        array_map(static fn(string $name): string => $root . '/' . $name, PANELAVO_ENV_FILES),
+        [siteProfilePath($site)],
+    ));
     $files = [];
-    foreach (PANELAVO_ENV_FILES as $name) {
-        $path = $root . '/' . $name;
-        $exists = is_file($path);
+    foreach (PANELAVO_ENV_FILES as $index => $name) {
         $entries = [];
-        if ($exists && filesize($path) <= 262144) {
-            foreach (parseEnvContent((string) @file_get_contents($path)) as $key => $value) {
-                $entries[] = ['key' => $key, 'value' => $value];
-            }
+        foreach (is_string($contents[$index]) ? parseEnvContent($contents[$index]) : [] as $key => $value) {
+            $entries[] = ['key' => $key, 'value' => $value];
         }
-        $files[] = ['name' => $name, 'exists' => $exists, 'entries' => $entries];
+        $files[] = ['name' => $name, 'exists' => $contents[$index] !== null, 'entries' => $entries];
     }
     $profile = [];
-    foreach (readSiteProfileEnv($site) as $key => $value) $profile[] = ['key' => $key, 'value' => $value];
+    $profileContent = $contents[count(PANELAVO_ENV_FILES)];
+    foreach (profileEnvEntries(is_string($profileContent) ? $profileContent : '') as $key => $value) {
+        $profile[] = ['key' => $key, 'value' => $value];
+    }
     return ['path' => $root, 'files' => $files, 'userEnv' => $profile, 'profilePath' => siteProfilePath($site)];
 }
 
@@ -398,14 +1128,13 @@ function envSection(Site $site): array
 // never parse .env still start with their configured environment. Keys are
 // restricted to the shape runSiteCommand accepts; oversized or unusual
 // entries are skipped rather than failing the launch, and reserved process
-// variables are never overridden.
-function dotenvOperationEnv(string $root): array
+// variables are never overridden. The file is read as the site user.
+function dotenvOperationEnv(Site $site, string $root): array
 {
-    $path = $root . '/.env';
-    if (!is_file($path) || filesize($path) > 262144) return [];
+    $content = readFilesAsSiteUser($site, [$root . '/.env'])[0];
     $reserved = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'IFS', 'ENV', 'BASH_ENV'];
     $env = [];
-    foreach (parseEnvContent((string) @file_get_contents($path)) as $key => $value) {
+    foreach (is_string($content) ? parseEnvContent($content) : [] as $key => $value) {
         if (!preg_match('/^[A-Z_][A-Z0-9_]{0,63}$/', $key)) continue;
         if (in_array($key, $reserved, true) || str_starts_with($key, 'LD_')) continue;
         if (strlen($value) > 500 || str_contains($value, "\0")) continue;
@@ -428,30 +1157,604 @@ const PANELAVO_BACKUP_RETENTION = 10;
 
 function backupsBase(Site $site): string
 {
-    $base = '/home/' . $site->getUser() . '/backups';
-    if (!is_dir($base)) {
-        if (!mkdir($base, 0750, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-        chown($base, $site->getUser());
-        chgrp($base, $site->getUser());
+    $home = realSiteDirectory($site);
+    if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    if (!file_exists($home . '/backups') && !is_link($home . '/backups')) {
+        // Created by the site user, who owns the snapshots kept in it.
+        runSiteCommand($site, ['/usr/bin/mkdir', '-m', '0750', '--', $home . '/backups'], 30, false, [], $home);
     }
-    $real = realpath($base);
-    if (!$real) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    $real = realSiteDirectory($site, 'backups');
+    if (!$real) respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The backups folder must be a real folder in the site user\'s home, not a link.']);
     return $real;
 }
 
-function readBackupManifest(string $dir): ?array
+/** A string from a manifest or journal the site user controls; anything else reads as $default. */
+function backupText(mixed $value, string $default = ''): string
 {
-    $data = json_decode((string) @file_get_contents($dir . '/manifest.json'), true);
-    return is_array($data) ? $data : null;
+    return is_scalar($value) ? (string) $value : $default;
 }
 
-function safeBackupDir(Site $site, string $id): string
+function restoreJournalUnresolved(mixed $journal): bool
 {
-    if (!preg_match('/^[A-Za-z0-9-]{1,64}$/', $id)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    return is_array($journal) && in_array(backupText($journal['state'] ?? ''), ['restoring', 'recovering', 'recovery-failed'], true);
+}
+
+// Everything in the backups folder belongs to the site user, so root never
+// touches it: listing, checksums, writing records, moving and deleting
+// snapshots all run in this short PHP process as the site user. Run with:
+// <backups folder> <action> [args]. Exit codes: 2 invalid request, 3 failed,
+// 5 partly deleted, 10-15 restore-tree steps (see exactRestoreFiles).
+const BACKUP_SCRIPT = <<<'PHP'
+ini_set('display_errors', 'stderr');
+error_reporting(E_ALL);
+
+function kind(string $path): int
+{
+    $stat = @lstat($path);
+    return is_array($stat) ? $stat['mode'] & 0170000 : 0;
+}
+
+function plainName(string $name): string
+{
+    if ($name === '' || $name === '.' || $name === '..' || strlen($name) > 255 || str_contains($name, '/')) exit(2);
+    return $name;
+}
+
+/** A snapshot folder directly in the backups folder, never a link. */
+function snapshot(string $base, string $name): string
+{
+    $path = $base . '/' . plainName($name);
+    if (kind($path) !== 0040000) exit(2);
+    return $path;
+}
+
+/** A payload path in a snapshot, or '' when its databases folder is not a real folder. */
+function payload(string $directory, string $relative): string
+{
+    if (preg_match('#^(files\.tar\.gz|databases/[A-Za-z0-9_-]{1,64}\.sql\.gz)$#', $relative) !== 1) exit(2);
+    if (str_contains($relative, '/') && kind($directory . '/databases') !== 0040000) return '';
+    return $directory . '/' . $relative;
+}
+
+function record(string $path): ?array
+{
+    if (kind($path) !== 0100000 || (int) @filesize($path) > 1048576) return null;
+    $content = @file_get_contents($path, false, null, 0, 1048576);
+    $decoded = is_string($content) ? json_decode($content, true) : null;
+    return is_array($decoded) ? $decoded : null;
+}
+
+/** Deletes an item without following links. */
+function removeItem(string $path): bool
+{
+    if (is_link($path) || !is_dir($path)) return @unlink($path);
+    $names = @scandir($path);
+    if ($names === false) return false;
+    $removed = true;
+    foreach ($names as $name) {
+        if ($name !== '.' && $name !== '..') $removed = removeItem($path . '/' . $name) && $removed;
+    }
+    return $removed && @rmdir($path);
+}
+
+/** Writes stdin to a new file, durably, and prints how many bytes it wrote. */
+function receive(string $path): bool
+{
+    $output = @fopen($path, 'x');
+    if (!$output) return false;
+    $bytes = stream_copy_to_stream(STDIN, $output);
+    $saved = $bytes !== false && fflush($output) && (!function_exists('fsync') || fsync($output));
+    fclose($output);
+    if (!$saved || !@chmod($path, 0640)) {
+        @unlink($path);
+        return false;
+    }
+    echo $bytes;
+    return true;
+}
+
+function untar(string $archive, string $directory): int
+{
+    $process = proc_open(['/usr/bin/tar', 'xzf', $archive, '-C', $directory], [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+    return is_resource($process) ? proc_close($process) : 1;
+}
+
+$base = (string) ($argv[1] ?? '');
+$action = (string) ($argv[2] ?? '');
+$args = array_map('strval', array_slice($argv, 3));
+if ($base === '' || realpath($base) !== $base || kind($base) !== 0040000) exit(2);
+
+switch ($action) {
+    case 'scan':
+        $entries = [];
+        foreach (@scandir($base) ?: [] as $name) {
+            $path = $base . '/' . $name;
+            $stat = @lstat($path);
+            if ($name === '.' || $name === '..' || !is_array($stat) || ($stat['mode'] & 0170000) !== 0040000) continue;
+            $entries[] = [
+                'name' => $name,
+                'modified' => (int) $stat['mtime'],
+                'hasManifest' => kind($path . '/manifest.json') === 0100000,
+                'manifest' => record($path . '/manifest.json'),
+                'journal' => record($path . '/restore-journal.json'),
+            ];
+        }
+        echo json_encode($entries, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        break;
+    case 'verify':
+        $directory = snapshot($base, $args[0] ?? '');
+        $found = [];
+        foreach (array_slice($args, 1) as $relative) {
+            $path = payload($directory, $relative);
+            $found[$relative] = $path !== '' && kind($path) === 0100000
+                ? ['bytes' => (int) filesize($path), 'sha256' => (string) hash_file('sha256', $path)]
+                : null;
+        }
+        echo json_encode((object) $found, JSON_UNESCAPED_SLASHES);
+        break;
+    case 'mkdir':
+        $path = $base . '/' . plainName($args[0] ?? '');
+        if (!@mkdir($path, 0750)) exit(3);
+        foreach (array_slice($args, 1) as $child) {
+            if (!@mkdir($path . '/' . plainName($child), 0750)) exit(3);
+        }
+        break;
+    case 'write':
+        // Atomically replaces a snapshot's manifest or restore journal.
+        $directory = snapshot($base, $args[0] ?? '');
+        $name = $args[1] ?? '';
+        if (!in_array($name, ['manifest.json', 'restore-journal.json'], true)) exit(2);
+        $temporary = $directory . '/.' . $name . '.tmp-' . bin2hex(random_bytes(6));
+        if (!receive($temporary)) exit(3);
+        if (!@rename($temporary, $directory . '/' . $name)) {
+            @unlink($temporary);
+            exit(3);
+        }
+        break;
+    case 'receive':
+        // A database dump that root streams in from its own private copy.
+        $path = payload(snapshot($base, $args[0] ?? ''), $args[1] ?? '');
+        if ($path === '' || !str_contains($args[1], '/') || !receive($path)) exit(3);
+        break;
+    case 'send':
+        $path = payload(snapshot($base, $args[0] ?? ''), $args[1] ?? '');
+        if ($path === '' || kind($path) !== 0100000) exit(2);
+        $input = @fopen($path, 'rn');
+        if (!$input || stream_copy_to_stream($input, STDOUT) === false) exit(3);
+        break;
+    case 'rename':
+        $from = snapshot($base, $args[0] ?? '');
+        $to = $base . '/' . plainName($args[1] ?? '');
+        if (kind($to) !== 0 || !@rename($from, $to)) exit(3);
+        break;
+    case 'remove':
+        $path = $base . '/' . plainName($args[0] ?? '');
+        if (kind($path) !== 0 && !removeItem($path)) exit(5);
+        break;
+    case 'restore-tree':
+        // Puts the application root back exactly as a recovery archive holds
+        // it, or removes a root the restore created.
+        $root = $args[0] ?? '';
+        $parent = dirname($root);
+        if ($root === '' || $root[0] !== '/' || realpath($parent) !== $parent) exit(2);
+        if (($args[2] ?? '') !== '1') {
+            if (kind($root) !== 0 && !removeItem($root)) exit(15);
+            break;
+        }
+        $archive = $args[1] ?? '';
+        if ($archive === '' || kind($archive) !== 0100000) exit(10);
+        $staging = $parent . '/.panelavo-recovery-' . bin2hex(random_bytes(8));
+        $failed = $parent . '/.panelavo-failed-restore-' . bin2hex(random_bytes(8));
+        if (!@mkdir($staging, 0755)) exit(11);
+        if (untar($archive, $staging) !== 0) {
+            removeItem($staging);
+            exit(12);
+        }
+        if (kind($root) === 0) {
+            if (!@rename($staging, $root)) {
+                removeItem($staging);
+                exit(13);
+            }
+            break;
+        }
+        if (!@rename($root, $failed)) {
+            removeItem($staging);
+            exit(14);
+        }
+        if (!@rename($staging, $root)) {
+            @rename($failed, $root);
+            if (kind($staging) !== 0) removeItem($staging);
+            exit(13);
+        }
+        removeItem($failed);
+        break;
+    default:
+        exit(2);
+}
+PHP;
+
+/** Runs a backups-folder action as the site user. */
+function runBackupHelper(
+    Site $site,
+    string $action,
+    array $args = [],
+    ?string $stdin = null,
+    ?string $stdinFile = null,
+    ?string $stdoutFile = null,
+    int $outputLimit = 65536,
+): array {
     $base = backupsBase($site);
-    $dir = realpath($base . '/' . $id);
-    if (!$dir || !str_starts_with($dir, $base . '/') || !is_dir($dir)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    return $dir;
+    return runSiteCommand(
+        $site,
+        array_merge([PHP_BINARY, '-n', '-r', BACKUP_SCRIPT, '--', $base, $action], array_map('strval', $args)),
+        900,
+        false,
+        [],
+        $base,
+        $stdin,
+        $outputLimit,
+        $stdinFile,
+        $stdoutFile,
+    );
+}
+
+/** Every folder in the backups folder with its manifest and restore journal, read as the site user. */
+function backupSnapshots(Site $site): array
+{
+    $result = runBackupHelper($site, 'scan', outputLimit: 16 * 1024 * 1024);
+    $entries = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    if (!is_array($entries)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The backups folder could not be read as the site user.']);
+    }
+    return array_values(array_filter($entries, static fn($entry): bool => is_array($entry) && is_string($entry['name'] ?? null)));
+}
+
+/** The snapshot named $id, or a refusal when there is none. */
+function backupSnapshot(Site $site, string $id): array
+{
+    if (preg_match('/^[A-Za-z0-9-]{1,64}$/', $id) === 1) {
+        foreach (backupSnapshots($site) as $snapshot) {
+            if ($snapshot['name'] === $id) return $snapshot;
+        }
+    }
+    respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+}
+
+function removeBackupFolder(Site $site, string $name): bool
+{
+    return runBackupHelper($site, 'remove', [$name])['code'] === 0;
+}
+
+/** Sizes and SHA-256 digests of payloads in a snapshot, read as the site user. */
+function backupPayloadSums(Site $site, string $snapshot, array $paths): ?array
+{
+    $result = runBackupHelper($site, 'verify', array_merge([$snapshot], $paths));
+    $found = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    return is_array($found) ? $found : null;
+}
+
+const PANELAVO_DUMP_STAGING_ROOT = '/var/lib/panelavo/database-dumps';
+const PANELAVO_DUMP_SIGNING_KEY = '/var/lib/panelavo/database-dump-signing.key';
+
+/**
+ * The signature that binds one exported dump to its site user, database,
+ * snapshot file, size and digest. clpctl imports with the database server's
+ * administrator account, so it may only import dumps that root exported
+ * itself; the snapshot folder belongs to the site user, who could otherwise
+ * swap in SQL that reaches other sites' databases.
+ */
+function databaseDumpSignature(string $key, string $siteUser, string $name, string $file, int $bytes, string $sha256): string
+{
+    return hash_hmac('sha256', implode("\n", ['panelavo-database-dump-v1', $siteUser, $name, $file, (string) $bytes, strtolower($sha256)]), $key);
+}
+
+/** The root-only key for databaseDumpSignature(), created on first use. */
+function databaseDumpSigningKey(): string
+{
+    $path = PANELAVO_DUMP_SIGNING_KEY;
+    $directory = dirname($path);
+    if (!is_dir($directory) && !is_link($directory)) @mkdir($directory, 0755, true);
+    $stat = @lstat($directory);
+    if (realpath($directory) !== $directory || !is_array($stat) || (int) $stat['uid'] !== 0 || ($stat['mode'] & 0170000) !== 0040000) {
+        throw new RuntimeException('The database dump signing folder is not a root-owned folder.');
+    }
+    if (!file_exists($path) && !is_link($path)) {
+        // Written in full under a temporary name, then linked into place:
+        // link() fails when another process created the key first.
+        $temporary = $path . '.tmp-' . bin2hex(random_bytes(6));
+        $handle = @fopen($temporary, 'x');
+        if ($handle !== false) {
+            @chmod($temporary, 0600);
+            fwrite($handle, bin2hex(random_bytes(32)));
+            fflush($handle);
+            fclose($handle);
+            @link($temporary, $path);
+            @unlink($temporary);
+        }
+    }
+    $stat = @lstat($path);
+    if (!is_array($stat) || ($stat['mode'] & 0170000) !== 0100000 || (int) $stat['uid'] !== 0 || ($stat['mode'] & 0077) !== 0) {
+        throw new RuntimeException('The database dump signing key is not a private root-owned file.');
+    }
+    $key = (string) @file_get_contents($path);
+    if (preg_match('/^[a-f0-9]{64}$/', $key) !== 1) throw new RuntimeException('The database dump signing key is damaged.');
+    return $key;
+}
+
+/** True when root signed this snapshot payload (see databaseDumpSignature()). */
+function databaseDumpSigned(Site $site, array $payload): bool
+{
+    $signature = $payload['signature'] ?? null;
+    if (!is_string($signature) || preg_match('/^[a-f0-9]{64}$/', $signature) !== 1 || !is_int($payload['bytes'] ?? null)) return false;
+    try {
+        $key = databaseDumpSigningKey();
+    } catch (RuntimeException) {
+        return false;
+    }
+    return hash_equals(
+        databaseDumpSignature($key, (string) $site->getUser(), (string) $payload['name'], (string) $payload['path'], $payload['bytes'], (string) $payload['sha256']),
+        $signature,
+    );
+}
+
+/**
+ * Runs a .sql or .sql.gz file in the site home (a path relative to it) with
+ * the rights of the database's own read-write user. Used for every dump root
+ * did not export and sign itself, such as a backup made before dumps were
+ * signed or a file the site user uploaded. The mysql client runs as the site
+ * user and opens the file itself, so neither root nor the MySQL administrator
+ * reads SQL the site user could have written, and the SQL reaches nothing
+ * beyond that database and the site user's own files. Statements that need
+ * administrator rights, such as a DEFINER for another account, fail it. The
+ * password goes over standard input: other local users can list command
+ * lines, never a process's environment.
+ */
+function importDumpAsDatabaseUser(Site $site, string $name, string $path, string $label): void
+{
+    $database = databaseGatewayDatabase($site, $name);
+    if (!$database) throw new RuntimeException($label . ' failed for "' . $name . '": the database no longer exists.');
+    $state = databaseGatewayState();
+    $endpointUser = (string) ($state['endpoints'][(string) $database->getId()]['username'] ?? '');
+    $account = null;
+    foreach ($database->getUsers()->toArray() as $candidate) {
+        if ((string) $candidate->getUserName() === $endpointUser) continue;
+        if ($candidate->getPermissions() === DatabaseUser::PERMISSIONS_READ_WRITE) { $account = $candidate; break; }
+    }
+    if (!$account) throw new RuntimeException($label . ' failed for "' . $name . '": the database has no read-write user, and Panelavo runs a dump it did not sign only with that user\'s rights.');
+    $server = $database->getDatabaseServer();
+    $home = realSiteDirectory($site);
+    if ($home === null) throw new RuntimeException($label . ' failed for "' . $name . '": the site home is unavailable.');
+    // A gzip file is tested whole before any SQL runs.
+    $script = 'IFS= read -r MYSQL_PWD || exit 70; export MYSQL_PWD; f=$1; shift; '
+        . 'case $f in *.[gG][zZ]) gunzip -t -- "$f" && gunzip -c -- "$f" | "$@" ;; *) "$@" < "$f" ;; esac';
+    $result = runSiteCommand(
+        $site,
+        [
+            '/bin/sh', '-c', $script, 'sh', './' . ltrim($path, '/'),
+            'mysql', '--protocol=TCP', '--host=' . $server->getHost(), '--port=' . $server->getPort(),
+            '--user=' . $account->getUserName(), '--database=' . $name, '--binary-mode', '--batch',
+        ],
+        900,
+        false,
+        [],
+        $home,
+        (string) $account->getDecryptedPassword() . "\n",
+        65536,
+    );
+    if ($result['code'] !== 0) {
+        throw new RuntimeException($label . ' failed for "' . $name . '" (run as database user ' . $account->getUserName() . '): ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'mysql error'));
+    }
+}
+
+/**
+ * A new root-only folder for one database dump on its way between clpctl and
+ * a snapshot. clpctl reads and writes only here; the snapshot side of the copy
+ * runs as the site user. Folders a killed broker left behind are removed.
+ */
+function privateDumpFolder(): string
+{
+    $root = PANELAVO_DUMP_STAGING_ROOT;
+    $parent = dirname($root);
+    if (!is_dir($parent) && !is_link($parent)) @mkdir($parent, 0755, true);
+    if (!is_dir($root) && !is_link($root)) @mkdir($root, 0700);
+    foreach ([$parent, $root] as $folder) {
+        $stat = @lstat($folder);
+        if (realpath($folder) !== $folder || !is_array($stat) || (int) $stat['uid'] !== 0 || ($stat['mode'] & 0170000) !== 0040000) {
+            throw new RuntimeException('The private database dump folder is not a root-owned folder.');
+        }
+    }
+    @chmod($root, 0700);
+    foreach (scandir($root) ?: [] as $name) {
+        if (preg_match('/^[a-f0-9]{24}$/', $name) === 1 && (int) @filemtime($root . '/' . $name) < time() - 86400) deleteTree($root . '/' . $name);
+    }
+    $folder = $root . '/' . bin2hex(random_bytes(12));
+    if (!@mkdir($folder, 0700)) throw new RuntimeException('A private database dump folder could not be created.');
+    return $folder;
+}
+
+/** Exports a database with clpctl into a root-only folder, then streams it into the snapshot as the site user. */
+function exportDatabaseIntoSnapshot(Site $site, string $snapshot, string $name): array
+{
+    $folder = privateDumpFolder();
+    try {
+        $file = $folder . '/' . $name . '.sql.gz';
+        $result = runSiteCommand($site, ['clpctl', 'db:export', '--databaseName=' . $name, '--file=' . $file], 900, true, [], $folder);
+        if ($result['code'] !== 0 || is_link($file) || !is_file($file)) {
+            throw new RuntimeException('Database export failed for "' . $name . '": ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'clpctl error'));
+        }
+        $bytes = filesize($file);
+        $digest = hash_file('sha256', $file);
+        if (!is_int($bytes) || !is_string($digest)) throw new RuntimeException('The database export checksum could not be calculated for "' . $name . '".');
+        $copy = runBackupHelper($site, 'receive', [$snapshot, 'databases/' . $name . '.sql.gz'], stdinFile: $file);
+        if ($copy['code'] !== 0 || trim($copy['stdout']) !== (string) $bytes) {
+            throw new RuntimeException('The database export for "' . $name . '" could not be saved in the snapshot as the site user.');
+        }
+        $entry = ['name' => $name, 'file' => 'databases/' . $name . '.sql.gz', 'bytes' => $bytes, 'sha256' => $digest];
+        try {
+            $entry['signature'] = databaseDumpSignature(databaseDumpSigningKey(), (string) $site->getUser(), $name, $entry['file'], $bytes, $digest);
+        } catch (RuntimeException) {
+            // An unsigned dump is still restored, with the database user's rights.
+        }
+        return $entry;
+    } finally {
+        deleteTree($folder);
+    }
+}
+
+/**
+ * Copies a checked database payload out of a snapshot as the site user into a
+ * root-only folder, checks that copy against the manifest again and imports it
+ * with clpctl, so clpctl never reads a path in the site home. Only dumps root
+ * signed go to clpctl; others are imported with the database user's rights
+ * (importDumpAsDatabaseUser()).
+ */
+function importSnapshotDatabase(Site $site, string $snapshot, array $payload, string $label): void
+{
+    $name = (string) $payload['name'];
+    // Recovery reapplies every database in the journal, so the ownership check
+    // that restore does up front must hold here as well: a database deleted
+    // since the backup may now belong to another site.
+    if (!in_array($name, siteDatabaseNames($site), true)) {
+        throw new RuntimeException($label . ' skipped "' . $name . '": the website no longer owns that database.');
+    }
+    $folder = privateDumpFolder();
+    try {
+        $file = $folder . '/' . $name . '.sql.gz';
+        $copy = runBackupHelper($site, 'send', [$snapshot, (string) $payload['path']], stdoutFile: $file);
+        if ($copy['code'] !== 0 || !is_file($file)) {
+            throw new RuntimeException($label . ' failed for "' . $name . '": the dump could not be read as the site user.');
+        }
+        if (filesize($file) !== $payload['bytes'] || !hash_equals((string) $payload['sha256'], (string) hash_file('sha256', $file))) {
+            throw new RuntimeException($label . ' failed for "' . $name . '": the dump changed after it was checked.');
+        }
+        if (!databaseDumpSigned($site, $payload)) {
+            // The site user reads the dump from its own snapshot.
+            importDumpAsDatabaseUser($site, $name, 'backups/' . $snapshot . '/' . $payload['path'], $label);
+            return;
+        }
+        $result = runSiteCommand($site, ['clpctl', 'db:import', '--databaseName=' . $name, '--file=' . $file], 900, true, [], $folder);
+        if ($result['code'] !== 0) {
+            throw new RuntimeException($label . ' failed for "' . $name . '": ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'clpctl error'));
+        }
+    } finally {
+        deleteTree($folder);
+    }
+}
+
+function backupPayloads(array $manifest, string $scope = 'all'): array
+{
+    if (!in_array($scope, ['all', 'files', 'databases'], true)) throw new RuntimeException('The restore scope is invalid.');
+    $payloads = [];
+    if ($scope !== 'databases' && !empty($manifest['files'])) {
+        $file = (array) $manifest['files'];
+        $payloads[] = [
+            'kind' => 'files',
+            'name' => 'website files',
+            'path' => (string) ($file['archive'] ?? ''),
+            'bytes' => $file['bytes'] ?? null,
+            'sha256' => strtolower((string) ($file['sha256'] ?? '')),
+        ];
+    }
+    if ($scope !== 'files') {
+        foreach ((array) ($manifest['databases'] ?? []) as $database) {
+            $database = (array) $database;
+            $name = (string) ($database['name'] ?? '');
+            $payloads[] = [
+                'kind' => 'database',
+                'name' => $name,
+                'path' => (string) ($database['file'] ?? ''),
+                'bytes' => $database['bytes'] ?? null,
+                'sha256' => strtolower((string) ($database['sha256'] ?? '')),
+                'signature' => is_string($database['signature'] ?? null) ? $database['signature'] : null,
+            ];
+        }
+    }
+    return $payloads;
+}
+
+/** The payloads a manifest promises for a scope, refusing metadata that cannot be verified. */
+function expectedBackupPayloads(array $manifest, string $scope = 'all'): array
+{
+    $expected = [];
+    foreach (backupPayloads($manifest, $scope) as $payload) {
+        $name = (string) $payload['name'];
+        $expectedPath = $payload['kind'] === 'files' ? 'files.tar.gz' : 'databases/' . $name . '.sql.gz';
+        if (($payload['kind'] === 'database' && preg_match('/^[A-Za-z0-9_-]{1,64}$/', $name) !== 1)
+            || (string) $payload['path'] !== $expectedPath
+            || !is_int($payload['bytes'])
+            || $payload['bytes'] < 0
+            || preg_match('/^[a-f0-9]{64}$/', (string) $payload['sha256']) !== 1) {
+            throw new RuntimeException('The backup manifest does not contain verifiable integrity metadata for ' . ($name ?: 'a payload') . '.');
+        }
+        $expected[] = $payload;
+    }
+    return $expected;
+}
+
+/** Matches the sizes and digests found in a snapshot ({path: {bytes, sha256}|null}) against the expected payloads. */
+function checkBackupPayloads(array $expected, array $found, string $directory): array
+{
+    $validated = [];
+    foreach ($expected as $payload) {
+        $relative = (string) $payload['path'];
+        $actual = $found[$relative] ?? null;
+        if (!is_array($actual)) throw new RuntimeException('The expected backup payload is missing: ' . $relative . '.');
+        if (($actual['bytes'] ?? null) !== $payload['bytes']) {
+            throw new RuntimeException('The backup payload size does not match its manifest: ' . $relative . '.');
+        }
+        if (!is_string($actual['sha256'] ?? null) || !hash_equals((string) $payload['sha256'], $actual['sha256'])) {
+            throw new RuntimeException('The backup payload checksum does not match its manifest: ' . $relative . '.');
+        }
+        $payload['absolutePath'] = $directory . '/' . $relative;
+        $validated[] = $payload;
+    }
+    return $validated;
+}
+
+// A manifest entry is only usable when its exact regular-file payload exists,
+// has the declared size and matches its SHA-256 digest; the files are read as
+// the site user. Legacy snapshots remain visible but are intentionally refused
+// for restore because they are not verifiable before mutation.
+function validateBackupPayloads(Site $site, string $snapshot, array $manifest, string $scope = 'all'): array
+{
+    $expected = expectedBackupPayloads($manifest, $scope);
+    if (!$expected) return [];
+    $found = backupPayloadSums($site, $snapshot, array_map(static fn(array $payload): string => (string) $payload['path'], $expected));
+    if ($found === null) throw new RuntimeException('The backup payloads could not be read as the site user.');
+    return checkBackupPayloads($expected, $found, backupsBase($site) . '/' . $snapshot);
+}
+
+// A scheduler retry may arrive after the snapshot was completed but before the
+// panel recorded its id. Reuse only the exact slot's complete, checksum-verified
+// files-and-current-databases snapshot while the caller holds the site lock.
+// $verify checks one snapshot's payloads and throws when they do not match.
+function reusableScheduledBackup(array $snapshots, string $note, string $root, array $databases, callable $verify): ?string
+{
+    sort($databases, SORT_STRING);
+    foreach ($snapshots as $snapshot) {
+        $manifest = $snapshot['manifest'] ?? null;
+        $id = (string) ($snapshot['name'] ?? '');
+        if (!is_array($manifest)
+            || (int) ($manifest['formatVersion'] ?? 0) < 2
+            || ($manifest['completed'] ?? false) !== true
+            || backupText($manifest['note'] ?? '') !== $note
+            || backupText($manifest['root'] ?? '') !== $root
+            || empty($manifest['files'])
+            || backupText($manifest['id'] ?? '') !== $id
+            || preg_match('/^[A-Za-z0-9-]{1,64}$/', $id) !== 1) continue;
+        $manifestDatabases = array_values(array_map(
+            static fn($database): string => backupText(((array) $database)['name'] ?? ''),
+            (array) ($manifest['databases'] ?? []),
+        ));
+        sort($manifestDatabases, SORT_STRING);
+        if ($manifestDatabases !== $databases) continue;
+        try {
+            if (count($verify($id, $manifest)) === count($databases) + 1) return $id;
+        } catch (RuntimeException) {
+            // A damaged matching snapshot is evidence, but is never reusable.
+        }
+    }
+    return null;
 }
 
 function siteDatabaseNames(Site $site): array
@@ -462,20 +1765,25 @@ function siteDatabaseNames(Site $site): array
 function backupsSection(Site $site): array
 {
     $base = backupsBase($site);
+    $snapshots = backupSnapshots($site);
     $items = [];
-    foreach (glob($base . '/*', GLOB_ONLYDIR) ?: [] as $dir) {
-        $manifest = readBackupManifest($dir);
-        if (!$manifest) continue;
+    foreach ($snapshots as $snapshot) {
+        $manifest = $snapshot['manifest'] ?? null;
+        if (!is_array($manifest) || str_starts_with($snapshot['name'], '.')) continue;
+        $journal = $snapshot['journal'] ?? null;
         $items[] = [
-            'id' => (string) ($manifest['id'] ?? basename($dir)),
-            'createdAt' => (string) ($manifest['createdAt'] ?? ''),
+            'id' => backupText($manifest['id'] ?? null, $snapshot['name']),
+            'createdAt' => backupText($manifest['createdAt'] ?? ''),
             'bytes' => (int) ($manifest['bytes'] ?? 0),
             'hasFiles' => !empty($manifest['files']),
             'databases' => array_values(array_map(
-                static fn($db) => (string) ($db['name'] ?? ''),
+                static fn($db): string => backupText(((array) $db)['name'] ?? ''),
                 (array) ($manifest['databases'] ?? []),
             )),
-            'note' => (string) ($manifest['note'] ?? ''),
+            'note' => backupText($manifest['note'] ?? ''),
+            'integrity' => (int) ($manifest['formatVersion'] ?? 0) >= 2 ? 'sha256' : 'unverified',
+            'consistency' => backupText($manifest['consistency'] ?? null, 'unknown'),
+            'restoreState' => is_array($journal) ? backupText($journal['state'] ?? '') : null,
         ];
     }
     usort($items, static fn($a, $b) => strcmp((string) $b['id'], (string) $a['id']));
@@ -485,34 +1793,130 @@ function backupsSection(Site $site): array
         'items' => $items,
         'databases' => siteDatabaseNames($site),
         'retention' => PANELAVO_BACKUP_RETENTION,
+        'unresolvedRestore' => unresolvedRestoreJournalIn($snapshots, $base),
     ];
 }
 
-// Keeps the newest PANELAVO_BACKUP_RETENTION complete snapshots and removes the
-// rest. Ids are UTC timestamps, so a reverse lexical sort is newest-first.
+/** The first snapshot whose restore journal still needs attention. */
+function unresolvedRestoreJournalIn(array $snapshots, string $base): ?array
+{
+    foreach ($snapshots as $snapshot) {
+        $journal = $snapshot['journal'] ?? null;
+        if (str_starts_with($snapshot['name'], '.') || !restoreJournalUnresolved($journal)) continue;
+        return [
+            'path' => $base . '/' . $snapshot['name'] . '/restore-journal.json',
+            'recoveryBackupId' => backupText($journal['recoveryBackupId'] ?? null, $snapshot['name']),
+            'sourceBackupId' => backupText($journal['sourceBackupId'] ?? ''),
+            'state' => backupText($journal['state']),
+            'startedAt' => backupText($journal['startedAt'] ?? ''),
+            'completedStages' => array_values(array_filter((array) ($journal['completedStages'] ?? []), 'is_string')),
+            'attemptedStages' => array_values(array_filter((array) ($journal['attemptedStages'] ?? []), 'is_string')),
+            'failure' => isset($journal['failure']) ? backupText($journal['failure']) : null,
+            'recoveryErrors' => array_values(array_filter((array) ($journal['recoveryErrors'] ?? []), 'is_string')),
+        ];
+    }
+    return null;
+}
+
+function unresolvedRestoreJournal(Site $site): ?array
+{
+    return unresolvedRestoreJournalIn(backupSnapshots($site), backupsBase($site));
+}
+
+// Keeps the newest $retention complete snapshots. Ids are UTC timestamps, so a
+// reverse lexical sort is newest-first. A snapshot with an unresolved restore
+// journal is always kept.
+function backupsToPrune(array $snapshots, int $retention = PANELAVO_BACKUP_RETENTION): array
+{
+    $complete = array_values(array_filter(
+        $snapshots,
+        static fn(array $snapshot): bool => !str_starts_with($snapshot['name'], '.') && !empty($snapshot['hasManifest']),
+    ));
+    usort($complete, static fn(array $a, array $b): int => strcmp($b['name'], $a['name']));
+    $retention = max(1, min(100, $retention));
+    $kept = 0;
+    $prune = [];
+    foreach ($complete as $snapshot) {
+        if (restoreJournalUnresolved($snapshot['journal'] ?? null) || $kept++ < $retention) continue;
+        $prune[] = $snapshot['name'];
+    }
+    return $prune;
+}
+
 function pruneBackups(Site $site, int $retention = PANELAVO_BACKUP_RETENTION): void
 {
-    $base = backupsBase($site);
-    $dirs = array_values(array_filter(
-        glob($base . '/*', GLOB_ONLYDIR) ?: [],
-        static fn($dir) => is_file($dir . '/manifest.json'),
-    ));
-    usort($dirs, static fn($a, $b) => strcmp($b, $a));
-    $retention = max(1, min(100, $retention));
-    foreach (array_slice($dirs, $retention) as $old) deleteTree($old);
+    foreach (backupsToPrune(backupSnapshots($site), $retention) as $name) removeBackupFolder($site, $name);
+}
+
+// Incomplete snapshots are written only under this private prefix and become
+// visible by an atomic rename after their manifest is durable. A killed broker
+// can therefore leave evidence without presenting a partial backup as usable.
+// Callers hold the per-site operations lock; retain recent work defensively and
+// remove only an exact old partial name created by this implementation.
+function stalePartialBackups(array $snapshots, ?int $now = null): array
+{
+    $cutoff = ($now ?? time()) - 2 * 60 * 60;
+    $stale = [];
+    foreach ($snapshots as $snapshot) {
+        if (preg_match('/^\.partial-\d{8}-\d{6}(?:-[a-f0-9]{4})?-[a-f0-9]{8}$/', $snapshot['name']) === 1
+            && (int) ($snapshot['modified'] ?? PHP_INT_MAX) <= $cutoff) $stale[] = $snapshot['name'];
+    }
+    return $stale;
+}
+
+/**
+ * Archives the application root as root for container-owned trees the site
+ * user cannot read. Root only reads (pinned, links not followed, one file
+ * system); the site user opens and writes the archive file.
+ */
+function archiveSiteRootAsRoot(Site $site, string $root, string $archive): array
+{
+    $user = (string) $site->getUser();
+    $runuser = is_executable('/usr/sbin/runuser') ? '/usr/sbin/runuser' : '/sbin/runuser';
+    if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user) !== 1 || !is_executable($runuser)) {
+        return ['code' => 2, 'timedOut' => false, 'stdout' => '', 'stderr' => 'The container-owned files could not be archived on this server.'];
+    }
+    return runPinnedAsRoot($site, $root, [
+        '/bin/bash', '-c',
+        'set -o pipefail; /usr/bin/tar --one-file-system -czf - . | "$1" -u "$2" -- /bin/sh -c \'umask 077; exec cat > "$1"\' sh "$3"',
+        'bash', $runuser, $user, $archive,
+    ]);
 }
 
 function createBackup(Site $site, array $operation): array
 {
     $base = backupsBase($site);
+    $snapshots = backupSnapshots($site);
+    if ($unresolved = unresolvedRestoreJournalIn($snapshots, $base)) {
+        respond([
+            'ok' => false,
+            'code' => 'ACTION_UNAVAILABLE',
+            'message' => 'Recovery snapshot ' . $unresolved['recoveryBackupId'] . ' has an unresolved ' . $unresolved['state'] . ' journal. Recover the prior state before creating another backup.',
+        ]);
+    }
+    foreach (stalePartialBackups($snapshots) as $name) removeBackupFolder($site, $name);
     $id = gmdate('Ymd-His');
-    if (is_dir($base . '/' . $id)) $id .= '-' . bin2hex(random_bytes(2));
-    $dir = $base . '/' . $id;
-    if (!mkdir($dir, 0750)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    chown($dir, $site->getUser());
-    chgrp($dir, $site->getUser());
+    if (in_array($id, array_column($snapshots, 'name'), true)) $id .= '-' . bin2hex(random_bytes(2));
+    $partial = '.partial-' . $id . '-' . bin2hex(random_bytes(4));
+
+    $requested = $operation['databases'] ?? null;
+    $siteDbs = siteDatabaseNames($site);
+    $selected = is_array($requested)
+        ? array_values(array_intersect($siteDbs, array_map('strval', $requested)))
+        : $siteDbs;
+    foreach ($selected as $name) {
+        if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/', $name)) {
+            respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The database name "' . $name . '" is not supported for backup.']);
+        }
+    }
+    // The site user creates, fills and activates the snapshot folder. Only
+    // clpctl runs as root, on a root-only copy of each dump.
+    if (runBackupHelper($site, 'mkdir', $selected ? [$partial, 'databases'] : [$partial])['code'] !== 0) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The backup folder could not be created as the site user.']);
+    }
 
     $manifest = [
+        'formatVersion' => 2,
         'id' => $id,
         'createdAt' => gmdate(DATE_ATOM),
         'siteType' => $site->getType(),
@@ -520,97 +1924,354 @@ function createBackup(Site $site, array $operation): array
         'files' => null,
         'databases' => [],
         'bytes' => 0,
+        // A successful archive is complete and checksum-protected, but a live
+        // files-plus-databases capture is not an application-level transaction.
+        'completed' => false,
+        'consistency' => 'live-best-effort',
     ];
     $note = trim((string) ($operation['note'] ?? ''));
     if ($note !== '') $manifest['note'] = substr($note, 0, 200);
 
     // Any failure removes the partial snapshot: a listed backup is always whole.
-    $abort = static function (string $message) use ($dir): never {
-        deleteTree($dir);
+    $abort = static function (string $message) use ($site, $partial): never {
+        removeBackupFolder($site, $partial);
         respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => $message]);
     };
 
     if (($operation['files'] ?? true) !== false) {
         $root = siteRootPath($site);
         if (!is_dir($root)) $abort('The application root does not exist yet.');
-        $archive = $dir . '/files.tar.gz';
+        $archive = $base . '/' . $partial . '/files.tar.gz';
         $result = runSiteCommand($site, ['tar', 'czf', $archive, '-C', $root, '.'], 900);
-        // GNU tar exit 1 means "files changed while reading" — the archive is
-        // still usable, so only a hard error (2+) fails the backup.
-        if ($result['code'] > 1) $abort('File archive failed: ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'tar error'));
-        $manifest['files'] = ['archive' => 'files.tar.gz', 'bytes' => is_file($archive) ? (int) filesize($archive) : 0];
+        // GNU tar exit 1 means files changed during capture. Retry once, then
+        // fail instead of presenting a changing archive as a completed backup.
+        if ($result['code'] === 1) $result = runSiteCommand($site, ['tar', 'czf', $archive, '-C', $root, '.'], 900);
+        // Rootless containers create owner-only files under subordinate ids
+        // that the site user's ACL mask cannot open, and Ubuntu's AppArmor
+        // denies capabilities in unprivileged user namespaces. Archive such
+        // trees as root, pinned to the real application root: GNU tar without
+        // -h stores links as links and never follows them, and the archive is
+        // written by a process running as the site user.
+        if ($result['code'] === 2 && str_contains($result['stderr'], 'Permission denied')) {
+            $result = archiveSiteRootAsRoot($site, $root, $archive);
+            if ($result['code'] === 1) $result = archiveSiteRootAsRoot($site, $root, $archive);
+        }
+        if ($result['code'] !== 0) $abort('File archive failed: ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'tar error'));
+        $sums = backupPayloadSums($site, $partial, ['files.tar.gz'])['files.tar.gz'] ?? null;
+        if (!is_array($sums) || !is_int($sums['bytes'] ?? null) || !is_string($sums['sha256'] ?? null)) {
+            $abort('The file archive checksum could not be calculated.');
+        }
+        $manifest['files'] = ['archive' => 'files.tar.gz', 'bytes' => $sums['bytes'], 'sha256' => $sums['sha256']];
     }
 
-    $requested = $operation['databases'] ?? null;
-    $siteDbs = siteDatabaseNames($site);
-    $selected = is_array($requested)
-        ? array_values(array_intersect($siteDbs, array_map('strval', $requested)))
-        : $siteDbs;
-    if ($selected) {
-        if (!mkdir($dir . '/databases', 0750)) $abort('The database backup directory could not be created.');
-        chown($dir . '/databases', $site->getUser());
-        chgrp($dir . '/databases', $site->getUser());
-        foreach ($selected as $name) {
-            if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/', $name)) $abort('The database name "' . $name . '" is not supported for backup.');
-            $file = $dir . '/databases/' . $name . '.sql.gz';
-            $result = runSiteCommand($site, ['clpctl', 'db:export', '--databaseName=' . $name, '--file=' . $file], 900, true);
-            if ($result['code'] !== 0 || !is_file($file)) $abort('Database export failed for "' . $name . '": ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'clpctl error'));
-            chown($file, $site->getUser());
-            chgrp($file, $site->getUser());
-            $manifest['databases'][] = ['name' => $name, 'file' => 'databases/' . $name . '.sql.gz', 'bytes' => (int) filesize($file)];
+    foreach ($selected as $name) {
+        try {
+            $manifest['databases'][] = exportDatabaseIntoSnapshot($site, $partial, $name);
+        } catch (RuntimeException $error) {
+            $abort($error->getMessage());
         }
     }
 
     $manifest['bytes'] = (int) ($manifest['files']['bytes'] ?? 0)
         + array_sum(array_map(static fn($db) => (int) $db['bytes'], $manifest['databases']));
-    if (@file_put_contents($dir . '/manifest.json', json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)) === false) {
+    $manifest['completed'] = true;
+    $encoded = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    if (!is_string($encoded) || runBackupHelper($site, 'write', [$partial, 'manifest.json'], $encoded)['code'] !== 0) {
         $abort('The backup manifest could not be written.');
     }
-    chown($dir . '/manifest.json', $site->getUser());
-    chgrp($dir . '/manifest.json', $site->getUser());
-    $retention = (int) ($operation['retention'] ?? PANELAVO_BACKUP_RETENTION);
-    pruneBackups($site, $retention);
-    return backupsSection($site);
+    if (runBackupHelper($site, 'rename', [$partial, $id])['code'] !== 0) $abort('The completed backup could not be activated.');
+    if (($operation['prune'] ?? true) !== false) {
+        $retention = (int) ($operation['retention'] ?? PANELAVO_BACKUP_RETENTION);
+        pruneBackups($site, $retention);
+    }
+    $section = backupsSection($site);
+    $section['createdBackupId'] = $id;
+    return $section;
 }
 
-// Restores a snapshot over the live site. Files are extracted on top of the
-// current tree (existing files are overwritten; files created after the backup
-// are not removed). Databases are imported only into databases that still
-// belong to this site — a database deleted since the backup is skipped because
-// it cannot be recreated here without its credentials.
-function restoreBackup(Site $site, array $operation): void
+function writeRestoreJournal(Site $site, string $snapshot, array $journal): bool
 {
-    $dir = safeBackupDir($site, (string) ($operation['id'] ?? ''));
-    $manifest = readBackupManifest($dir);
-    if (!$manifest) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    $encoded = json_encode($journal, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    return is_string($encoded)
+        && runBackupHelper($site, 'write', [$snapshot, 'restore-journal.json'], $encoded . "\n")['code'] === 0;
+}
+
+function backupPayloadByKind(array $payloads, string $kind, ?string $name = null): ?array
+{
+    foreach ($payloads as $payload) {
+        if (($payload['kind'] ?? null) === $kind && ($name === null || ($payload['name'] ?? null) === $name)) return $payload;
+    }
+    return null;
+}
+
+function executeRestoreStages(array $stages, array $recoveryStages, callable $record): array
+{
+    $completed = [];
+    $attempted = [];
+    try {
+        foreach ($stages as $label => $stage) {
+            $attempted[] = (string) $label;
+            $record('restoring', $completed, null, [], $attempted);
+            $stage();
+            $completed[] = (string) $label;
+            $record('restoring', $completed, null, [], $attempted);
+        }
+        $record('completed', $completed, null, [], $attempted);
+        return ['ok' => true, 'attempted' => $attempted, 'completed' => $completed, 'failure' => null, 'recoveryErrors' => []];
+    } catch (Throwable $failure) {
+        $recoveryErrors = [];
+        try { $record('recovering', $completed, $failure->getMessage(), [], $attempted); }
+        catch (Throwable $journalError) { $recoveryErrors[] = 'journal: ' . $journalError->getMessage(); }
+        foreach ($recoveryStages as $label => $stage) {
+            if (!in_array((string) $label, $attempted, true)) continue;
+            try { $stage(); }
+            catch (Throwable $error) { $recoveryErrors[] = (string) $label . ': ' . $error->getMessage(); }
+        }
+        try { $record($recoveryErrors ? 'recovery-failed' : 'recovered', $completed, $failure->getMessage(), $recoveryErrors, $attempted); }
+        catch (Throwable $journalError) { $recoveryErrors[] = 'journal: ' . $journalError->getMessage(); }
+        return ['ok' => false, 'attempted' => $attempted, 'completed' => $completed, 'failure' => $failure->getMessage(), 'recoveryErrors' => $recoveryErrors];
+    }
+}
+
+function exactRestoreFiles(Site $site, string $root, bool $rootExisted, ?string $archive): void
+{
+    $result = runBackupHelper($site, 'restore-tree', [$root, $archive ?? '', $rootExisted ? '1' : '0']);
+    if ($result['code'] === 0) return;
+    throw new RuntimeException([
+        10 => 'The recovery file archive is unavailable.',
+        11 => 'The file recovery staging directory could not be created.',
+        12 => 'The recovery file archive could not be extracted.',
+        13 => 'The recovered application root could not be activated.',
+        14 => 'The changed application root could not be staged for recovery.',
+        15 => 'The application root created by the restore could not be removed.',
+    ][$result['code']] ?? 'The application root could not be recovered as the site user.');
+}
+
+// Restores only after every selected payload is present and checksum-valid.
+// A fresh snapshot and readable journal are retained. Any failed extraction or
+// import automatically restores the exact prior file tree and all selected
+// databases from that recovery snapshot.
+function restoreBackup(Site $site, array $operation): array
+{
+    $id = (string) ($operation['id'] ?? '');
+    $manifest = backupSnapshot($site, $id)['manifest'] ?? null;
+    if (!is_array($manifest)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     $scope = (string) ($operation['scope'] ?? 'all');
-    if (!in_array($scope, ['all', 'files', 'databases'], true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    try {
+        $payloads = validateBackupPayloads($site, $id, $manifest, $scope);
+    } catch (RuntimeException $error) {
+        respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => $error->getMessage()]);
+    }
+    if (!$payloads) respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The selected backup has no restorable payloads.']);
+    $unresolved = unresolvedRestoreJournal($site);
+    if ($unresolved) {
+        respond([
+            'ok' => false,
+            'code' => 'ACTION_UNAVAILABLE',
+            'message' => 'Recovery snapshot ' . $unresolved['recoveryBackupId'] . ' has an unresolved ' . $unresolved['state'] . ' journal. Resolve it before starting another restore.',
+        ]);
+    }
 
-    if ($scope !== 'databases' && !empty($manifest['files'])) {
-        $archive = realpath($dir . '/files.tar.gz');
-        if ($archive && str_starts_with($archive, $dir . '/') && is_file($archive)) {
-            $root = siteRootPath($site);
-            if (!is_dir($root)) {
-                if (!mkdir($root, 0755, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                chown($root, $site->getUser());
-                chgrp($root, $site->getUser());
+    $siteDatabases = siteDatabaseNames($site);
+    $sourceDatabases = array_values(array_map(
+        static fn(array $payload): string => (string) $payload['name'],
+        array_filter($payloads, static fn(array $payload): bool => $payload['kind'] === 'database'),
+    ));
+    $restoreDatabases = array_values(array_intersect($sourceDatabases, $siteDatabases));
+    $skippedDatabases = array_values(array_diff($sourceDatabases, $siteDatabases));
+    $filePayload = backupPayloadByKind($payloads, 'files');
+    $home = realSiteDirectory($site);
+    if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $root = siteRootPath($site);
+    $rootExisted = is_dir($root);
+    $free = disk_free_space(backupsBase($site));
+    $minimumFree = max(64 * 1024 * 1024, (int) ($manifest['bytes'] ?? 0) * 2);
+    if (!is_float($free) || $free < $minimumFree) {
+        respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'There is not enough free space to create and use a recovery snapshot safely.']);
+    }
+
+    $recovery = createBackup($site, [
+        'files' => $filePayload !== null && $rootExisted,
+        'databases' => $restoreDatabases,
+        'prune' => false,
+        'note' => 'Automatic recovery before restoring ' . $id,
+    ]);
+    $recoveryId = (string) ($recovery['createdBackupId'] ?? '');
+    $recoveryManifest = backupSnapshot($site, $recoveryId)['manifest'] ?? null;
+    if (!is_array($recoveryManifest)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The recovery snapshot manifest could not be read.']);
+    try {
+        $recoveryPayloads = validateBackupPayloads($site, $recoveryId, $recoveryManifest, 'all');
+    } catch (RuntimeException $error) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The recovery snapshot failed integrity validation: ' . $error->getMessage()]);
+    }
+
+    $journal = [
+        'version' => 1,
+        'sourceBackupId' => $id,
+        'recoveryBackupId' => $recoveryId,
+        'scope' => $scope,
+        'startedAt' => gmdate(DATE_ATOM),
+        'rootExisted' => $rootExisted,
+        'skippedDeletedDatabases' => $skippedDatabases,
+        'completedStages' => [],
+        'state' => 'restoring',
+    ];
+    if (!writeRestoreJournal($site, $recoveryId, $journal)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The restore journal could not be created.']);
+    }
+
+    $stages = [];
+    if ($filePayload !== null) {
+        $stages['files'] = static function () use ($site, $home, $root, $rootExisted, $filePayload): void {
+            if (!$rootExisted) {
+                $made = runSiteCommand($site, ['/usr/bin/mkdir', '-p', '-m', '0755', '--', $root], 60, false, [], $home);
+                if ($made['code'] !== 0) throw new RuntimeException('The application root could not be created.');
             }
-            $result = runSiteCommand($site, ['tar', 'xzf', $archive, '-C', $root], 900);
-            if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'File restore failed: ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'tar error')]);
-        }
+            $result = runSiteCommand($site, ['tar', 'xzf', (string) $filePayload['absolutePath'], '-C', $root], 900);
+            if ($result['code'] !== 0) throw new RuntimeException('File restore failed: ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'tar error'));
+        };
+    }
+    foreach ($restoreDatabases as $name) {
+        $stages['database:' . $name] = static function () use ($site, $id, $payloads, $name): void {
+            $payload = backupPayloadByKind($payloads, 'database', $name);
+            if (!$payload) throw new RuntimeException('The validated database payload is unavailable for "' . $name . '".');
+            importSnapshotDatabase($site, $id, $payload, 'Database restore');
+        };
+    }
+    $recoveryStages = [];
+    if ($filePayload !== null) {
+        $recoveryStages['files'] = static function () use ($site, $root, $rootExisted, $recoveryPayloads): void {
+            $recoveryFile = backupPayloadByKind($recoveryPayloads, 'files');
+            exactRestoreFiles($site, $root, $rootExisted, $recoveryFile['absolutePath'] ?? null);
+        };
+    }
+    foreach ($restoreDatabases as $name) {
+        $recoveryStages['database:' . $name] = static function () use ($site, $recoveryId, $recoveryPayloads, $name): void {
+            $payload = backupPayloadByKind($recoveryPayloads, 'database', $name);
+            if (!$payload) throw new RuntimeException('The recovery database payload is unavailable for "' . $name . '".');
+            importSnapshotDatabase($site, $recoveryId, $payload, 'Database recovery');
+        };
+    }
+    $outcome = executeRestoreStages(
+        $stages,
+        $recoveryStages,
+        static function (string $state, array $completed, ?string $failure, array $recoveryErrors, array $attempted) use ($site, $recoveryId, &$journal): void {
+            $journal['state'] = $state;
+            $journal['completedStages'] = $completed;
+            $journal['attemptedStages'] = $attempted;
+            if ($failure !== null) $journal['failure'] = $failure;
+            if ($recoveryErrors) $journal['recoveryErrors'] = $recoveryErrors;
+            if (in_array($state, ['completed', 'recovered', 'recovery-failed'], true)) $journal['finishedAt'] = gmdate(DATE_ATOM);
+            if (!writeRestoreJournal($site, $recoveryId, $journal)) {
+                throw new RuntimeException('The restore journal could not be updated durably.');
+            }
+        },
+    );
+    if (!$outcome['ok']) {
+        $recoveryErrors = (array) $outcome['recoveryErrors'];
+        respond([
+            'ok' => false,
+            'code' => 'SITE_UPDATE_FAILED',
+            'message' => $recoveryErrors
+                ? $outcome['failure'] . ' Automatic recovery is incomplete. Recovery snapshot: ' . $recoveryId . '.'
+                : $outcome['failure'] . ' The prior state was restored automatically. Recovery snapshot: ' . $recoveryId . '.',
+        ]);
+    }
+    $section = backupsSection($site);
+    $section['restore'] = [
+        'sourceBackupId' => $id,
+        'recoveryBackupId' => $recoveryId,
+        'skippedDeletedDatabases' => $skippedDatabases,
+        'consistency' => 'live-best-effort',
+    ];
+    return $section;
+}
+
+// Reapply the complete retained pre-restore state. Recovery does not trust the
+// interrupted journal's last completed marker: a killed tar/import may have
+// mutated a stage before that marker was persisted, so every retained payload
+// is restored again. The journal is kept as permanent recovery evidence.
+function recoverBackupRestore(Site $site, array $operation): array
+{
+    $id = (string) ($operation['id'] ?? '');
+    $snapshot = backupSnapshot($site, $id);
+    $journal = $snapshot['journal'] ?? null;
+    $state = is_array($journal) ? backupText($journal['state'] ?? '') : '';
+    if (!is_array($journal)
+        || backupText($journal['recoveryBackupId'] ?? '') !== $id
+        || !in_array($state, ['restoring', 'recovering', 'recovery-failed'], true)) {
+        respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'That snapshot does not have an unresolved restore journal.']);
+    }
+    $active = unresolvedRestoreJournal($site);
+    if (!$active || (string) $active['recoveryBackupId'] !== $id) {
+        respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'A different restore recovery requires attention.']);
+    }
+    $manifest = $snapshot['manifest'] ?? null;
+    if (!is_array($manifest)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The recovery snapshot manifest is unavailable.']);
+    try {
+        $payloads = validateBackupPayloads($site, $id, $manifest, 'all');
+    } catch (RuntimeException $error) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The recovery snapshot failed integrity validation: ' . $error->getMessage()]);
     }
 
-    if ($scope !== 'files') {
-        $siteDbs = siteDatabaseNames($site);
-        foreach ((array) ($manifest['databases'] ?? []) as $db) {
-            $name = (string) ($db['name'] ?? '');
-            if (!in_array($name, $siteDbs, true)) continue;
-            $file = realpath($dir . '/' . (string) ($db['file'] ?? ''));
-            if (!$file || !str_starts_with($file, $dir . '/') || !is_file($file)) continue;
-            $result = runSiteCommand($site, ['clpctl', 'db:import', '--databaseName=' . $name, '--file=' . $file], 900, true);
-            if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Database restore failed for "' . $name . '": ' . (trim($result['stderr'] ?: $result['stdout']) ?: 'clpctl error')]);
+    $journal['state'] = 'recovering';
+    $journal['recoveryStartedAt'] = gmdate(DATE_ATOM);
+    $journal['recoveryCompletedStages'] = [];
+    $journal['recoveryErrors'] = [];
+    if (!writeRestoreJournal($site, $id, $journal)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The recovery journal could not be updated before recovery.']);
+    }
+
+    $root = siteRootPath($site);
+    $rootExisted = ($journal['rootExisted'] ?? true) === true;
+    $scope = backupText($journal['scope'] ?? null, 'all');
+    $stages = [];
+    $filePayload = backupPayloadByKind($payloads, 'files');
+    if ($filePayload !== null) {
+        $stages['files'] = static fn() => exactRestoreFiles($site, $root, true, (string) $filePayload['absolutePath']);
+    } elseif (!$rootExisted && $scope !== 'databases') {
+        $stages['files'] = static fn() => exactRestoreFiles($site, $root, false, null);
+    }
+    // Like restore, recovery skips databases the website no longer owns; the
+    // import itself refuses them too (importSnapshotDatabase).
+    $ownedDatabases = siteDatabaseNames($site);
+    foreach ($payloads as $payload) {
+        if (($payload['kind'] ?? null) !== 'database') continue;
+        $name = (string) ($payload['name'] ?? '');
+        if (!in_array($name, $ownedDatabases, true)) continue;
+        $stages['database:' . $name] = static fn() => importSnapshotDatabase($site, $id, $payload, 'Database recovery');
+    }
+
+    $errors = [];
+    foreach ($stages as $label => $stage) {
+        $journal['recoveryAttemptedStage'] = (string) $label;
+        if (!writeRestoreJournal($site, $id, $journal)) {
+            respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Recovery did not continue because its journal could not be updated. Preserve recovery snapshot ' . $id . '.']);
+        }
+        try {
+            $stage();
+            $journal['recoveryCompletedStages'][] = (string) $label;
+        } catch (Throwable $error) {
+            $errors[] = (string) $label . ': ' . $error->getMessage();
+        }
+        $journal['recoveryErrors'] = $errors;
+        if (!writeRestoreJournal($site, $id, $journal)) {
+            respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Recovery progress could not be recorded durably. Preserve recovery snapshot ' . $id . '.']);
         }
     }
+    unset($journal['recoveryAttemptedStage']);
+    $journal['state'] = $errors ? 'recovery-failed' : 'recovered';
+    $journal['recoveryErrors'] = $errors;
+    $journal['finishedAt'] = gmdate(DATE_ATOM);
+    if (!writeRestoreJournal($site, $id, $journal)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Recovery finished, but its durable result could not be recorded. Preserve recovery snapshot ' . $id . '.']);
+    }
+    if ($errors) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Automatic recovery remains incomplete. Preserve recovery snapshot ' . $id . '.']);
+    }
+    $section = backupsSection($site);
+    $section['recovery'] = ['recoveryBackupId' => $id, 'state' => 'recovered'];
+    return $section;
 }
 
 function backupStagingDirectory(): string
@@ -624,8 +2285,10 @@ function backupStagingDirectory(): string
     if (!$runtime || is_link($runtime) || fileowner($runtime) !== $uid) invalidBrokerRequest();
     $directory = $runtime . '/panelavo-backup-staging';
     if (!is_dir($directory)) {
-        if (!mkdir($directory, 0700)) invalidBrokerRequest();
-        chown($directory, $uid); chgrp($directory, $gid); chmod($directory, 0700);
+        // Created by the panel user itself: root never makes folders in another
+        // user's runtime folder.
+        $account = function_exists('posix_getpwuid') ? posix_getpwuid($uid) : false;
+        if (!is_array($account) || runAsAccount((string) $account['name'], (string) $account['dir'], ['/usr/bin/mkdir', '-m', '0700', '--', $directory])['code'] !== 0) invalidBrokerRequest();
     }
     $real = realpath($directory);
     if (!$real || is_link($directory) || fileowner($real) !== $uid) invalidBrokerRequest();
@@ -634,20 +2297,37 @@ function backupStagingDirectory(): string
 
 function stageBackupBundle(Site $site, string $id): array
 {
-    $directory = safeBackupDir($site, $id);
+    $manifest = backupSnapshot($site, $id)['manifest'] ?? null;
+    if (!is_array($manifest)) invalidBrokerRequest();
+    try {
+        $payloads = validateBackupPayloads($site, $id, $manifest, 'all');
+    } catch (RuntimeException $error) {
+        respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => $error->getMessage()]);
+    }
+    $home = realSiteDirectory($site);
+    if (!$home) invalidBrokerRequest();
     $staging = backupStagingDirectory();
     $path = $staging . '/' . bin2hex(random_bytes(16)) . '.tar.gz';
-    $entries = ['manifest.json'];
-    if (is_file($directory . '/files.tar.gz')) $entries[] = 'files.tar.gz';
-    if (is_dir($directory . '/databases')) $entries[] = 'databases';
-    $result = runSiteCommand($site, array_merge(['/usr/bin/tar', 'czf', $path, '-C', $directory], $entries), 900, true);
+    // The site user archives their own snapshot to stdout and root writes it
+    // into the panel's private staging folder.
+    $entries = array_merge(['manifest.json'], array_map(static fn(array $payload): string => (string) $payload['path'], $payloads));
+    $umask = umask(0077);
+    $result = runSiteCommand(
+        $site,
+        array_merge(['/usr/bin/tar', 'czf', '-', '-C', backupsBase($site) . '/' . $id, '--'], $entries),
+        900,
+        false,
+        [],
+        $home,
+        stdoutFile: $path,
+    );
+    umask($umask);
     if ($result['code'] !== 0 || !is_file($path)) {
         @unlink($path);
         respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The off-site transfer archive could not be created.']);
     }
-    chown($path, (int) getenv('PANELAVO_CALLER_UID'));
-    chgrp($path, (int) getenv('PANELAVO_CALLER_GID'));
-    chmod($path, 0600);
+    lchown($path, (int) getenv('PANELAVO_CALLER_UID'));
+    lchgrp($path, (int) getenv('PANELAVO_CALLER_GID'));
     return ['path' => $path, 'bytes' => (int) filesize($path)];
 }
 
@@ -657,60 +2337,317 @@ function importBackupBundle(Site $site, string $id, string $submittedPath): void
     $staging = backupStagingDirectory();
     $path = realpath($submittedPath);
     if (!$path || !str_starts_with($path, $staging . '/') || !is_file($path) || is_link($path)) invalidBrokerRequest();
-    $base = backupsBase($site);
-    $destination = $base . '/' . $id;
-    if (is_dir($destination) && readBackupManifest($destination)) return;
-    if (file_exists($destination)) invalidBrokerRequest();
-    $names = runSiteCommand($site, ['/usr/bin/tar', 'tzf', $path], 300, true);
-    if ($names['code'] !== 0) invalidBrokerRequest();
+    $home = realSiteDirectory($site);
+    if (!$home) invalidBrokerRequest();
+    foreach (backupSnapshots($site) as $snapshot) {
+        if ($snapshot['name'] !== $id) continue;
+        if (is_array($snapshot['manifest'] ?? null)) return;
+        invalidBrokerRequest();
+    }
+    // The site user lists and unpacks the bundle, reading it from stdin; root
+    // only opens the file in the panel's private staging folder.
+    $names = runSiteCommand($site, ['/usr/bin/tar', 'tzf', '-'], 300, false, [], $home, null, 1048576, $path);
+    if ($names['code'] !== 0 || str_contains($names['stdout'], '[stdout truncated by Panelavo]')) invalidBrokerRequest();
     foreach (preg_split('/\R/', trim($names['stdout'])) ?: [] as $name) {
         if ($name === '') continue;
         if (!preg_match('#^(manifest\.json|files\.tar\.gz|databases/?|databases/[A-Za-z0-9_-]{1,64}\.sql\.gz)$#', $name)) invalidBrokerRequest();
     }
-    $listing = runSiteCommand($site, ['/usr/bin/tar', 'tvzf', $path], 300, true);
-    if ($listing['code'] !== 0) invalidBrokerRequest();
+    $listing = runSiteCommand($site, ['/usr/bin/tar', 'tvzf', '-'], 300, false, [], $home, null, 1048576, $path);
+    if ($listing['code'] !== 0 || str_contains($listing['stdout'], '[stdout truncated by Panelavo]')) invalidBrokerRequest();
     foreach (preg_split('/\R/', trim($listing['stdout'])) ?: [] as $line) {
         if ($line === '') continue;
         if (!in_array($line[0], ['-', 'd'], true)) invalidBrokerRequest();
     }
-    $temporary = $base . '/.offsite-' . bin2hex(random_bytes(8));
-    if (!mkdir($temporary, 0700)) invalidBrokerRequest();
-    $abort = static function () use ($temporary): never {
-        deleteTree($temporary);
+    $temporary = '.offsite-' . bin2hex(random_bytes(8));
+    if (runBackupHelper($site, 'mkdir', [$temporary])['code'] !== 0) invalidBrokerRequest();
+    $abort = static function () use ($site, $temporary): never {
+        removeBackupFolder($site, $temporary);
         respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     };
-    $extract = runSiteCommand($site, ['/usr/bin/tar', 'xzf', $path, '--no-same-owner', '--no-same-permissions', '-C', $temporary], 900, true);
+    $extract = runSiteCommand(
+        $site,
+        ['/usr/bin/tar', 'xzf', '-', '--no-same-owner', '--no-same-permissions', '-C', backupsBase($site) . '/' . $temporary],
+        900,
+        false,
+        [],
+        $home,
+        null,
+        65536,
+        $path,
+    );
     if ($extract['code'] !== 0) $abort();
-    $manifest = readBackupManifest($temporary);
-    if (!$manifest || (string) ($manifest['id'] ?? '') !== $id) $abort();
-    $ownership = runSiteCommand($site, ['/usr/bin/chown', '-R', '--', $site->getUser() . ':' . $site->getUser(), $temporary], 300, true);
-    if ($ownership['code'] !== 0 || !rename($temporary, $destination)) $abort();
+    $manifest = null;
+    foreach (backupSnapshots($site) as $snapshot) {
+        if ($snapshot['name'] === $temporary) $manifest = $snapshot['manifest'] ?? null;
+    }
+    if (!is_array($manifest) || backupText($manifest['id'] ?? '') !== $id) $abort();
+    try {
+        validateBackupPayloads($site, $temporary, $manifest, 'all');
+    } catch (RuntimeException) {
+        $abort();
+    }
+    if (runBackupHelper($site, 'rename', [$temporary, $id])['code'] !== 0) $abort();
 }
 
 function siteKeyPair(Site $site): array
 {
+    // The site user's own files, so they are read as that user.
     $key = '/home/' . $site->getUser() . '/.ssh/id_ed25519';
-    $public = is_file($key . '.pub') ? trim((string) file_get_contents($key . '.pub')) : '';
+    [$public, $private] = readFilesAsSiteUser($site, [$key . '.pub', $key], 65536);
+    $public = is_string($public) ? trim($public) : '';
     $privatePreview = '';
-    if (is_file($key)) {
-        $lines = preg_split('/\R/', trim((string) file_get_contents($key))) ?: [];
+    if (is_string($private)) {
+        $lines = preg_split('/\R/', trim($private)) ?: [];
         $privatePreview = implode("\n", array_merge(array_slice($lines, 0, 2), ['••••••••••••••••••••••••'], array_slice($lines, -2)));
     }
+    $fingerprint = '';
+    if ($public !== '') {
+        $result = runSiteCommand($site, ['/usr/bin/ssh-keygen', '-lf', $key . '.pub'], 10, false, [], realSiteDirectory($site));
+        if ($result['code'] === 0) $fingerprint = trim($result['stdout']);
+    }
     return [
-        'exists' => is_file($key) && $public !== '',
+        'exists' => $private !== null && $public !== '',
         'publicKey' => $public,
         'privateKeyMasked' => $privatePreview,
-        'fingerprint' => $public !== '' ? trim((string) shell_exec('/usr/bin/ssh-keygen -lf ' . escapeshellarg($key . '.pub') . ' 2>/dev/null')) : '',
+        'fingerprint' => $fingerprint,
     ];
 }
 
-function configuredSiteRootDirectory(Site $site): string
+function cloudSshHostIdentity(): array
+{
+    $transport = function_exists('posix_getpwnam') ? posix_getpwnam('panelavo-cloud') : false;
+    if (!is_array($transport) || (int) ($transport['uid'] ?? 0) <= 0 || ($transport['shell'] ?? '') !== PANELAVO_CLOUD_SSH_GATE) {
+        respond(['ok' => false, 'code' => 'CLOUD_SSH_UNAVAILABLE', 'message' => 'The dedicated Panelavo Cloud SSH transport user is unavailable.']);
+    }
+    $path = '/etc/ssh/ssh_host_ed25519_key.pub';
+    $value = is_file($path) && !is_link($path) ? trim((string) file_get_contents($path)) : '';
+    $parts = preg_split('/\s+/', $value) ?: [];
+    if (count($parts) < 2 || $parts[0] !== 'ssh-ed25519' || preg_match('/^[A-Za-z0-9+\/]+={0,2}$/', $parts[1]) !== 1) {
+        respond(['ok' => false, 'code' => 'CLOUD_SSH_UNAVAILABLE', 'message' => 'The server Ed25519 SSH host key is unavailable.']);
+    }
+    $blob = base64_decode($parts[1], true);
+    if (!is_string($blob) || strlen($blob) < 32) invalidBrokerRequest();
+    return [
+        'capability' => 'cloud-ssh-v1',
+        'hostKey' => 'ssh-ed25519 ' . $parts[1],
+        'hostKeyFingerprint' => 'SHA256:' . rtrim(base64_encode(hash('sha256', $blob, true)), '='),
+    ];
+}
+
+function cloudSshPublicKey(mixed $value): string
+{
+    $key = trim((string) $value);
+    $parts = preg_split('/\s+/', $key) ?: [];
+    if (count($parts) !== 2 || $parts[0] !== 'ssh-ed25519' || preg_match('/^[A-Za-z0-9+\/]+={0,2}$/', $parts[1]) !== 1) invalidBrokerRequest();
+    $blob = base64_decode($parts[1], true);
+    if (!is_string($blob) || strlen($blob) !== 51 || unpack('N', substr($blob, 0, 4))[1] !== 11 || substr($blob, 4, 11) !== 'ssh-ed25519' || unpack('N', substr($blob, 15, 4))[1] !== 32) invalidBrokerRequest();
+    return 'ssh-ed25519 ' . $parts[1];
+}
+
+function mutateCloudSshKey(Site $site, User $actor, array $operation): array
+{
+    if (!is_dir(dirname(PANELAVO_CLOUD_SSH_KEYS)) || !is_executable(PANELAVO_CLOUD_SSH_GATE)) {
+        respond(['ok' => false, 'code' => 'CLOUD_SSH_UNAVAILABLE', 'message' => 'Install the trusted Panelavo Cloud SSH host component first.']);
+    }
+    $identity = cloudSshHostIdentity();
+    $authorizationId = strtolower((string) ($operation['authorizationId'] ?? ''));
+    if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $authorizationId) !== 1
+        || !hash_equals((string) $actor->getId(), (string) ($operation['expectedActorId'] ?? ''))
+        || !hash_equals((string) $site->getId(), (string) ($operation['expectedSiteId'] ?? ''))
+        || !hash_equals($site->getUser(), (string) ($operation['expectedUnixUser'] ?? ''))) invalidBrokerRequest();
+    $path = PANELAVO_CLOUD_SSH_KEYS;
+    if (is_link($path) || (file_exists($path) && !is_file($path))) invalidBrokerRequest();
+    $lock = fopen(dirname($path) . '/.lock', 'c');
+    if ($lock === false || !flock($lock, LOCK_EX)) {
+        if (is_resource($lock)) fclose($lock);
+        respond(['ok' => false, 'code' => 'OPERATION_BUSY', 'message' => 'The Cloud SSH authorization store is busy.']);
+    }
+    $marker = 'panelavo-cloud:' . $authorizationId;
+    $lines = is_file($path) ? preg_split('/\R/', trim((string) file_get_contents($path))) ?: [] : [];
+    $lines = array_values(array_filter($lines, static fn($line) => !str_ends_with(trim((string) $line), $marker)));
+    if (($operation['action'] ?? '') === 'authorize') {
+        $key = cloudSshPublicKey($operation['publicKey'] ?? null);
+        $lines[] = 'restrict,no-user-rc,command="panelavo-cloud-v1 ' . $authorizationId . '" ' . $key . ' ' . $marker;
+    } elseif (($operation['action'] ?? '') !== 'revoke') invalidBrokerRequest();
+    $temporary = $path . '.tmp-' . bin2hex(random_bytes(6));
+    $content = $lines ? implode("\n", $lines) . "\n" : '';
+    if (file_put_contents($temporary, $content, LOCK_EX) === false || !chmod($temporary, 0644) || !chown($temporary, 'root') || !chgrp($temporary, 'root') || !rename($temporary, $path)) {
+        @unlink($temporary);
+        flock($lock, LOCK_UN);
+        fclose($lock);
+        respond(['ok' => false, 'code' => 'CLOUD_SSH_FAILED', 'message' => 'The root-owned Cloud SSH authorization could not be updated.']);
+    }
+    flock($lock, LOCK_UN);
+    fclose($lock);
+    return $identity + ['authorizationId' => $authorizationId];
+}
+
+function accountSshHostKey(): array
+{
+    $path = '/etc/ssh/ssh_host_ed25519_key.pub';
+    $value = is_file($path) && !is_link($path) ? trim((string) file_get_contents($path)) : '';
+    $parts = preg_split('/\s+/', $value) ?: [];
+    if (count($parts) < 2 || $parts[0] !== 'ssh-ed25519' || preg_match('/^[A-Za-z0-9+\/]+={0,2}$/', $parts[1]) !== 1) {
+        respond(['ok' => false, 'code' => 'CLOUD_SSH_UNAVAILABLE', 'message' => 'The server Ed25519 SSH host key is unavailable.']);
+    }
+    $blob = base64_decode($parts[1], true);
+    if (!is_string($blob) || strlen($blob) < 32) invalidBrokerRequest();
+    return [
+        'hostKey' => 'ssh-ed25519 ' . $parts[1],
+        'hostKeyFingerprint' => 'SHA256:' . rtrim(base64_encode(hash('sha256', $blob, true)), '='),
+    ];
+}
+
+function accountSshTarget(mixed $value): array
+{
+    $username = trim((string) $value);
+    if (preg_match('/^[a-z_][a-z0-9_-]{0,31}$/i', $username) !== 1 || !function_exists('posix_getpwnam')) invalidBrokerRequest();
+    $identity = posix_getpwnam($username);
+    if (!is_array($identity)) respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'That Unix account does not exist.']);
+    $uid = (int) ($identity['uid'] ?? -1); $gid = (int) ($identity['gid'] ?? -1);
+    $home = (string) ($identity['dir'] ?? ''); $shell = (string) ($identity['shell'] ?? '');
+    if ($uid < 0 || $gid < 0 || $home === '' || $home[0] !== '/' || !is_dir($home) || is_link($home)
+        || fileowner($home) !== $uid || $shell === '' || $shell[0] !== '/' || !is_executable($shell)
+        || preg_match('#/(?:false|nologin)$#', $shell) === 1) {
+        respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'That Unix account is not eligible for managed SSH commands.']);
+    }
+    return accountSshHostKey() + ['username' => $username, 'uid' => $uid, 'gid' => $gid, 'home' => $home, 'shell' => $shell];
+}
+
+function accountSshAuthorizedKeyContent(array $lines, string $authorizationId, ?string $publicKey): string
+{
+    $marker = 'panelavo-account-ssh:' . $authorizationId;
+    $lines = array_values(array_filter($lines, static fn($line) => !str_ends_with(trim((string) $line), $marker)));
+    if ($publicKey !== null) $lines[] = 'restrict,no-user-rc,command="' . PANELAVO_ACCOUNT_SSH_GATE . ' ' . $authorizationId . '" ' . $publicKey . ' ' . $marker;
+    return $lines ? implode("\n", $lines) . "\n" : '';
+}
+
+function runAccountSshSelfTest(): never
+{
+    $id = '36f58c46-d784-4eb6-a708-967242026307';
+    $key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH';
+    $unrelated = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI other';
+    $authorized = accountSshAuthorizedKeyContent([$unrelated], $id, $key);
+    if (!str_contains($authorized, 'restrict,no-user-rc,command="' . PANELAVO_ACCOUNT_SSH_GATE . ' ' . $id . '"') || !str_contains($authorized, $unrelated)) throw new RuntimeException('Account SSH forced-key self-test failed.');
+    $clean = accountSshAuthorizedKeyContent(preg_split('/\R/', trim($authorized)) ?: [], $id, null);
+    if ($clean !== $unrelated . "\n" || str_contains($clean, 'panelavo-account-ssh:')) throw new RuntimeException('Account SSH exact-key cleanup self-test failed.');
+    if (DIRECTORY_SEPARATOR === '/') {
+        $temporary = sys_get_temp_dir() . '/panelavo-account-ssh-self-test-' . bin2hex(random_bytes(6));
+        if (!mkdir($temporary, 0700)) throw new RuntimeException('Account SSH path self-test could not start.');
+        $link = $temporary . '/authorized_keys';
+        if (!symlink($temporary . '/target', $link) || !is_link($link)) throw new RuntimeException('Account SSH symlink rejection self-test failed.');
+        unlink($link); rmdir($temporary);
+    }
+    respond(['ok' => true]);
+}
+
+// Reads and replaces an account's authorized_keys as that account, so root
+// never opens a path in its home. Run with: <home> read|write; write takes
+// the new content on stdin. Exit codes: 2 unsafe path, 3 failed.
+const ACCOUNT_SSH_KEYS_SCRIPT = <<<'PHP'
+ini_set('display_errors', 'stderr');
+error_reporting(E_ALL);
+$home = (string) ($argv[1] ?? '');
+$action = (string) ($argv[2] ?? '');
+$owner = @fileowner($home);
+if ($home === '' || $home[0] !== '/' || !is_int($owner)) exit(2);
+$describe = static function (string $path): array {
+    $stat = @lstat($path);
+    return is_array($stat) ? [$stat['mode'] & 0170000, (int) $stat['uid']] : [0, -1];
+};
+$ssh = $home . '/.ssh';
+$path = $ssh . '/authorized_keys';
+[$sshKind, $sshOwner] = $describe($ssh);
+[$fileKind, $fileOwner] = $describe($path);
+if (($sshKind !== 0 && ($sshKind !== 0040000 || $sshOwner !== $owner))
+    || ($fileKind !== 0 && ($fileKind !== 0100000 || $fileOwner !== $owner))) exit(2);
+if ($action === 'read') {
+    if ($fileKind !== 0) {
+        $content = @file_get_contents($path, false, null, 0, 1048577);
+        if (!is_string($content) || strlen($content) > 1048576) exit(3);
+        echo $content;
+    }
+    exit(0);
+}
+if ($action !== 'write') exit(2);
+if ($sshKind === 0 && !@mkdir($ssh, 0700)) exit(3);
+@chmod($ssh, 0700);
+$temporary = $path . '.tmp-' . bin2hex(random_bytes(6));
+$output = @fopen($temporary, 'x');
+if (!$output) exit(3);
+$saved = stream_copy_to_stream(STDIN, $output) !== false && fflush($output);
+fclose($output);
+if (!$saved || !@chmod($temporary, 0600) || !@rename($temporary, $path)) {
+    @unlink($temporary);
+    exit(3);
+}
+PHP;
+
+/** Runs a command as a Unix account (null: as the bridge itself) with a clean environment, from '/'. */
+function runAsAccount(?string $username, string $home, array $command, string $stdin = '', int $timeout = 60, int $outputLimit = 1048577): array
+{
+    $prefix = $username === null ? [] : [
+        '/usr/bin/timeout', '--signal=KILL', $timeout . 's', '/usr/bin/sudo', '-n', '-u', $username, '--',
+        '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'HOME=' . $home, 'LANG=C.UTF-8',
+    ];
+    $process = proc_open(array_merge($prefix, $command), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $username === null ? null : '/');
+    if (!is_resource($process)) return ['code' => 1, 'stdout' => ''];
+    @fwrite($pipes[0], $stdin);
+    fclose($pipes[0]);
+    $stdout = (string) stream_get_contents($pipes[1], $outputLimit);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    return ['code' => proc_close($process), 'stdout' => $stdout];
+}
+
+/** Runs ACCOUNT_SSH_KEYS_SCRIPT as the target account. */
+function runAccountSshKeys(array $target, string $action, string $stdin = ''): array
+{
+    return runAsAccount((string) $target['username'], (string) $target['home'], [PHP_BINARY, '-n', '-r', ACCOUNT_SSH_KEYS_SCRIPT, '--', (string) $target['home'], $action], $stdin);
+}
+
+function mutateAccountSshKey(User $actor, array $operation): array
+{
+    if ($actor->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);
+    if (!is_executable(PANELAVO_ACCOUNT_SSH_GATE) || is_link(PANELAVO_ACCOUNT_SSH_GATE) || fileowner(PANELAVO_ACCOUNT_SSH_GATE) !== 0) {
+        respond(['ok' => false, 'code' => 'CLOUD_SSH_UNAVAILABLE', 'message' => 'Install the trusted Unix account SSH gate first.']);
+    }
+    $target = accountSshTarget($operation['targetUnixUser'] ?? null);
+    $action = (string) ($operation['action'] ?? '');
+    if ($action === 'inspect') return $target;
+    $authorizationId = strtolower((string) ($operation['authorizationId'] ?? ''));
+    if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $authorizationId) !== 1
+        || (int) ($operation['expectedUid'] ?? -1) !== $target['uid']
+        || !hash_equals((string) $actor->getId(), (string) ($operation['expectedActorId'] ?? ''))) invalidBrokerRequest();
+    if (!in_array($action, ['authorize', 'revoke'], true)) invalidBrokerRequest();
+    $key = $action === 'authorize' ? cloudSshPublicKey($operation['publicKey'] ?? null) : null;
+    if (!is_dir(PANELAVO_ACCOUNT_SSH_STATE) || is_link(PANELAVO_ACCOUNT_SSH_STATE) || fileowner(PANELAVO_ACCOUNT_SSH_STATE) !== 0) invalidBrokerRequest();
+    $lockPath = PANELAVO_ACCOUNT_SSH_STATE . '/lock-' . hash('sha256', $target['username'] . "\0" . $target['uid']);
+    if (is_link($lockPath)) invalidBrokerRequest();
+    $lock = fopen($lockPath, 'c');
+    if ($lock === false || !flock($lock, LOCK_EX)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
+    // The account's own SSH folder is read and replaced as that account, so a
+    // link planted there can never redirect root.
+    $current = runAccountSshKeys($target, 'read');
+    $result = $current['code'] !== 0 ? $current : runAccountSshKeys($target, 'write', accountSshAuthorizedKeyContent(
+        trim($current['stdout']) === '' ? [] : (preg_split('/\R/', trim($current['stdout'])) ?: []),
+        $authorizationId,
+        $key,
+    ));
+    flock($lock, LOCK_UN);
+    fclose($lock);
+    if ($result['code'] === 2) invalidBrokerRequest();
+    if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'CLOUD_SSH_FAILED', 'message' => 'The forced SSH key could not be updated safely.']);
+    return $target + ['authorizationId' => $authorizationId];
+}
+
+function configuredSiteRootDirectory(Site $site, ?string $directory = null): string
 {
     global $input;
-    $configured = array_key_exists('applicationRootDirectory', $input)
+    $configured = $directory ?? (array_key_exists('applicationRootDirectory', $input)
         && is_string($input['applicationRootDirectory'])
         ? $input['applicationRootDirectory']
-        : (string) $site->getRootDirectory();
+        : (string) $site->getRootDirectory());
     $relative = trim(str_replace('\\', '/', $configured), '/');
     if (strlen($relative) > 200 || str_contains($relative, "\0")) {
         respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
@@ -731,13 +2668,36 @@ function siteRootPath(Site $site): string
     if (!preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user)) {
         respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
     }
-    $base = realpath('/home/' . $user . '/htdocs');
-    if (!$base || !is_dir($base)) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $base = realSiteDirectory($site, 'htdocs');
+    if (!$base) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
 
     $relative = configuredSiteRootDirectory($site);
 
+    return validatedSiteRootPath($base, $relative, 'application');
+}
+
+function validatedSiteRootPath(string $base, string $relative, string $kind): string
+{
     $candidate = $base . ($relative === '' ? '' : '/' . $relative);
-    if (!pathIsContained($candidate, $base)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    if (!pathIsContained($candidate, $base)) {
+        $probe = $candidate;
+        $suffix = '';
+        while (!file_exists($probe) && !is_link($probe) && dirname($probe) !== $probe) {
+            $suffix = '/' . basename($probe) . $suffix;
+            $probe = dirname($probe);
+        }
+        $resolved = realpath($probe);
+        respond([
+            'ok' => false,
+            'code' => 'SITE_PATH_INVALID',
+            'data' => [
+                'kind' => $kind,
+                'requested' => $candidate,
+                'resolved' => $resolved === false ? null : $resolved . $suffix,
+                'boundary' => $base,
+            ],
+        ]);
+    }
     return realpath($candidate) ?: $candidate;
 }
 
@@ -785,7 +2745,7 @@ function pathIsContained(string $candidate, string $root): bool
 //   #panel:block:start ... #panel:block:end
 // ACME challenge requests stay reachable while blocking, so certificates for
 // the system domain keep renewing.
-function applyDomainConfig(string $template, array $aliases, string $block, string $systemDomain, string $redirectTo, array $wwwRedirects = []): string
+function applyDomainConfig(string $template, array $aliases, string $block, string $systemDomain, string $redirectTo, array $wwwCanonical = []): string
 {
     $stripped = [];
     $skipping = false;
@@ -809,13 +2769,16 @@ function applyDomainConfig(string $template, array $aliases, string $block, stri
         $result[] = $aliases
             ? $indent . 'server_name ' . $orig . ' ' . implode(' ', $aliases) . '; #panel:orig=' . $orig
             : $line;
-        if ($wwwRedirects) {
+        $redirectPairs = array_filter($wwwCanonical, fn($mode) => $mode !== 'both');
+        if ($redirectPairs) {
             $result[] = $indent . '#panel:www:start';
-            foreach ($wwwRedirects as $source) {
+            foreach ($redirectPairs as $bare => $mode) {
+                $source = $mode === 'apex' ? 'www.' . $bare : $bare;
+                $target = $mode === 'apex' ? $bare : 'www.' . $bare;
                 $result[] = $indent . 'set $panel_www_redirect "";';
                 $result[] = $indent . 'if ($host = "' . $source . '") { set $panel_www_redirect "1"; }';
                 $result[] = $indent . 'if ($request_uri ~ "^/\.well-known/acme-challenge/") { set $panel_www_redirect ""; }';
-                $result[] = $indent . 'if ($panel_www_redirect = "1") { return 301 https://www.' . $source . '$request_uri; }';
+                $result[] = $indent . 'if ($panel_www_redirect = "1") { return 301 https://' . $target . '$request_uri; }';
             }
             $result[] = $indent . '#panel:www:end';
         }
@@ -871,8 +2834,11 @@ function findSiteTool(string $home, string $binary, bool $asRoot = false): ?stri
 
 // Runs an allow-listed maintenance command inside the site root as the site
 // user, through env(1) so PATH/HOME survive sudo's environment reset.
-function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoot = false, array $extraEnv = [], ?string $workingDirectory = null): array
+function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoot = false, array $extraEnv = [], ?string $workingDirectory = null, ?string $stdin = null, int $outputLimit = 400000, ?string $stdinFile = null, ?string $stdoutFile = null): array
 {
+    // $stdinFile and $stdoutFile connect the command to files root opens
+    // itself: they must be root-private or otherwise trusted, never a path in
+    // a site home.
     $cwd = realpath($workingDirectory ?? siteRootPath($site));
     if (!$cwd) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
     // A caller-provided working directory must stay inside the site home.
@@ -911,10 +2877,22 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
         $asRoot ? $env : array_merge(['/usr/bin/sudo', '-n', '-u', $site->getUser(), '--'], $env),
         $args,
     );
-    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $cwd);
+    $process = proc_open($command, [
+        0 => $stdinFile !== null ? ['file', $stdinFile, 'r'] : ['pipe', 'r'],
+        1 => $stdoutFile !== null ? ['file', $stdoutFile, 'w'] : ['pipe', 'w'],
+        2 => ['pipe', 'w'],
+    ], $pipes, $cwd);
     if (!is_resource($process)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    fclose($pipes[0]);
-    stream_set_blocking($pipes[1], false);
+    if ($stdin !== null && isset($pipes[0])) {
+        // Written before any output is read, so only for commands that print
+        // little until their input ends.
+        for ($offset = 0, $length = strlen($stdin); $offset < $length; $offset += $written) {
+            $written = @fwrite($pipes[0], substr($stdin, $offset, 65536));
+            if (!$written) break;
+        }
+    }
+    if (isset($pipes[0])) fclose($pipes[0]);
+    if (isset($pipes[1])) stream_set_blocking($pipes[1], false);
     stream_set_blocking($pipes[2], false);
     $stdout = '';
     $stderr = '';
@@ -930,7 +2908,7 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
 
     while (true) {
         $read = [];
-        if (!feof($pipes[1])) $read[] = $pipes[1];
+        if (isset($pipes[1]) && !feof($pipes[1])) $read[] = $pipes[1];
         if (!feof($pipes[2])) $read[] = $pipes[2];
         if ($read) {
             $write = null;
@@ -939,7 +2917,7 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
             foreach ($read as $stream) {
                 $chunk = (string) fread($stream, 8192);
                 if ($chunk === '') continue;
-                if ($stream === $pipes[1]) $append($stdout, $chunk, 400000, $stdoutTruncated);
+                if (isset($pipes[1]) && $stream === $pipes[1]) $append($stdout, $chunk, $outputLimit, $stdoutTruncated);
                 else $append($stderr, $chunk, 100000, $stderrTruncated);
             }
         } else {
@@ -949,10 +2927,10 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
         $lastStatus = proc_get_status($process);
         if (!$lastStatus['running']) {
             foreach ([1, 2] as $index) {
-                while (!feof($pipes[$index])) {
+                while (isset($pipes[$index]) && !feof($pipes[$index])) {
                     $chunk = (string) fread($pipes[$index], 8192);
                     if ($chunk === '') break;
-                    if ($index === 1) $append($stdout, $chunk, 400000, $stdoutTruncated);
+                    if ($index === 1) $append($stdout, $chunk, $outputLimit, $stdoutTruncated);
                     else $append($stderr, $chunk, 100000, $stderrTruncated);
                 }
             }
@@ -965,7 +2943,7 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
         }
     }
 
-    fclose($pipes[1]);
+    if (isset($pipes[1])) fclose($pipes[1]);
     fclose($pipes[2]);
     $closedCode = proc_close($process);
     $code = $closedCode >= 0 ? $closedCode : (int) ($lastStatus['exitcode'] ?? 1);
@@ -1204,6 +3182,10 @@ function rootlessStorageDriverReady(string $driver): bool
 function cleanupRootlessDockerBeforeSiteDelete(Site $site): void
 {
     $identity = siteIdentity($site);
+    $socketGrant = rootlessSocketGrantPath($site);
+    if ($socketGrant !== null && (is_file($socketGrant) || is_link($socketGrant)) && !@unlink($socketGrant)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The site Docker socket grant could not be removed before website deletion.']);
+    }
     $runtime = '/run/user/' . $identity['uid'];
     $dataRoot = $identity['home'] . '/.local/share/docker';
     $unit = $identity['home'] . '/.config/systemd/user/docker.service';
@@ -1225,7 +3207,11 @@ function cleanupRootlessDockerBeforeSiteDelete(Site $site): void
         $stop = runRootlessSystemdCommand($site, ['systemctl', '--user', 'disable', '--now', 'docker.service'], 120);
         if ($stop['code'] !== 0 && pathIsSocket($runtime . '/docker.sock')) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The site user Docker service could not be stopped before website deletion.']);
     }
-    if (is_dir($dataRoot)) deleteTree($dataRoot);
+    if (is_dir($dataRoot) && !is_link($dataRoot)) {
+        // Container layers belong to subordinate ids, so root deletes them, but only
+        // by name from a working folder pinned to their real parent.
+        runPinnedAsRoot($site, dirname($dataRoot), ['/usr/bin/rm', '-rf', '--one-file-system', '--', basename($dataRoot)]);
+    }
     @unlink($manifest); @unlink($journal);
     $linger = runSiteCommand($site, ['loginctl', 'disable-linger', $identity['user']], 60, true);
     if ($linger['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The site user linger state could not be removed before website deletion.']);
@@ -1291,47 +3277,206 @@ function runTerminalCommand(Site $site, string $command, ?string $requestedCwd):
 // The four Compose filenames Panelavo recognizes, in priority order.
 const COMPOSE_CANDIDATES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
 
-// Locates the site's Compose file relative to the application root. The root is
-// the canonical location and always wins, but projects commonly keep their
-// Compose file in a dedicated subfolder (docker/, deploy/, .docker/, …), so when
-// no root candidate exists a bounded, breadth-first scan looks for one. The
-// scan is deterministic (alphabetical, shallowest-first) and skips dependency
-// and VCS trees so a Compose file vendored by a dependency is never mistaken for
-// the site's own. The returned path is always relative to $root (e.g.
+// Locates the site's Compose file relative to the application root (the search
+// runs in PROJECT_FILES_SCRIPT). The root is the canonical location and always
+// wins; otherwise a bounded, breadth-first scan of non-dependency folders finds
+// one. The returned path is always relative to $root (e.g.
 // "docker/compose.yaml"), so every `docker compose -f` invocation — which runs
 // with the application root as its working directory — and the host-safety scan
 // keep resolving against the application root.
 function findComposeFile(string $root): ?string
 {
-    foreach (COMPOSE_CANDIDATES as $candidate) {
-        if (is_file($root . '/' . $candidate)) return $candidate;
+    $file = projectFiles($root, true)['composeFile'] ?? null;
+    return is_string($file) ? $file : null;
+}
+
+// --- Project files -----------------------------------------------------------
+// Detection, Operations preflight and port repair need the application's own
+// files. Root never opens them: PROJECT_FILES_SCRIPT reads them as the account
+// whose home they are in, once per top-level call (nested checks reuse it), so
+// a link anywhere in the application is followed only with that user's
+// permissions. Values are the byte limits of returned content; 0 asks only
+// whether the file exists.
+const PROJECT_FILE_LIMITS = [
+    'package.json' => 1048576, 'composer.json' => 1048576,
+    'pyproject.toml' => 65536, 'requirements.txt' => 65536, 'Pipfile' => 65536,
+    '.env' => 262144, '.env.local' => 262144, '.env.production' => 262144,
+    'ecosystem.config.js' => 262144, 'ecosystem.config.cjs' => 262144, 'ecosystem.config.json' => 262144,
+    'Dockerfile' => 262144,
+    'package-lock.json' => 0, 'pnpm-lock.yaml' => 0, 'yarn.lock' => 0, 'bun.lock' => 0, 'bun.lockb' => 0,
+    '.yarnrc.yml' => 0, 'pnpm-workspace.yaml' => 0, 'composer.lock' => 0,
+    'uv.lock' => 0, 'poetry.lock' => 0, 'Pipfile.lock' => 0,
+    'wp-config.php' => 0, 'wp-load.php' => 0, 'artisan' => 0, 'bin/console' => 0, 'craft' => 0,
+    'manage.py' => 0, 'index.html' => 0, '.venv/bin/python' => 0, 'venv/bin/python' => 0,
+];
+
+const PROJECT_FILES_SCRIPT = <<<'PHP'
+ini_set('display_errors', 'stderr');
+error_reporting(E_ALL);
+// <root>; stdin {"limits": {name: bytes}, "compose": [names]}. Prints the
+// project files and folder summary root's detection needs, read with this
+// user's own permissions.
+$root = rtrim((string) ($argv[1] ?? ''), '/');
+$request = json_decode((string) stream_get_contents(STDIN), true);
+if ($root === '' || !is_array($request) || !is_array($request['limits'] ?? null) || !is_array($request['compose'] ?? null)) exit(2);
+$read = static function (string $path, int $limit): ?array {
+    if (!@is_file($path)) return null;
+    $size = @filesize($path);
+    $data = $limit > 0 ? @file_get_contents($path, false, null, 0, $limit) : '';
+    return ['size' => is_int($size) ? $size : PHP_INT_MAX, 'link' => is_link($path), 'data' => base64_encode(is_string($data) ? $data : '')];
+};
+$out = ['files' => [], 'dockerfiles' => [], 'composeFile' => null,
+    'structure' => ['manifests' => [], 'candidates' => [], 'scannedDirectories' => 0, 'truncated' => false]];
+if (@is_dir($root)) {
+    foreach ($request['limits'] as $name => $limit) $out['files'][(string) $name] = $read($root . '/' . $name, (int) $limit);
+    $dockerfiles = @glob($root . '/Dockerfile.*') ?: [];
+    sort($dockerfiles, SORT_STRING);
+    foreach (array_slice($dockerfiles, 0, 20) as $path) {
+        $entry = $read($path, 262144);
+        if ($entry === null) continue;
+        $out['files'][basename($path)] = $entry;
+        $out['dockerfiles'][] = basename($path);
+    }
+    // Compose: a root candidate wins; otherwise a deterministic (alphabetical,
+    // shallowest-first) scan that skips dependency and VCS trees, so a Compose
+    // file vendored by a dependency is never mistaken for the site's own.
+    $compose = null;
+    foreach ($request['compose'] as $candidate) {
+        if (@is_file($root . '/' . $candidate)) { $compose = (string) $candidate; break; }
     }
     $ignored = ['node_modules', 'vendor', '.git', '.svn', '.hg', 'backups', 'storage', 'cache', '.cache', 'tmp'];
-    $maxDepth = 3;
-    $queue = [['dir' => $root, 'rel' => '', 'depth' => 0]];
-    while ($queue) {
+    $queue = $compose === null ? [['dir' => $root, 'rel' => '', 'depth' => 0]] : [];
+    while ($queue && $compose === null) {
         $node = array_shift($queue);
-        if ($node['depth'] >= $maxDepth) continue;
+        if ($node['depth'] >= 3) continue;
         $entries = @scandir($node['dir']);
         if ($entries === false) continue;
         sort($entries, SORT_STRING);
         foreach ($entries as $entry) {
             if ($entry === '.' || $entry === '..') continue;
             $path = $node['dir'] . '/' . $entry;
-            if (is_link($path) || !is_dir($path) || in_array($entry, $ignored, true)) continue;
+            if (is_link($path) || !@is_dir($path) || in_array($entry, $ignored, true)) continue;
             $rel = ($node['rel'] === '' ? '' : $node['rel'] . '/') . $entry;
-            foreach (COMPOSE_CANDIDATES as $candidate) {
-                if (is_file($path . '/' . $candidate)) return $rel . '/' . $candidate;
+            foreach ($request['compose'] as $candidate) {
+                if (@is_file($path . '/' . $candidate)) { $compose = $rel . '/' . $candidate; break 2; }
             }
             $queue[] = ['dir' => $path, 'rel' => $rel, 'depth' => $node['depth'] + 1];
         }
     }
-    return null;
+    if ($compose !== null) {
+        $out['composeFile'] = $compose;
+        $out['files'][$compose] = $read($root . '/' . $compose, 1048576);
+    }
+    // Folder summary: manifests in the root and up to two levels below,
+    // never through links, at most 40 folders.
+    $markers = [
+        'compose.yaml' => 'Docker', 'compose.yml' => 'Docker',
+        'docker-compose.yaml' => 'Docker', 'docker-compose.yml' => 'Docker',
+        'package.json' => 'Node.js', 'composer.json' => 'PHP', 'artisan' => 'Laravel',
+        'wp-load.php' => 'WordPress', 'requirements.txt' => 'Python',
+        'pyproject.toml' => 'Python', 'Pipfile' => 'Python', 'manage.py' => 'Django',
+        'index.html' => 'Static HTML',
+    ];
+    $skipped = ['node_modules', 'vendor', '.git', 'backups', 'storage', 'cache', 'tmp',
+        'uploads', 'media', 'logs', 'tests', 'test', '__tests__'];
+    $scanRoot = realpath($root);
+    $structure = $out['structure'];
+    $queue = $scanRoot !== false && is_dir($scanRoot) ? [['path' => $scanRoot, 'relative' => '', 'depth' => 0]] : [];
+    while ($queue) {
+        $node = array_shift($queue);
+        $structure['scannedDirectories']++;
+        $evidence = [];
+        $kinds = [];
+        foreach ($markers as $marker => $kind) {
+            $file = $node['path'] . '/' . $marker;
+            if (!is_link($file) && @is_file($file)) {
+                $evidence[] = $marker;
+                $kinds[] = $kind;
+            }
+        }
+        if ($node['relative'] === '') $structure['manifests'] = $evidence;
+        elseif ($evidence) $structure['candidates'][] = [
+            'path' => $node['relative'], 'kinds' => array_values(array_unique($kinds)), 'evidence' => $evidence,
+        ];
+        if ($node['depth'] >= 2) continue;
+        $entries = @scandir($node['path']);
+        if ($entries === false) continue;
+        foreach ($entries as $entry) {
+            if ($entry[0] === '.' || in_array($entry, $skipped, true)) continue;
+            $path = $node['path'] . '/' . $entry;
+            if (is_link($path) || !@is_dir($path)) continue;
+            $real = realpath($path);
+            if ($real === false || !str_starts_with($real, $scanRoot . '/')) continue;
+            if ($structure['scannedDirectories'] + count($queue) >= 40) {
+                $structure['truncated'] = true;
+                continue;
+            }
+            $queue[] = ['path' => $real, 'relative' => ltrim($node['relative'] . '/' . $entry, '/'), 'depth' => $node['depth'] + 1];
+        }
+    }
+    $out['structure'] = $structure;
+}
+echo json_encode($out, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+PHP;
+
+/**
+ * The application's project files and folder summary (PROJECT_FILES_SCRIPT),
+ * read as the account whose home $root is in. $fresh reads them again; the
+ * nested checks of one call reuse the result.
+ */
+function projectFiles(string $root, bool $fresh = false): array
+{
+    static $cache = [];
+    if (!$fresh && isset($cache[$root])) return $cache[$root];
+    $request = (string) json_encode(['limits' => PROJECT_FILE_LIMITS, 'compose' => COMPOSE_CANDIDATES], JSON_UNESCAPED_SLASHES);
+    $command = [PHP_BINARY, '-n', '-r', PROJECT_FILES_SCRIPT, '--', $root];
+    if (preg_match('#^/home/([A-Za-z0-9._-]{1,64})/#', $root, $match) === 1) {
+        $account = function_exists('posix_getpwnam') ? posix_getpwnam($match[1]) : false;
+        if (!is_array($account) || (int) $account['uid'] < 1) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+        $result = runAsAccount($match[1], (string) $account['dir'], $command, $request, 120, 16777216);
+    } elseif (!str_starts_with($root, '/home')) {
+        // Folders outside /home (self-test fixtures) are read by the bridge itself.
+        $result = runAsAccount(null, '', $command, $request, 120, 16777216);
+    } else {
+        invalidBrokerRequest();
+    }
+    $decoded = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    if (!is_array($decoded) || !is_array($decoded['files'] ?? null) || !is_array($decoded['structure'] ?? null)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The application files could not be inspected as the site user.']);
+    }
+    return $cache[$root] = $decoded;
 }
 
-function detectFramework(string $root, ?array $package = null): string
+/** Whether a project file exists as a regular file (links followed as the site user). */
+function projectFileExists(array $files, string $name): bool
 {
-    $package ??= is_file($root . '/package.json') ? json_decode((string) file_get_contents($root . '/package.json'), true) : null;
+    return is_array($files['files'][$name] ?? null);
+}
+
+/**
+ * A project file's content: null when it is missing, when $noLinks and it is
+ * a link, or (unless $prefix) when it is larger than its limit. With $prefix,
+ * its first bytes up to the limit.
+ */
+function projectFileText(array $files, string $name, bool $prefix = false, bool $noLinks = false): ?string
+{
+    $entry = $files['files'][$name] ?? null;
+    if (!is_array($entry) || ($noLinks && !empty($entry['link']))) return null;
+    $data = base64_decode((string) ($entry['data'] ?? ''), true);
+    if (!is_string($data) || (!$prefix && (int) ($entry['size'] ?? -1) !== strlen($data))) return null;
+    return $data;
+}
+
+function projectJson(array $files, string $name): ?array
+{
+    $text = projectFileText($files, $name);
+    $decoded = $text === null ? null : json_decode($text, true);
+    return is_array($decoded) ? $decoded : null;
+}
+
+function detectFramework(array $files, ?array $package = null): string
+{
+    $package ??= projectJson($files, 'package.json');
     $deps = is_array($package) ? array_merge($package['dependencies'] ?? [], $package['devDependencies'] ?? []) : [];
     foreach ([
         'next' => 'Next.js', 'nuxt' => 'Nuxt', '@remix-run/node' => 'Remix', 'astro' => 'Astro',
@@ -1342,25 +3487,25 @@ function detectFramework(string $root, ?array $package = null): string
     ] as $dep => $label) {
         if (isset($deps[$dep])) return $label;
     }
-    $composer = is_file($root . '/composer.json') ? json_decode((string) file_get_contents($root . '/composer.json'), true) : null;
+    $composer = projectJson($files, 'composer.json');
     $phpDeps = is_array($composer) ? ($composer['require'] ?? []) : [];
     if (isset($phpDeps['laravel/framework'])) return 'Laravel';
     if (isset($phpDeps['symfony/framework-bundle'])) return 'Symfony';
-    if (is_file($root . '/wp-config.php') || is_file($root . '/wp-load.php')) return 'WordPress';
-    if (is_file($root . '/artisan')) return 'Laravel';
-    if (is_file($root . '/bin/console')) return 'Symfony';
-    if (is_file($root . '/craft')) return 'Craft CMS';
-    if (is_file($root . '/manage.py')) return 'Django';
+    if (projectFileExists($files, 'wp-config.php') || projectFileExists($files, 'wp-load.php')) return 'WordPress';
+    if (projectFileExists($files, 'artisan')) return 'Laravel';
+    if (projectFileExists($files, 'bin/console')) return 'Symfony';
+    if (projectFileExists($files, 'craft')) return 'Craft CMS';
+    if (projectFileExists($files, 'manage.py')) return 'Django';
     $pythonManifest = '';
     foreach (['pyproject.toml', 'requirements.txt', 'Pipfile'] as $manifest) {
-        if (is_file($root . '/' . $manifest)) $pythonManifest .= (string) @file_get_contents($root . '/' . $manifest, false, null, 0, 65536);
+        $pythonManifest .= (string) projectFileText($files, $manifest, true);
     }
     if ($pythonManifest !== '') {
         foreach (['fastapi' => 'FastAPI', 'flask' => 'Flask', 'django' => 'Django'] as $needle => $label) {
             if (preg_match('/^\s*(?:"|\')?' . $needle . '\b/im', $pythonManifest)) return $label;
         }
     }
-    if (findComposeFile($root) !== null) return 'Docker Compose';
+    if (($files['composeFile'] ?? null) !== null) return 'Docker Compose';
     return '';
 }
 
@@ -1369,14 +3514,14 @@ function detectFramework(string $root, ?array $package = null): string
 // otherwise npm is the safe default. Two disagreeing lockfiles are reported
 // as ambiguous instead of guessing. "detail" carries the exact install
 // command so the UI previews exactly what would run.
-function detectNodeManager(string $root, ?array $package, string $home): array
+function detectNodeManager(array $files, ?array $package, string $home): array
 {
     $locks = [];
-    if (is_file($root . '/package-lock.json')) $locks['npm'] = 'package-lock.json';
-    if (is_file($root . '/pnpm-lock.yaml')) $locks['pnpm'] = 'pnpm-lock.yaml';
-    if (is_file($root . '/yarn.lock')) $locks['yarn'] = 'yarn.lock';
-    if (is_file($root . '/bun.lock')) $locks['bun'] = 'bun.lock';
-    elseif (is_file($root . '/bun.lockb')) $locks['bun'] = 'bun.lockb';
+    if (projectFileExists($files, 'package-lock.json')) $locks['npm'] = 'package-lock.json';
+    if (projectFileExists($files, 'pnpm-lock.yaml')) $locks['pnpm'] = 'pnpm-lock.yaml';
+    if (projectFileExists($files, 'yarn.lock')) $locks['yarn'] = 'yarn.lock';
+    if (projectFileExists($files, 'bun.lock')) $locks['bun'] = 'bun.lock';
+    elseif (projectFileExists($files, 'bun.lockb')) $locks['bun'] = 'bun.lockb';
 
     $declared = null;
     $field = $package['packageManager'] ?? null;
@@ -1398,7 +3543,7 @@ function detectNodeManager(string $root, ?array $package, string $home): array
     $command = match ($id) {
         'npm' => $lockfile ? 'npm ci' : 'npm install',
         'pnpm' => $lockfile ? 'pnpm install --frozen-lockfile' : 'pnpm install',
-        'yarn' => is_file($root . '/.yarnrc.yml') ? 'yarn install --immutable'
+        'yarn' => projectFileExists($files, '.yarnrc.yml') ? 'yarn install --immutable'
             : ($lockfile ? 'yarn install --frozen-lockfile' : 'yarn install'),
         'bun' => $lockfile ? 'bun install --frozen-lockfile' : 'bun install',
     };
@@ -1414,12 +3559,12 @@ function detectNodeManager(string $root, ?array $package, string $home): array
 // Same idea for Python: an explicit lockfile (uv.lock, poetry.lock,
 // Pipfile.lock) selects the tool; without one the manifest decides, and pip
 // with requirements.txt into a project-owned .venv is the fallback.
-function detectPythonManager(string $root, string $home): ?array
+function detectPythonManager(array $files, string $home): ?array
 {
     $locks = [];
-    if (is_file($root . '/uv.lock')) $locks['uv'] = 'uv.lock';
-    if (is_file($root . '/poetry.lock')) $locks['poetry'] = 'poetry.lock';
-    if (is_file($root . '/Pipfile.lock')) $locks['pipenv'] = 'Pipfile.lock';
+    if (projectFileExists($files, 'uv.lock')) $locks['uv'] = 'uv.lock';
+    if (projectFileExists($files, 'poetry.lock')) $locks['poetry'] = 'poetry.lock';
+    if (projectFileExists($files, 'Pipfile.lock')) $locks['pipenv'] = 'Pipfile.lock';
     if (count($locks) > 1) {
         return [
             'id' => 'unknown',
@@ -1430,11 +3575,11 @@ function detectPythonManager(string $root, string $home): ?array
                 . '). Keep the lockfile of one tool only.',
         ];
     }
-    $pyproject = is_file($root . '/pyproject.toml') ? (string) @file_get_contents($root . '/pyproject.toml', false, null, 0, 65536) : '';
+    $pyproject = (string) projectFileText($files, 'pyproject.toml', true);
     $id = count($locks) === 1 ? array_key_first($locks) : null;
     if ($id === null && $pyproject !== '' && str_contains($pyproject, '[tool.poetry]')) $id = 'poetry';
-    if ($id === null && is_file($root . '/Pipfile')) $id = 'pipenv';
-    if ($id === null && is_file($root . '/requirements.txt')) $id = 'pip';
+    if ($id === null && projectFileExists($files, 'Pipfile')) $id = 'pipenv';
+    if ($id === null && projectFileExists($files, 'requirements.txt')) $id = 'pip';
     if ($id === null && $pyproject !== '') $id = 'uv';
     if ($id === null) return null;
     $labels = ['uv' => 'uv', 'poetry' => 'Poetry', 'pipenv' => 'Pipenv', 'pip' => 'pip'];
@@ -1460,6 +3605,199 @@ function composeProjectName(Site $site): string
 {
     $name = trim(strtolower((string) preg_replace('/[^a-z0-9]+/i', '-', $site->getDomainName())), '-');
     return 'panelavo-' . ($name !== '' ? $name : 'site');
+}
+
+function validComposeProjectName(string $name): bool
+{
+    return strlen($name) <= 128 && preg_match('/^[a-z0-9][a-z0-9_-]*$/', $name) === 1;
+}
+
+function composeConfigCommand(string $file, string $project): array
+{
+    return ['docker', 'compose', '-f', $file, '-p', $project, 'config', '--format', 'json'];
+}
+
+function composeProjectPathEvidence(string $path, string $workingDirectory, string $root, string $sourceFile, int $uid, string $domain): ?string
+{
+    if ($path === '') return null;
+    if ($path[0] !== '/' && $workingDirectory !== '') $path = rtrim($workingDirectory, '/') . '/' . $path;
+    $normalized = normalizeAbsolutePath($path);
+    if ($normalized === null) return null;
+    $source = normalizeAbsolutePath($sourceFile);
+    if (($source !== null && $normalized === $source) || pathIsContained($normalized, $root)) return 'site-path';
+    $runtime = '/run/user/' . $uid . '/panelavo-compose/';
+    $prefix = hash('sha256', $domain) . '-';
+    if (str_starts_with($normalized, $runtime)
+        && preg_match('/^' . preg_quote($prefix, '/') . '[a-f0-9]{12}\.json$/', basename($normalized)) === 1) {
+        return 'panelavo-runtime-config';
+    }
+    return null;
+}
+
+// Pure selector used by the live daemon resolver and its fixture tests. A
+// project is adopted only when Docker's own Compose labels are tied back to
+// this application root (or an exact Panelavo ephemeral config). Matching
+// named resources without that proof block a new project instead of risking
+// a second empty volume set.
+function selectComposeProjectIdentity(string $generated, string $root, string $sourceFile, int $uid, string $domain, array $config, array $inventory): array
+{
+    if (($inventory['status'] ?? '') !== 'ok') {
+        return ['status' => 'unavailable', 'name' => null, 'source' => null,
+            'detail' => (string) ($inventory['detail'] ?? 'The site-user Docker project inventory is unavailable.'), 'candidates' => []];
+    }
+    $linked = []; $weak = []; $foreign = []; $invalidLinked = [];
+    foreach ((array) ($inventory['containers'] ?? []) as $container) {
+        if (!is_array($container)) continue;
+        $project = (string) ($container['project'] ?? '');
+        $working = (string) ($container['workingDirectory'] ?? '');
+        $sourceEvidence = []; $bindEvidence = [];
+        $hasSourceMetadata = $working !== '' || !empty($container['configFiles']);
+        if (($proof = composeProjectPathEvidence($working, '', $root, $sourceFile, $uid, $domain)) !== null) $sourceEvidence[] = 'working-directory:' . $proof;
+        foreach ((array) ($container['configFiles'] ?? []) as $path) {
+            if (($proof = composeProjectPathEvidence((string) $path, $working, $root, $sourceFile, $uid, $domain)) !== null) $sourceEvidence[] = 'config:' . $proof;
+        }
+        foreach ((array) ($container['bindSources'] ?? []) as $path) {
+            if (($proof = composeProjectPathEvidence((string) $path, '', $root, $sourceFile, $uid, $domain)) !== null) $bindEvidence[] = 'bind:' . $proof;
+        }
+        if (!$sourceEvidence && $hasSourceMetadata) {
+            if (validComposeProjectName($project)) $foreign[$project] = true;
+            continue;
+        }
+        if (!$sourceEvidence && !$bindEvidence) {
+            if (!empty($container['bindSources']) && validComposeProjectName($project)) $foreign[$project] = true;
+            continue;
+        }
+        if (!validComposeProjectName($project)) { $invalidLinked[] = $project; continue; }
+        if ($sourceEvidence) {
+            foreach (array_unique(array_merge($sourceEvidence, $bindEvidence)) as $proof) $linked[$project][$proof] = true;
+        } else {
+            foreach (array_unique($bindEvidence) as $proof) $weak[$project][$proof] = true;
+        }
+    }
+    if ($invalidLinked) {
+        return ['status' => 'unavailable', 'name' => null, 'source' => null,
+            'detail' => 'A site-linked Compose container has an invalid project label.', 'candidates' => []];
+    }
+
+    $volumeKeys = array_fill_keys(array_map('strval', array_keys((array) ($config['volumes'] ?? []))), true);
+    $networkKeys = array_fill_keys(array_map('strval', array_keys((array) ($config['networks'] ?? []))), true);
+    $remnants = []; $invalidRemnants = [];
+    foreach (['volumes' => $volumeKeys, 'networks' => $networkKeys] as $kind => $declared) {
+        foreach ((array) ($inventory[$kind] ?? []) as $resource) {
+            if (!is_array($resource)) continue;
+            $logicalName = (string) ($resource['logicalName'] ?? '');
+            if ($logicalName === '' || !isset($declared[$logicalName])) continue;
+            $project = (string) ($resource['project'] ?? '');
+            if (!validComposeProjectName($project)) { $invalidRemnants[] = $project; continue; }
+            $remnants[$project][$kind . ':' . $logicalName] = true;
+        }
+    }
+    if ($invalidRemnants) {
+        return ['status' => 'unavailable', 'name' => null, 'source' => null,
+            'detail' => 'A matching Compose volume or network has an invalid project label.', 'candidates' => []];
+    }
+
+    $shared = array_values(array_intersect(array_keys($linked), array_keys($foreign)));
+    if ($shared) {
+        sort($shared, SORT_STRING);
+        return ['status' => 'ambiguous', 'name' => null, 'source' => null,
+            'detail' => 'One Compose project label is shared by this application and a foreign application path.', 'candidates' => $shared];
+    }
+    if (isset($foreign[$generated])) {
+        return ['status' => 'ambiguous', 'name' => null, 'source' => null,
+            'detail' => 'The generated project name is already attached to a foreign application path.', 'candidates' => [$generated]];
+    }
+    foreach (array_keys($foreign) as $project) unset($remnants[$project]);
+
+    $candidates = array_values(array_unique(array_merge(array_keys($linked), array_keys($weak), array_keys($remnants))));
+    sort($candidates, SORT_STRING);
+    if (!$linked && $weak) {
+        return ['status' => 'ambiguous', 'name' => null, 'source' => null,
+            'detail' => 'A Compose project bind-mounts this application, but no source configuration or working directory proves ownership.',
+            'candidates' => $candidates];
+    }
+    if (!$linked && count($candidates) === 1 && $candidates[0] === $generated) {
+        $evidence = array_keys($remnants[$generated]); sort($evidence, SORT_STRING);
+        return ['status' => 'existing', 'name' => $generated, 'source' => 'named-resources',
+            'detail' => 'Using the deterministic project name already attached to matching named Compose resources.',
+            'candidates' => [$generated], 'evidenceDigest' => hash('sha256', json_encode([$generated, $evidence], JSON_UNESCAPED_SLASHES) ?: '')];
+    }
+    if (count($candidates) > 1 || (!$linked && $remnants)) {
+        return ['status' => 'ambiguous', 'name' => null, 'source' => null,
+            'detail' => !$linked
+                ? 'Existing named Compose resources match this application, but no site-linked container proves their project identity.'
+                : 'More than one existing Compose project is linked to this application or its named resources.',
+            'candidates' => $candidates];
+    }
+    if (count($linked) === 1) {
+        $name = (string) array_key_first($linked);
+        $evidence = array_keys($linked[$name]); sort($evidence, SORT_STRING);
+        return ['status' => 'existing', 'name' => $name, 'source' => 'container-labels',
+            'detail' => 'Using the existing Compose project proven by this site user\'s container labels.',
+            'candidates' => [$name], 'evidenceDigest' => hash('sha256', json_encode([$name, $evidence], JSON_UNESCAPED_SLASHES) ?: '')];
+    }
+    return ['status' => 'new', 'name' => $generated, 'source' => 'generated',
+        'detail' => 'No existing site-linked Compose project or matching named resources were found.',
+        'candidates' => [], 'evidenceDigest' => hash('sha256', 'new:' . $generated)];
+}
+
+function rootlessComposeProjectInventory(Site $site): array
+{
+    $definitions = [
+        'containers' => ['docker', 'container', 'ls', '--all', '--filter', 'label=com.docker.compose.project', '--quiet'],
+        'volumes' => ['docker', 'volume', 'ls', '--filter', 'label=com.docker.compose.project', '--quiet'],
+        'networks' => ['docker', 'network', 'ls', '--filter', 'label=com.docker.compose.project', '--quiet'],
+    ];
+    $inspected = [];
+    foreach ($definitions as $kind => $command) {
+        $listed = runRootlessDockerCommand($site, $command, 20);
+        if ($listed['code'] !== 0) return ['status' => 'unavailable', 'detail' => 'The site-user Docker ' . rtrim($kind, 's') . ' inventory could not be listed.'];
+        $ids = array_values(array_unique(array_filter(preg_split('/\R/', trim($listed['stdout'])) ?: [], 'strlen')));
+        if (count($ids) > 200) return ['status' => 'unavailable', 'detail' => 'The site-user Docker Compose inventory exceeds the safe inspection limit.'];
+        if (!$ids) { $inspected[$kind] = []; continue; }
+        foreach ($ids as $id) {
+            if (preg_match($kind === 'containers' ? '/^[a-f0-9]{12,64}$/i' : '/^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/', $id) !== 1) {
+                return ['status' => 'unavailable', 'detail' => 'The site-user Docker inventory returned an invalid resource identifier.'];
+            }
+        }
+        $inspect = runRootlessDockerCommand($site, array_merge(['docker', rtrim($kind, 's'), 'inspect'], $ids), 30);
+        $decoded = $inspect['code'] === 0 ? json_decode($inspect['stdout'], true) : null;
+        if (!is_array($decoded) || count($decoded) !== count($ids)) return ['status' => 'unavailable', 'detail' => 'The site-user Docker ' . rtrim($kind, 's') . ' inventory could not be inspected completely.'];
+        $inspected[$kind] = $decoded;
+    }
+    $containers = [];
+    foreach ($inspected['containers'] as $item) {
+        $labels = is_array($item['Config']['Labels'] ?? null) ? $item['Config']['Labels'] : [];
+        $configFiles = array_values(array_filter(array_map('trim', explode(',', (string) ($labels['com.docker.compose.project.config_files'] ?? ''))), 'strlen'));
+        $bindSources = [];
+        foreach ((array) ($item['Mounts'] ?? []) as $mount) {
+            if (is_array($mount) && strtolower((string) ($mount['Type'] ?? '')) === 'bind' && is_string($mount['Source'] ?? null)) $bindSources[] = $mount['Source'];
+        }
+        $containers[] = ['project' => (string) ($labels['com.docker.compose.project'] ?? ''),
+            'service' => (string) ($labels['com.docker.compose.service'] ?? ''),
+            'workingDirectory' => (string) ($labels['com.docker.compose.project.working_dir'] ?? ''),
+            'configFiles' => $configFiles, 'bindSources' => array_values(array_unique($bindSources))];
+    }
+    $resources = static function (array $items, string $label): array {
+        $result = [];
+        foreach ($items as $item) {
+            $labels = is_array($item['Labels'] ?? null) ? $item['Labels'] : [];
+            $result[] = ['project' => (string) ($labels['com.docker.compose.project'] ?? ''),
+                'logicalName' => (string) ($labels[$label] ?? '')];
+        }
+        return $result;
+    };
+    return ['status' => 'ok', 'containers' => $containers,
+        'volumes' => $resources($inspected['volumes'], 'com.docker.compose.volume'),
+        'networks' => $resources($inspected['networks'], 'com.docker.compose.network')];
+}
+
+function resolveRootlessComposeProject(Site $site, string $root, string $sourceFile, array $config): array
+{
+    $identity = siteIdentity($site);
+    $absoluteSource = str_starts_with($sourceFile, '/') ? $sourceFile : rtrim($root, '/') . '/' . $sourceFile;
+    return selectComposeProjectIdentity(composeProjectName($site), $root, $absoluteSource, (int) $identity['uid'],
+        (string) $site->getDomainName(), $config, rootlessComposeProjectInventory($site));
 }
 
 function expectedSitePort(Site $site): ?int
@@ -1532,15 +3870,36 @@ function requestedSitePort(array $siteInput): ?int
     return is_numeric($port) ? brokerPortValue($port) : null;
 }
 
+function requestedPortConflict(
+    ?int $requested,
+    ?int $current,
+    array $reserved,
+    ?array $probe,
+): ?string {
+    if ($requested === null || $requested === $current || !in_array($requested, $reserved, true)) return null;
+    if ($probe && !empty($probe['owned']) && !empty($probe['loopback']) && !empty($probe['reachable'])) return null;
+    return is_string($probe['detail'] ?? null) && $probe['detail'] !== ''
+        ? $probe['detail']
+        : 'Application port ' . $requested . ' is already reserved or listening on this server.';
+}
+
 // Read listening sockets once from the host and mark the processes that are
 // owned by this site's Unix user. The UI receives only port numbers and a safe
 // summary; PIDs and command lines never leave the bridge.
-function hostListeningPorts(Site $site): array
+function hostListeningPortInspection(Site $site): array
 {
     $binary = is_executable('/usr/bin/ss') ? '/usr/bin/ss' : (is_executable('/usr/sbin/ss') ? '/usr/sbin/ss' : null);
-    if (!$binary) return [];
+    if (!$binary) return [
+        'available' => false,
+        'listeners' => [],
+        'detail' => 'Panelavo could not inspect listeners because the ss tool is unavailable.',
+    ];
     $result = runSiteCommand($site, [$binary, '-H', '-ltnp'], 15, true);
-    if ($result['code'] !== 0) return [];
+    if ($result['code'] !== 0) return [
+        'available' => false,
+        'listeners' => [],
+        'detail' => 'Panelavo could not inspect the server listener table. Refresh after checking the ss tool and broker permissions.',
+    ];
     $account = function_exists('posix_getpwnam') ? posix_getpwnam((string) $site->getUser()) : false;
     $siteUid = is_array($account) ? (int) ($account['uid'] ?? -1) : -1;
     $root = siteRootPath($site);
@@ -1567,7 +3926,7 @@ function hostListeningPorts(Site $site): array
         }
         $items[] = ['port' => $port, 'address' => (string) $parts[3], 'siteOwned' => $siteOwned, 'process' => $process];
     }
-    return $items;
+    return ['available' => true, 'listeners' => $items, 'detail' => 'Listener ownership was inspected.'];
 }
 
 function isSafeEndpointAddress(string $address, int $port): bool
@@ -1584,7 +3943,8 @@ function manageSiteEndpoint($manager, Site $site, array $operation): array
 {
     $action = $operation['action'] ?? null;
     if (!in_array($action, ['list', 'verify'], true)) invalidBrokerRequest();
-    $listeners = hostListeningPorts($site);
+    $inspection = hostListeningPortInspection($site);
+    $listeners = $inspection['listeners'];
     $owned = array_values(array_map(
         static fn(array $item): array => [
             'port' => (int) $item['port'],
@@ -1599,10 +3959,22 @@ function manageSiteEndpoint($manager, Site $site, array $operation): array
         ),
     ));
     usort($owned, static fn(array $left, array $right): int => $left['port'] <=> $right['port']);
-    $result = ['ports' => $owned, 'checkedAt' => gmdate(DATE_ATOM)];
+    $result = [
+        'ports' => $owned,
+        'inspectionAvailable' => $inspection['available'],
+        'inspectionDetail' => $inspection['detail'],
+        'checkedAt' => gmdate(DATE_ATOM),
+    ];
     if ($action === 'list') return $result;
 
     $port = brokerPortValue($operation['port'] ?? null);
+    if (empty($inspection['available'])) return $result + ['probe' => [
+        'port' => $port,
+        'owned' => false,
+        'loopback' => false,
+        'reachable' => false,
+        'detail' => $inspection['detail'],
+    ]];
     $endpointDomain = isset($operation['endpointDomain'])
         ? brokerDomainValue($operation['endpointDomain'])
         : null;
@@ -1628,10 +4000,17 @@ function manageSiteEndpoint($manager, Site $site, array $operation): array
         static fn(array $item): bool => !empty($item['siteOwned'])
             && isSafeEndpointAddress((string) $item['address'], $port),
     ));
-    if (!$eligible) {
-        $detail = $matching
-            ? 'Port ' . $port . ' is listening, but it is not a loopback listener owned by this project.'
-            : 'Port ' . $port . ' is not listening yet.';
+    $ineligible = array_values(array_filter(
+        $matching,
+        static fn(array $item): bool => empty($item['siteOwned'])
+            || !isSafeEndpointAddress((string) $item['address'], $port),
+    ));
+    if (!$eligible || $ineligible) {
+        $detail = !$matching
+            ? 'Port ' . $port . ' is not listening yet.'
+            : ($eligible
+                ? 'Port ' . $port . ' also has a public, wildcard, or foreign listener and cannot be used safely.'
+                : 'Port ' . $port . ' is listening, but it is not a loopback listener owned by this project.');
         return $result + ['probe' => [
             'port' => $port,
             'owned' => false,
@@ -1670,9 +4049,21 @@ function manageSiteEndpoint($manager, Site $site, array $operation): array
     ], static fn($value) => $value !== null)];
 }
 
-function sitePortCapability(Site $site, array $listeners): array
+function sitePortCapability(Site $site, array $inspection): array
 {
     $expected = expectedSitePort($site);
+    $listeners = (array) ($inspection['listeners'] ?? []);
+    if (empty($inspection['available'])) return [
+        'expected' => $expected,
+        'listening' => false,
+        'occupied' => false,
+        'owned' => false,
+        'projectOwned' => false,
+        'conflict' => false,
+        'detected' => [],
+        'inspectionAvailable' => false,
+        'detail' => (string) ($inspection['detail'] ?? 'Panelavo could not inspect server listeners.'),
+    ];
     $sitePorts = array_values(array_unique(array_map(
         static fn(array $item): int => (int) $item['port'],
         array_filter($listeners, static fn(array $item): bool => !empty($item['siteOwned'])),
@@ -1705,6 +4096,7 @@ function sitePortCapability(Site $site, array $listeners): array
         'projectOwned' => $projectOwned,
         'conflict' => $conflict,
         'detected' => $sitePorts,
+        'inspectionAvailable' => true,
         'detail' => $detail,
     ];
 }
@@ -1924,14 +4316,148 @@ function remapResolvedCompose(array $config, array $routing): array
     return $config;
 }
 
-// Host-safety policy for rootful Compose: everything the project touches must
+// A grant is stored outside site-writable files and covers one exact set of
+// service/socket mounts. Image and environment updates do not widen it.
+function rootlessSocketGrantPath(Site $site, bool $create = false): ?string
+{
+    $base = PANELAVO_ROOTLESS_SOCKET_ROOT;
+    foreach ([dirname($base), $base] as $directory) {
+        if (is_link($directory)) return null;
+        if (!is_dir($directory) && (!$create || !@mkdir($directory, $directory === $base ? 0700 : 0755))) return null;
+        $stat = @lstat($directory);
+        if (realpath($directory) !== $directory || !is_array($stat) || (int) $stat['uid'] !== 0 || ($stat['mode'] & 0022) !== 0) return null;
+    }
+    if ((((int) @fileperms($base)) & 0077) !== 0) return null;
+    return $base . '/' . hash('sha256', (string) $site->getId() . "\n" . strtolower((string) $site->getDomainName())) . '.json';
+}
+
+function rootlessSocketGrant(Site $site): ?array
+{
+    $path = rootlessSocketGrantPath($site);
+    if ($path === null || is_link($path) || !is_file($path)) return null;
+    $stat = @lstat($path);
+    if (!is_array($stat) || (int) $stat['uid'] !== 0 || ($stat['mode'] & 0077) !== 0 || $stat['size'] > 65536) return null;
+    $grant = json_decode((string) @file_get_contents($path), true);
+    return is_array($grant) ? $grant : null;
+}
+
+function rootlessSocketStatReady(array $identity, array|false $directory, array|false $stat, string|false $runtimeReal, string|false $socketReal): bool
+{
+    $uid = (int) $identity['uid'];
+    if ($uid <= 0) return false;
+    $runtime = '/run/user/' . $uid;
+    $socket = $runtime . '/docker.sock';
+    return $runtimeReal === $runtime && $socketReal === $socket
+        && is_array($directory) && ($directory['mode'] & 0170000) === 0040000
+        && (int) $directory['uid'] === $uid && ($directory['mode'] & 0777) === 0700
+        && is_array($stat) && ($stat['mode'] & 0170000) === 0140000
+        // Rootless Docker may give its socket a subordinate mapped GID.
+        // The site-owned 0700 parent denies traversal to every other group.
+        && (int) $stat['uid'] === $uid && ($stat['mode'] & 0007) === 0;
+}
+
+function rootlessSocketFilesystemReady(array $identity): bool
+{
+    $runtime = '/run/user/' . $identity['uid'];
+    $socket = $runtime . '/docker.sock';
+    clearstatcache();
+    return rootlessSocketStatReady($identity, @lstat($runtime), @lstat($socket), realpath($runtime), realpath($socket));
+}
+
+function rootlessSocketMounts(array $config, string $socket): array
+{
+    $mounts = [];
+    foreach ((array) ($config['services'] ?? []) as $name => $service) {
+        if (!is_array($service)) continue;
+        foreach ((array) ($service['volumes'] ?? []) as $mount) {
+            if (is_array($mount) && ($mount['type'] ?? '') === 'bind' && ($mount['source'] ?? '') === $socket) {
+                $mounts[] = ['service' => (string) $name, 'source' => $socket, 'target' => (string) ($mount['target'] ?? '')];
+            }
+        }
+    }
+    usort($mounts, static fn(array $a, array $b): int => strcmp(json_encode($a), json_encode($b)));
+    return $mounts;
+}
+
+function rootlessSocketBinding(array $identity, string $siteId, string $domain, string $root, string $file, array $mounts): array
+{
+    return ['version' => 1, 'siteId' => $siteId, 'domain' => strtolower($domain),
+        'user' => $identity['user'], 'uid' => $identity['uid'], 'gid' => $identity['gid'], 'root' => $root, 'composeFile' => $file, 'mounts' => $mounts];
+}
+
+function rootlessSocketDigest(array $binding): string
+{
+    return hash('sha256', json_encode($binding, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+}
+
+function rootlessSocketAccess(Site $site, string $root, string $file, array $config, array $rootless): array
+{
+    $identity = siteIdentity($site);
+    $socket = '/run/user/' . $identity['uid'] . '/docker.sock';
+    $mounts = rootlessSocketMounts($config, $socket);
+    $filePath = realpath($root . '/' . $file);
+    $grant = rootlessSocketGrant($site);
+    $binding = rootlessSocketBinding($identity, (string) $site->getId(), (string) $site->getDomainName(), $root, $filePath ?: '', $mounts);
+    $digest = rootlessSocketDigest($binding);
+    $validMounts = $mounts !== [] && count(array_filter($mounts, static fn(array $mount): bool => $mount['target'] !== '/var/run/docker.sock')) === 0;
+    $ready = $validMounts && $filePath !== false && pathIsContained($filePath, $root)
+        && !empty($rootless['ready']) && !empty($rootless['securityRootless']) && rootlessSocketFilesystemReady($identity);
+    $authorized = $ready && empty($grant['revokedAt']) && is_string($grant['requestDigest'] ?? null) && hash_equals($digest, $grant['requestDigest']);
+    return ['requested' => $mounts !== [], 'authorized' => $authorized, 'canAuthorize' => $ready,
+        'hasAuthorization' => $grant !== null && empty($grant['revokedAt']), 'socket' => $socket,
+        'user' => $identity['user'], 'uid' => $identity['uid'], 'services' => array_values(array_unique(array_column($mounts, 'service'))),
+        'requestDigest' => $digest,
+        'detail' => $authorized ? 'The reviewed services are authorized to control this site user\'s entire private Docker daemon.'
+            : ($ready ? 'Authorize the exact site-owned Docker socket in the native Panelavo browser before deploying these services.'
+                : 'Socket access requires the exact site-owned rootless socket, private runtime directory, rootless daemon, and /var/run/docker.sock container target.'),
+        '_binding' => $binding];
+}
+
+function changeRootlessSocketAccess(Site $site, User $user, string $fix, string $requestDigest, array &$results): void
+{
+    $path = rootlessSocketGrantPath($site, true);
+    if ($path === null || is_link($path)) respond(['ok' => false, 'code' => 'BROKER_INTEGRITY_FAILED']);
+    if ($fix === 'revoke-rootless-socket') {
+        $grant = rootlessSocketGrant($site);
+        if ($grant === null) respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE']);
+        $grant['revokedAt'] = gmdate(DATE_ATOM);
+        $grant['revokedBy'] = (string) $user->getId();
+        unset($grant['requestDigest']);
+    } else {
+        $root = siteRootPath($site);
+        $file = findComposeFile($root);
+        $capability = $file ? composeCapability($site, $root, $file) : null;
+        $access = $capability['socketAccess'] ?? null;
+        if (!is_array($access) || empty($access['canAuthorize']) || !preg_match('/^[a-f0-9]{64}$/', $requestDigest)
+            || !hash_equals((string) $access['requestDigest'], $requestDigest)) {
+            respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'The socket request changed or its ownership/rootless checks failed. Refresh preflight and review it again.']);
+        }
+        $grant = $capability['_socketBinding'] + ['requestDigest' => $requestDigest, 'approvedAt' => gmdate(DATE_ATOM), 'approvedBy' => (string) $user->getId()];
+    }
+    $temporary = $path . '.' . bin2hex(random_bytes(6));
+    $previousUmask = umask(0077);
+    try {
+        $encoded = json_encode($grant, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        if (@file_put_contents($temporary, $encoded, LOCK_EX) !== strlen($encoded) || !@chmod($temporary, 0600) || !@rename($temporary, $path)) {
+            respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The Docker socket authorization could not be saved.']);
+        }
+    } finally {
+        umask($previousUmask);
+        @unlink($temporary);
+    }
+    syntheticFixStep($results, $fix, 'Save Docker socket authorization', 'record exact site-user socket grant', true,
+        $fix === 'revoke-rootless-socket' ? 'Future Panelavo deployments can no longer mount this socket. Existing containers were not stopped; remove their socket mount and recreate them to end their access.'
+            : 'The reviewed services may mount the private site-user socket. No container was started or restarted.');
+}
+
+// Host-safety policy for Compose: everything the project touches must
 // stay inside the site root, published ports must bind to loopback only, and
 // no privilege- or namespace-escalating feature is accepted. All violations
 // are collected so Panelavo can tell the difference between a project whose
 // only problem is public port bindings (which it can safely rewrite to
 // loopback) and one that also uses a feature only the operator can resolve.
 // Warnings are advisory only.
-function composeSafetyScan(array $config, string $root): array
+function composeSafetyScan(array $config, string $root, ?array $socketAccess = null): array
 {
     $warnings = [];
     $portViolation = null;
@@ -1969,7 +4495,13 @@ function composeSafetyScan(array $config, string $root): array
         }
         foreach ((array) ($service['volumes'] ?? []) as $volume) {
             if (is_array($volume) && ($volume['type'] ?? '') === 'bind' && !$inRoot($volume['source'] ?? '')) {
-                $other("Service \"$name\" bind-mounts a path outside the website root.");
+                $ownSocket = !empty($socketAccess['authorized'])
+                    && ($volume['source'] ?? '') === ($socketAccess['socket'] ?? null)
+                    && ($volume['target'] ?? '') === '/var/run/docker.sock'
+                    && in_array((string) $name, $socketAccess['services'] ?? [], true);
+                if (!$ownSocket) $other(($volume['source'] ?? '') === ($socketAccess['socket'] ?? null)
+                    ? "Service \"$name\" requests the site-user Docker socket. " . ($socketAccess['detail'] ?? 'Explicit authorization is required.')
+                    : "Service \"$name\" bind-mounts a path outside the website root.");
             }
         }
         $build = $service['build'] ?? null;
@@ -1980,6 +4512,9 @@ function composeSafetyScan(array $config, string $root): array
         if (empty($service['restart'])) {
             $warnings[] = "Service \"$name\" declares no restart policy; it will not come back after a host reboot.";
         }
+    }
+    foreach ((array) ($config['volumes'] ?? []) as $name => $volume) {
+        if (!empty($volume['driver_opts'])) $other("Volume \"$name\" uses driver options that can bypass bind-mount safety checks.");
     }
     foreach (['secrets', 'configs'] as $section) {
         foreach ((array) ($config[$section] ?? []) as $name => $entry) {
@@ -2026,7 +4561,8 @@ function composeCapability(Site $site, string $root, ?string $file): array
     $capability['pluginAvailable'] = true;
     $capability['version'] = trim($version['stdout']);
     $capability['daemonAvailable'] = !empty($rootless['ready']);
-    $config = runRootlessDockerCommand($site, ['docker', 'compose', '-f', $file, '-p', composeProjectName($site), 'config', '--format', 'json'], 60);
+    $generatedProject = composeProjectName($site);
+    $config = runRootlessDockerCommand($site, composeConfigCommand($file, $generatedProject), 60);
     if ($config['code'] !== 0) {
         $capability['configValid'] = false;
         $detail = trim($config['stderr'] !== '' ? $config['stderr'] : $config['stdout']);
@@ -2039,17 +4575,59 @@ function composeCapability(Site $site, string $root, ?string $file): array
         $capability['detail'] = 'The resolved Compose configuration could not be parsed for the host-safety review.';
         return $capability;
     }
+    $projectIdentity = resolveRootlessComposeProject($site, $root, $file, $parsed);
+    $capability['projectIdentity'] = $projectIdentity;
+    $projectName = is_string($projectIdentity['name'] ?? null) ? $projectIdentity['name'] : null;
+    if (($projectIdentity['status'] ?? '') === 'existing' && $projectName !== $generatedProject) {
+        // Project name affects generated volume and network names. Resolve a
+        // second time with the adopted legacy identity so safety review and
+        // execution use the same exact data-bearing resources.
+        $adopted = runRootlessDockerCommand($site, composeConfigCommand($file, $projectName), 60);
+        $adoptedModel = $adopted['code'] === 0 ? json_decode($adopted['stdout'], true) : null;
+        if (!is_array($adoptedModel)) {
+            $capability['configValid'] = false;
+            $capability['detail'] = 'The existing Compose project configuration could not be resolved with its preserved project name.';
+            return $capability;
+        }
+        $revalidatedIdentity = resolveRootlessComposeProject($site, $root, $file, $adoptedModel);
+        if (($revalidatedIdentity['status'] ?? '') !== 'existing' || !hash_equals($projectName, (string) ($revalidatedIdentity['name'] ?? ''))) {
+            $capability['configValid'] = false;
+            $capability['projectIdentity'] = $revalidatedIdentity;
+            $capability['detail'] = 'The existing Compose project identity changed while its configuration was being resolved.';
+            return $capability;
+        }
+        $parsed = $adoptedModel;
+        $projectIdentity = $revalidatedIdentity;
+        $capability['projectIdentity'] = $projectIdentity;
+    }
     $capability['configValid'] = true;
+    $capability['_projectName'] = $projectName;
+    $capability['_configDigest'] = hash('sha256', json_encode($parsed, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '');
     $capability['services'] = array_map('strval', array_keys($parsed['services'] ?? []));
     $routing = composePortRouting(expectedSitePort($site), $parsed);
     $capability = array_merge($capability, $routing);
-    $sourceSafety = composeSafetyScan($parsed, $root);
+    $socketAccess = rootlessSocketAccess($site, $root, $file, $parsed, $rootless);
+    $capability['_socketBinding'] = $socketAccess['_binding'];
+    unset($socketAccess['_binding']);
+    // Authorization can waive only the eligible socket mount, never another
+    // host-safety violation in the same model.
+    $eligibleSafety = composeSafetyScan(remapResolvedCompose($parsed, $routing), $root, array_merge($socketAccess, ['authorized' => $socketAccess['canAuthorize']]));
+    $socketAccess['canAuthorize'] = $socketAccess['canAuthorize'] && $eligibleSafety['safe'];
+    $capability['socketAccess'] = $socketAccess;
+    $sourceSafety = composeSafetyScan($parsed, $root, $socketAccess);
     $runtimeConfig = remapResolvedCompose($parsed, $routing);
-    $runtimeSafety = composeSafetyScan($runtimeConfig, $root);
+    foreach ((array) ($runtimeConfig['services'] ?? []) as $name => $service) {
+        foreach ((array) ($service['volumes'] ?? []) as $index => $mount) {
+            if (is_array($mount) && ($mount['type'] ?? '') === 'bind' && ($mount['source'] ?? '') === $socketAccess['socket']) {
+                $runtimeConfig['services'][$name]['volumes'][$index]['bind']['create_host_path'] = false;
+            }
+        }
+    }
+    $runtimeSafety = composeSafetyScan($runtimeConfig, $root, $socketAccess);
     $capability['safe'] = $runtimeSafety['safe'];
     if (!$runtimeSafety['safe']) $capability['detail'] = $runtimeSafety['detail'];
     $capability['portFixable'] = false;
-    $capability['runtimeOverride'] = $runtimeConfig !== $parsed;
+    $capability['runtimeOverride'] = $runtimeConfig !== $parsed || $socketAccess['requested'];
     $capability['warnings'] = array_values(array_unique(array_merge($sourceSafety['warnings'], $runtimeSafety['warnings'])));
     if (!$sourceSafety['safe'] && $sourceSafety['portFixable'] && $runtimeSafety['safe']) {
         $capability['warnings'][] = 'Published Compose ports will be restricted to 127.0.0.1 in Panelavo\'s ephemeral runtime model; the source Compose file is not edited.';
@@ -2064,6 +4642,7 @@ function composeCapability(Site $site, string $root, ?string $file): array
     // Internal only: Operations uses this resolved model to apply an ephemeral
     // port mapping. actionsSection() removes it before any browser response.
     $capability['_runtimeConfig'] = $runtimeConfig;
+    $capability['_resolvedConfig'] = $parsed;
     return $capability;
 }
 
@@ -2072,21 +4651,17 @@ function textMentionsPort(string $text, int $port): bool
     return preg_match('/(?<!\d)' . preg_quote((string) $port, '/') . '(?!\d)/', $text) === 1;
 }
 
-function directPortSourceHints(string $root, int $port, ?array $package, ?string $ecosystem): array
+function directPortSourceHints(array $files, int $port, ?array $package, ?string $ecosystem): array
 {
     $hints = [];
     foreach (['.env', '.env.local', '.env.production'] as $name) {
-        $path = $root . '/' . $name;
-        $content = !is_link($path) && is_file($path) && filesize($path) <= 262144 ? (string) @file_get_contents($path) : '';
+        $content = (string) projectFileText($files, $name, false, true);
         if ($content !== '' && preg_match('/^\s*(?:export\s+)?PORT\s*=/mi', $content)) {
             $hints[] = $name . ' PORT';
         }
     }
     if ($ecosystem) {
-        $ecosystemPath = $root . '/' . $ecosystem;
-        $content = !is_link($ecosystemPath) && is_file($ecosystemPath)
-            ? (string) @file_get_contents($ecosystemPath, false, null, 0, 262144)
-            : '';
+        $content = (string) projectFileText($files, $ecosystem, true, true);
         if (preg_match('/\bPORT\b\s*[:=]/i', $content)) {
             $hints[] = $ecosystem . ' PORT';
         }
@@ -2097,10 +4672,10 @@ function directPortSourceHints(string $root, int $port, ?array $package, ?string
             break;
         }
     }
-    foreach (array_merge(['Dockerfile'], glob($root . '/Dockerfile.*') ?: []) as $candidate) {
-        $path = str_starts_with($candidate, '/') ? $candidate : $root . '/' . $candidate;
-        if (!is_link($path) && is_file($path) && filesize($path) <= 262144 && textMentionsPort((string) @file_get_contents($path), $port)) {
-            $hints[] = basename($path);
+    foreach (array_merge(['Dockerfile'], (array) ($files['dockerfiles'] ?? [])) as $name) {
+        $content = projectFileText($files, (string) $name, false, true);
+        if ($content !== null && textMentionsPort($content, $port)) {
+            $hints[] = (string) $name;
         }
     }
     return array_values(array_unique($hints));
@@ -2108,7 +4683,7 @@ function directPortSourceHints(string $root, int $port, ?array $package, ?string
 
 function portRepairCapability(
     Site $site,
-    string $root,
+    array $files,
     array $port,
     ?string $composeFile,
     ?array $compose,
@@ -2134,9 +4709,7 @@ function portRepairCapability(
         $service = (string) ($compose['entryService'] ?? '');
         $container = (int) ($compose['containerPort'] ?? 0);
         $published = (int) ($compose['publishedPort'] ?? 0);
-        $source = !is_link($root . '/' . $composeFile) && is_file($root . '/' . $composeFile) && filesize($root . '/' . $composeFile) <= 1048576
-            ? (string) @file_get_contents($root . '/' . $composeFile)
-            : '';
+        $source = (string) projectFileText($files, $composeFile, false, true);
         $loopback = $source !== '' ? rewriteComposePorts($source) : '';
         $rewritten = $loopback !== '' && $service !== '' && $container > 0 && $published > 0
             ? rewriteComposeEntryPort($loopback, $published, $container, $expected)
@@ -2168,11 +4741,10 @@ function portRepairCapability(
             'detail' => 'The application is already listening on the CloudPanel port.'];
     }
 
-    $envPath = $root . '/.env';
-    $source = !is_link($envPath) && is_file($envPath) && filesize($envPath) <= 262144 ? (string) @file_get_contents($envPath) : '';
+    $source = (string) projectFileText($files, '.env', false, true);
     $dotenv = $source !== '' ? rewriteDotenvPort($source, $expected) : null;
     $from = is_array($dotenv) ? (int) $dotenv['from'] : 0;
-    $hints = $from > 0 ? directPortSourceHints($root, $from, $package, $ecosystem) : [];
+    $hints = $from > 0 ? directPortSourceHints($files, $from, $package, $ecosystem) : [];
     $blockingHints = array_values(array_filter($hints, static fn(string $hint): bool => $hint !== '.env PORT' && !str_starts_with($hint, 'Dockerfile')));
     $detected = array_values(array_filter((array) ($port['detected'] ?? []), 'is_numeric'));
     $listenerMatches = !$detected || (count($detected) === 1 && (int) $detected[0] === $from);
@@ -2192,7 +4764,7 @@ function portRepairCapability(
         'canApply' => false,
         'expectedPort' => $expected,
         'detectedPort' => $from ?: (isset($detected[0]) ? (int) $detected[0] : null),
-        'file' => !is_link($envPath) && is_file($envPath) ? '.env' : null,
+        'file' => projectFileText($files, '.env', true, true) !== null ? '.env' : null,
         'detail' => 'Set `PORT=' . $expected . '` in .env, remove any hard-coded `--port`/`-p` or ecosystem PORT override, and make the application read PORT before restarting it.' . $where . ' Panelavo found more than one possible authority or no unique editable setting, so it made no change.',
     ];
 }
@@ -2205,20 +4777,20 @@ function operationsState(Site $site, User $user): array
 {
     $root = siteRootPath($site);
     $home = '/home/' . $site->getUser();
-    $package = is_file($root . '/package.json') ? json_decode((string) file_get_contents($root . '/package.json'), true) : null;
-    $package = is_array($package) ? $package : null;
+    $files = projectFiles($root, true);
+    $package = projectJson($files, 'package.json');
     $scripts = [];
     foreach (($package['scripts'] ?? []) as $name => $command) {
         if (is_string($command)) $scripts[] = ['name' => (string) $name, 'command' => $command];
     }
-    $composeFile = findComposeFile($root);
+    $composeFile = $files['composeFile'] ?? null;
     $ecosystem = null;
     foreach (['ecosystem.config.js', 'ecosystem.config.cjs', 'ecosystem.config.json'] as $candidate) {
-        if (is_file($root . '/' . $candidate)) { $ecosystem = $candidate; break; }
+        if (projectFileExists($files, $candidate)) { $ecosystem = $candidate; break; }
     }
     $venvPython = null;
     foreach (['.venv/bin/python', 'venv/bin/python'] as $candidate) {
-        if (is_file($root . '/' . $candidate)) { $venvPython = $root . '/' . $candidate; break; }
+        if (projectFileExists($files, $candidate)) { $venvPython = $root . '/' . $candidate; break; }
     }
     $tools = [];
     foreach ([
@@ -2241,15 +4813,19 @@ function operationsState(Site $site, User $user): array
     }
     $nodeBin = nodeBinPath($home);
     if ($nodeBin && preg_match('#/node/v?([0-9.]+)/bin$#', $nodeBin, $match)) $tools['node']['version'] = $match[1];
-    $pythonManifest = is_file($root . '/requirements.txt') || is_file($root . '/pyproject.toml') || is_file($root . '/Pipfile');
-    $listeners = hostListeningPorts($site);
-    $port = sitePortCapability($site, $listeners);
+    $pythonManifest = projectFileExists($files, 'requirements.txt') || projectFileExists($files, 'pyproject.toml') || projectFileExists($files, 'Pipfile');
+    $listenerInspection = hostListeningPortInspection($site);
+    $listeners = $listenerInspection['listeners'];
+    $port = sitePortCapability($site, $listenerInspection);
     $compose = $composeFile !== null ? composeCapability($site, $root, $composeFile) : null;
-    $portRepair = portRepairCapability($site, $root, $port, $composeFile, $compose, $package, $ecosystem);
+    $portRepair = portRepairCapability($site, $files, $port, $composeFile, $compose, $package, $ecosystem);
     return [
         'type' => $site->getType(),
         'path' => $root,
-        'framework' => detectFramework($root, $package),
+        'structure' => array_merge($files['structure'], [
+            'servingRoot' => $home . '/htdocs/' . trim((string) $site->getRootDirectory(), '/'),
+        ]),
+        'framework' => detectFramework($files, $package),
         'domain' => $site->getDomainName(),
         'processName' => preg_replace('/[^a-zA-Z0-9._-]/', '-', $site->getDomainName()),
         'pm2ProcessNames' => $pm2ProcessNames,
@@ -2263,27 +4839,27 @@ function operationsState(Site $site, User $user): array
         )),
         'checkedAt' => gmdate(DATE_ATOM),
         'hasPackageJson' => $package !== null,
-        'hasPackageLock' => is_file($root . '/package-lock.json'),
+        'hasPackageLock' => projectFileExists($files, 'package-lock.json'),
         'hasBuildScript' => is_string($package['scripts']['build'] ?? null),
         'hasStartScript' => is_string($package['scripts']['start'] ?? null),
         'scripts' => $scripts,
-        'hasComposer' => is_file($root . '/composer.json'),
-        'hasComposerLock' => is_file($root . '/composer.lock'),
-        'hasArtisan' => is_file($root . '/artisan'),
-        'hasSymfonyConsole' => is_file($root . '/bin/console'),
-        'hasWordPress' => is_file($root . '/wp-config.php') || is_file($root . '/wp-load.php'),
-        'hasRequirements' => is_file($root . '/requirements.txt'),
-        'hasPyproject' => is_file($root . '/pyproject.toml'),
-        'hasPipfile' => is_file($root . '/Pipfile'),
+        'hasComposer' => projectFileExists($files, 'composer.json'),
+        'hasComposerLock' => projectFileExists($files, 'composer.lock'),
+        'hasArtisan' => projectFileExists($files, 'artisan'),
+        'hasSymfonyConsole' => projectFileExists($files, 'bin/console'),
+        'hasWordPress' => projectFileExists($files, 'wp-config.php') || projectFileExists($files, 'wp-load.php'),
+        'hasRequirements' => projectFileExists($files, 'requirements.txt'),
+        'hasPyproject' => projectFileExists($files, 'pyproject.toml'),
+        'hasPipfile' => projectFileExists($files, 'Pipfile'),
         'hasPythonVenv' => $venvPython !== null,
-        'hasManagePy' => is_file($root . '/manage.py'),
+        'hasManagePy' => projectFileExists($files, 'manage.py'),
         'hasCompose' => $composeFile !== null,
         'hasEcosystem' => $ecosystem !== null,
-        'hasIndexHtml' => is_file($root . '/index.html'),
-        'hasWorkspace' => isset($package['workspaces']) || is_file($root . '/pnpm-workspace.yaml'),
-        'hasEnvFile' => is_file($root . '/.env'),
-        'packageManager' => $package !== null ? detectNodeManager($root, $package, $home) : null,
-        'pythonManager' => $pythonManifest ? detectPythonManager($root, $home) : null,
+        'hasIndexHtml' => projectFileExists($files, 'index.html'),
+        'hasWorkspace' => isset($package['workspaces']) || projectFileExists($files, 'pnpm-workspace.yaml'),
+        'hasEnvFile' => projectFileExists($files, '.env'),
+        'packageManager' => $package !== null ? detectNodeManager($files, $package, $home) : null,
+        'pythonManager' => $pythonManifest ? detectPythonManager($files, $home) : null,
         'tools' => $tools,
         'compose' => $compose,
         'permissions' => [
@@ -2294,7 +4870,7 @@ function operationsState(Site $site, User $user): array
         '_rootlessEnv' => rootlessDockerEnvironment($site),
         'ecosystemFile' => $ecosystem,
         'venvPython' => $venvPython,
-        'composeProject' => composeProjectName($site),
+        'composeProject' => is_array($compose) ? ($compose['_projectName'] ?? null) : null,
         'pm2Available' => $tools['pm2']['available'],
         'dockerAvailable' => $tools['docker']['available'],
     ];
@@ -2323,10 +4899,9 @@ function envDriftForRunning(array $configured, array $runningSets): array
 function actionsSection(Site $site, User $user): array
 {
     $state = operationsState($site, $user);
-    $dotenvPath = $state['path'] . '/.env';
-    $dotenv = is_file($dotenvPath) && filesize($dotenvPath) <= 262144
-        ? parseEnvContent((string) @file_get_contents($dotenvPath))
-        : [];
+    $projectFiles = projectFiles($state['path']);
+    $dotenvText = projectFileText($projectFiles, '.env');
+    $dotenv = $dotenvText !== null ? parseEnvContent($dotenvText) : [];
     $runningEnvSets = [];
     $configuredEnv = $dotenv;
     if (empty($state['hasCompose']) && !empty($state['expectedPort']) && array_key_exists('PORT', $configuredEnv)) $configuredEnv['PORT'] = (string) $state['expectedPort'];
@@ -2374,7 +4949,7 @@ function actionsSection(Site $site, User $user): array
         $configuredEnv = array_filter($configuredEnv, static fn($value) => is_scalar($value));
         $runningEnvSets = [];
     }
-    if (is_array($compose) && !empty($compose['daemonAvailable']) && !empty($compose['pluginAvailable']) && !empty($compose['file'])) {
+    if (is_array($compose) && !empty($compose['daemonAvailable']) && !empty($compose['pluginAvailable']) && !empty($compose['file']) && !empty($state['composeProject'])) {
         $ps = runRootlessDockerCommand($site, ['docker', 'compose', '-f', $compose['file'], '-p', $state['composeProject'], 'ps', '-a', '--format', 'json'], 20);
         if ($ps['code'] === 0) {
             $rows = json_decode(trim($ps['stdout']), true);
@@ -2423,13 +4998,13 @@ function actionsSection(Site $site, User $user): array
     $runtime = [
         'containers' => $containers,
         'listeners' => $state['listeners'],
-        'envFile' => is_file($dotenvPath) ? '.env' : null,
+        'envFile' => projectFileExists($projectFiles, '.env') ? '.env' : null,
         'env' => $runningEnvSets ? envDriftForRunning($configuredEnv, $runningEnvSets) : [],
         'checkedAt' => gmdate(DATE_ATOM),
     ];
     if (is_array($state['compose'] ?? null)) $state['migration'] = migrationStatus($site, $state['compose']);
     unset($state['ecosystemFile'], $state['venvPython'], $state['composeProject'], $state['_rootlessEnv']);
-    if (is_array($state['compose'] ?? null)) unset($state['compose']['_runtimeConfig']);
+    if (is_array($state['compose'] ?? null)) unset($state['compose']['_runtimeConfig'], $state['compose']['_resolvedConfig'], $state['compose']['_socketBinding'], $state['compose']['_projectName'], $state['compose']['_configDigest']);
     return $state + ['pm2' => $processes, 'runtime' => $runtime];
 }
 
@@ -2438,7 +5013,7 @@ function actionsSection(Site $site, User $user): array
 // precondition the preflight reports is re-verified here at execution time:
 // a stale UI can never run a command whose manifest, tool, or safety check
 // has since disappeared.
-function resolveOperationStep(array $state, string $command, array $operation): array
+function resolveOperationStep(Site $site, array $state, string $command, array $operation): array
 {
     $root = $state['path'];
     $tools = $state['tools'];
@@ -2464,8 +5039,8 @@ function resolveOperationStep(array $state, string $command, array $operation): 
     $portEnv = !empty($state['expectedPort'])
         ? ['PORT' => (string) $state['expectedPort'], 'HOST' => '127.0.0.1', 'HOSTNAME' => '127.0.0.1']
         : [];
-    $withRuntimeEnv = static function (array $definition) use ($root, $portEnv): array {
-        $env = array_merge(dotenvOperationEnv($root), $portEnv);
+    $withRuntimeEnv = static function (array $definition) use ($site, $root, $portEnv): array {
+        $env = array_merge(dotenvOperationEnv($site, $root), $portEnv);
         if ($env) $definition['env'] = $env;
         return $definition;
     };
@@ -2483,6 +5058,12 @@ function resolveOperationStep(array $state, string $command, array $operation): 
             $require($compose['configValid'] === true);
             if (($compose['safe'] ?? false) !== true) respond(['ok' => false, 'code' => 'UNSAFE_COMPOSE']);
         }
+        $identityStatus = (string) ($compose['projectIdentity']['status'] ?? 'unavailable');
+        $projectName = (string) ($compose['_projectName'] ?? '');
+        if (!in_array($identityStatus, ['existing', 'new'], true) || !validComposeProjectName($projectName)) {
+            respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE',
+                'message' => (string) ($compose['projectIdentity']['detail'] ?? 'The Compose project identity could not be resolved safely.')]);
+        }
         if (in_array($command, ['compose-up', 'compose-deploy'], true)) {
             $require(!empty($compose['portMatches']) || !empty($compose['canAutoRemap']));
             $require(empty($state['port']['conflict']), 'PORT_IN_USE');
@@ -2491,11 +5072,16 @@ function resolveOperationStep(array $state, string $command, array $operation): 
         return [
             'command' => $command,
             'label' => $label,
-            'args' => array_merge(['docker', 'compose', '-f', $mapped ? '@PANELAVO_COMPOSE_CONFIG@' : $compose['file'], '-p', $state['composeProject']], $verb),
+            'args' => array_merge(['docker', 'compose', '-f', $mapped ? '@PANELAVO_COMPOSE_CONFIG@' : $compose['file'], '-p', $projectName], $verb),
             'timeout' => $timeout,
             'asRoot' => false,
             'env' => $state['_rootlessEnv'],
-        ] + ($mapped ? ['composeConfig' => $compose['_runtimeConfig']] : []);
+            'composeProjectExpected' => $projectName,
+            'composeProjectStatusExpected' => $identityStatus,
+            'composeSourceFile' => $compose['file'],
+            'composeConfigDigest' => (string) ($compose['_configDigest'] ?? ''),
+        ] + ($mapped ? ['composeConfig' => $compose['_runtimeConfig']] : [])
+            + (!empty($compose['socketAccess']['requested']) ? ['composeSourceFile' => $compose['file']] : []);
     };
     $script = (string) ($operation['script'] ?? '');
     $declaredScripts = array_column($state['scripts'], 'command', 'name');
@@ -2505,7 +5091,7 @@ function resolveOperationStep(array $state, string $command, array $operation): 
             $verb = match ($manager['id'] ?? '') {
                 'npm' => isset($manager['lockfile']) ? ['ci'] : ['install'],
                 'pnpm' => isset($manager['lockfile']) ? ['install', '--frozen-lockfile'] : ['install'],
-                'yarn' => is_file($root . '/.yarnrc.yml') ? ['install', '--immutable']
+                'yarn' => projectFileExists(projectFiles($root), '.yarnrc.yml') ? ['install', '--immutable']
                     : (isset($manager['lockfile']) ? ['install', '--frozen-lockfile'] : ['install']),
                 'bun' => isset($manager['lockfile']) ? ['install', '--frozen-lockfile'] : ['install'],
                 default => null,
@@ -2689,7 +5275,7 @@ function resolveDeploymentPlan(Site $site, array $state, string $plan): array
     $steps = static function (array $pairs) use (&$state): array {
         $resolved = [];
         foreach ($pairs as [$command, $label, $operation]) {
-            $step = resolveOperationStep($state, $command, $operation ?? []);
+            $step = resolveOperationStep($site, $state, $command, $operation ?? []);
             $step['label'] = $label;
             $resolved[] = $step;
         }
@@ -2767,34 +5353,42 @@ function executeOperationSteps(Site $site, array $steps): array
         $args = $stepDefinition['args'];
         $displayArgs = $args;
         $temporaryCompose = null;
+        if (isset($stepDefinition['composeProjectExpected'], $stepDefinition['composeSourceFile'])) {
+            $expectedProject = (string) $stepDefinition['composeProjectExpected'];
+            $sourceFile = (string) $stepDefinition['composeSourceFile'];
+            $root = siteRootPath($site);
+            $freshConfig = runRootlessDockerCommand($site, composeConfigCommand($sourceFile, $expectedProject), 60, $root);
+            $freshModel = $freshConfig['code'] === 0 ? json_decode($freshConfig['stdout'], true) : null;
+            $freshDigest = is_array($freshModel) ? hash('sha256', json_encode($freshModel, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '') : '';
+            if (!is_array($freshModel) || $freshDigest === '' || !hash_equals((string) ($stepDefinition['composeConfigDigest'] ?? ''), $freshDigest)) {
+                respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'The resolved Compose configuration changed after preflight. Run preflight again.']);
+            }
+            $freshIdentity = resolveRootlessComposeProject($site, $root, $sourceFile, $freshModel);
+            $freshStatus = (string) ($freshIdentity['status'] ?? 'unavailable');
+            $expectedStatus = (string) ($stepDefinition['composeProjectStatusExpected'] ?? 'unavailable');
+            $statusMatches = $freshStatus === $expectedStatus || ($expectedStatus === 'new' && $freshStatus === 'existing');
+            if (!$statusMatches || !hash_equals($expectedProject, (string) ($freshIdentity['name'] ?? ''))) {
+                respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'The existing Compose project identity changed after preflight. Run preflight again.']);
+            }
+        }
         if (isset($stepDefinition['composeConfig'])) {
             $encoded = json_encode($stepDefinition['composeConfig'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
             if (!is_string($encoded)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            $identity = siteIdentity($site);
-            $runtimeDirectory = '/run/user/' . $identity['uid'];
-            $composeDirectory = $runtimeDirectory . '/panelavo-compose';
-            if (!is_dir($runtimeDirectory) || (int) (@fileowner($runtimeDirectory) ?: -1) !== $identity['uid']) {
-                respond(['ok' => false, 'code' => 'TOOL_UNAVAILABLE', 'message' => 'The rootless Docker user runtime directory is unavailable.']);
-            }
-            if (!is_dir($composeDirectory) && !@mkdir($composeDirectory, 0700)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            if (is_link($composeDirectory) || !@chown($composeDirectory, $identity['uid']) || !@chgrp($composeDirectory, $identity['gid']) || !@chmod($composeDirectory, 0700)) {
-                respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            }
-            $temporaryCompose = $composeDirectory . '/' . hash('sha256', (string) $site->getDomainName()) . '-' . bin2hex(random_bytes(6)) . '.json';
-            $previousUmask = umask(0077);
-            try {
-                if (@file_put_contents($temporaryCompose, $encoded, LOCK_EX) === false) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            } finally {
-                umask($previousUmask);
-            }
-            if (!@chown($temporaryCompose, $identity['uid']) || !@chgrp($temporaryCompose, $identity['gid']) || !@chmod($temporaryCompose, 0600)) {
-                @unlink($temporaryCompose);
-                respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-            }
+            $temporaryCompose = writeRuntimeComposeFile($site, hash('sha256', (string) $site->getDomainName()) . '-' . bin2hex(random_bytes(6)) . '.json', $encoded);
+            if ($temporaryCompose === null) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
             $args = array_map(static fn(string $arg): string => $arg === '@PANELAVO_COMPOSE_CONFIG@' ? $temporaryCompose : $arg, $args);
             $displayArgs = array_map(static fn(string $arg): string => $arg === '@PANELAVO_COMPOSE_CONFIG@' ? '[ephemeral port-mapped config]' : $arg, $displayArgs);
         }
         try {
+            if (isset($stepDefinition['composeConfig'], $stepDefinition['composeSourceFile'])) {
+                $root = siteRootPath($site);
+                $access = rootlessSocketAccess($site, $root, $stepDefinition['composeSourceFile'], $stepDefinition['composeConfig'], rootlessCapability($site));
+                $safety = composeSafetyScan($stepDefinition['composeConfig'], $root, $access);
+                if (!$safety['safe']) {
+                    if ($temporaryCompose !== null) removeAsSiteUser($site, $temporaryCompose);
+                    respond(['ok' => false, 'code' => 'UNSAFE_COMPOSE', 'message' => $safety['detail']]);
+                }
+            }
             if (isset($stepDefinition['waitForServices'])) {
                 $deadline = microtime(true) + 90;
                 do {
@@ -2809,8 +5403,10 @@ function executeOperationSteps(Site $site, array $steps): array
                 $expectedPort = (int) $stepDefinition['verifyOwnedPort'];
                 $capability = null;
                 for ($attempt = 0; $attempt < 12; $attempt++) {
-                    $capability = sitePortCapability($site, hostListeningPorts($site));
-                    if (!empty($capability['listening']) || !empty($capability['conflict'])) break;
+                    $capability = sitePortCapability($site, hostListeningPortInspection($site));
+                    if (empty($capability['inspectionAvailable'])
+                        || !empty($capability['listening'])
+                        || !empty($capability['conflict'])) break;
                     usleep(5000000);
                 }
                 if (!empty($capability['conflict']) || empty($capability['listening'])) {
@@ -2836,7 +5432,7 @@ function executeOperationSteps(Site $site, array $steps): array
                 $result = runSiteCommand($site, $args, $stepDefinition['timeout'], !empty($stepDefinition['asRoot']), (array) ($stepDefinition['env'] ?? []));
             }
         } finally {
-            if ($temporaryCompose !== null) @unlink($temporaryCompose);
+            if ($temporaryCompose !== null) removeAsSiteUser($site, $temporaryCompose);
         }
         if ($result['code'] === 0 && in_array($stepDefinition['command'], ['health-check', 'runtime-port-verify', 'compose-port-verify', 'upstream-check'], true) && !deploymentHttpSucceeded($result['stdout'])) { $result['code'] = 1; $result['stderr'] = 'The health check did not return HTTP 200–399.'; }
         $results[] = [
@@ -2954,20 +5550,22 @@ function configureRootlessDockerLogLimits(Site $site, string $fix, array &$resul
             return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', false,
                 'The Docker configuration path is a symbolic link.');
         }
-        if (!is_dir($path) && !@mkdir($path, 0700)) {
-            return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', false,
-                'The Docker configuration directory could not be created.');
-        }
-        @chown($path, $identity['uid']); @chgrp($path, $identity['gid']); @chmod($path, 0700);
     }
+    // The site user's own configuration: created, read and replaced as that user.
+    if (!siteUserRun($site, ['/usr/bin/mkdir', '-p', '-m', '0700', '--', $directory])) {
+        return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', false,
+            'The Docker configuration directory could not be created.');
+    }
+    siteUserRun($site, ['/usr/bin/chmod', '0700', '--', $identity['home'] . '/.config', $directory]);
     $file = $directory . '/daemon.json';
     if (is_link($file)) {
         return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', false,
             'The Docker daemon configuration is a symbolic link.');
     }
+    [$existing] = readFilesAsSiteUser($site, [$file], 1048576);
     $configuration = [];
-    if (is_file($file)) {
-        $decoded = json_decode((string) @file_get_contents($file), true);
+    if ($existing !== null) {
+        $decoded = is_string($existing) ? json_decode($existing, true) : null;
         if (!is_array($decoded) || array_is_list($decoded)) {
             return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', false,
                 'The existing Docker daemon configuration is not a JSON object.');
@@ -2987,12 +5585,9 @@ function configureRootlessDockerLogLimits(Site $site, string $fix, array &$resul
     $temporary = $file . '.tmp-' . bin2hex(random_bytes(4));
     $encoded = json_encode($configuration, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     $written = is_string($encoded)
-        && @file_put_contents($temporary, $encoded . "\n", LOCK_EX) !== false
-        && @chmod($temporary, 0600)
-        && @chown($temporary, $identity['uid'])
-        && @chgrp($temporary, $identity['gid'])
-        && @rename($temporary, $file);
-    if (!$written) @unlink($temporary);
+        && writeFileAsSiteUser($site, $temporary, $encoded . "\n", 0600)
+        && siteUserRun($site, ['/usr/bin/mv', '-T', '--', $temporary, $file]);
+    if (!$written) removeAsSiteUser($site, $temporary);
     return syntheticFixStep($results, $fix, 'Bound Docker container logs', 'write ~/.config/docker/daemon.json', $written,
         $written ? 'Container logs retain at most five 20 MB files unless the site declares a stricter Compose policy.' : 'The Docker log policy could not be saved.');
 }
@@ -3456,19 +6051,34 @@ function prepareRootlessMigration(Site $site, string $service): array
     return ['steps' => $steps, 'message' => $service . ' is prepared in the rootless image store.'];
 }
 
-function writeRootlessComposeConfig(Site $site, array $config): string
+/**
+ * Writes a resolved Compose file into the site user's private runtime folder
+ * (/run/user/<uid>/panelavo-compose) as that user; null when it cannot. Root
+ * never creates or changes anything in that folder.
+ */
+function writeRuntimeComposeFile(Site $site, string $name, string $content): ?string
 {
     $identity = siteIdentity($site);
-    $directory = '/run/user/' . $identity['uid'] . '/panelavo-compose';
-    if (!is_dir(dirname($directory)) || (int) (@fileowner(dirname($directory)) ?: -1) !== $identity['uid']) respond(['ok' => false, 'code' => 'TOOL_UNAVAILABLE']);
-    if (!is_dir($directory) && !@mkdir($directory, 0700)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    if (is_link($directory) || !@chown($directory, $identity['uid']) || !@chgrp($directory, $identity['gid']) || !@chmod($directory, 0700)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-    $path = $directory . '/migration-' . bin2hex(random_bytes(8)) . '.json';
-    $encoded = json_encode($config, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-    if (!is_string($encoded) || @file_put_contents($path, $encoded, LOCK_EX) === false
-        || !@chown($path, $identity['uid']) || !@chgrp($path, $identity['gid']) || !@chmod($path, 0600)) {
-        @unlink($path); respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    $runtime = '/run/user/' . $identity['uid'];
+    if (!is_dir($runtime) || (int) (@fileowner($runtime) ?: -1) !== $identity['uid']) {
+        respond(['ok' => false, 'code' => 'TOOL_UNAVAILABLE', 'message' => 'The rootless Docker user runtime directory is unavailable.']);
     }
+    $path = $runtime . '/panelavo-compose/' . $name;
+    $write = 'umask(077); [$d, $f] = [dirname($argv[1]), $argv[1]];'
+        . 'if (!is_dir($d) && !@mkdir($d, 0700)) exit(1);'
+        . 'if (is_link($d) || !@chmod($d, 0700)) exit(1);'
+        . '$o = @fopen($f, "x"); if (!$o) exit(1);'
+        . '$ok = stream_copy_to_stream(STDIN, $o) !== false; fclose($o);'
+        . 'if (!$ok || !@chmod($f, 0600)) { @unlink($f); exit(1); }';
+    $home = realSiteDirectory($site);
+    return $home && runSiteCommand($site, [PHP_BINARY, '-n', '-r', $write, '--', $path], 30, false, [], $home, $content)['code'] === 0 ? $path : null;
+}
+
+function writeRootlessComposeConfig(Site $site, array $config): string
+{
+    $encoded = json_encode($config, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $path = is_string($encoded) ? writeRuntimeComposeFile($site, 'migration-' . bin2hex(random_bytes(8)) . '.json', $encoded) : null;
+    if ($path === null) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     return $path;
 }
 
@@ -3489,7 +6099,7 @@ function translateMigrationOwnership(Site $site, array $manifest): string
                 $newGid = $oldGid === (int) $identity['gid'] ? $oldGid : rootlessMappedId($oldGid, (int) $identity['gid'], (int) $subgid['start']);
                 if ($newUid === $oldUid && $newGid === $oldGid) continue;
                 if (fwrite($handle, base64_encode($path) . "\t" . $oldUid . "\t" . $oldGid . "\n") === false) throw new RuntimeException('The ownership journal could not be written.');
-                if (($newUid !== $oldUid && !@chown($path, $newUid)) || ($newGid !== $oldGid && !@chgrp($path, $newGid))) {
+                if (($newUid !== $oldUid && !@lchown($path, $newUid)) || ($newGid !== $oldGid && !@lchgrp($path, $newGid))) {
                     throw new RuntimeException('Ownership translation failed for a bind-mounted path.');
                 }
             }
@@ -3523,7 +6133,7 @@ function restoreMigrationOwnership(Site $site, array $manifest): bool
         $contained = false;
         foreach (array_keys((array) ($manifest['sources'] ?? [])) as $source) if ($path === $source || pathIsContained($path, (string) $source)) { $contained = true; break; }
         if (!$contained || is_link($path) || !file_exists($path)) continue;
-        if (!@chown($path, (int) $parts[1]) || !@chgrp($path, (int) $parts[2])) $ok = false;
+        if (!@lchown($path, (int) $parts[1]) || !@lchgrp($path, (int) $parts[2])) $ok = false;
     }
     // Files created after translation are not in the journal. Reverse any
     // subordinate owner deterministically; site-user ownership is retained
@@ -3535,8 +6145,8 @@ function restoreMigrationOwnership(Site $site, array $manifest): bool
             if (isset($journaled[$path])) continue;
             $stat = @lstat($path); if (!is_array($stat)) { $ok = false; continue; }
             $uid = (int) $stat['uid']; $gid = (int) $stat['gid'];
-            if ($uid >= $subuidStart && $uid < $subuidStart + $subuidCount && !@chown($path, $uid - $subuidStart + 1)) $ok = false;
-            if ($gid >= $subgidStart && $gid < $subgidStart + $subgidCount && !@chgrp($path, $gid - $subgidStart + 1)) $ok = false;
+            if ($uid >= $subuidStart && $uid < $subuidStart + $subuidCount && !@lchown($path, $uid - $subuidStart + 1)) $ok = false;
+            if ($gid >= $subgidStart && $gid < $subgidStart + $subgidCount && !@lchgrp($path, $gid - $subgidStart + 1)) $ok = false;
         }
     }
     ensureSiteProjectAccess($site);
@@ -3635,11 +6245,11 @@ function cutoverRootlessMigration(Site $site): array
     $steps = [];
     $rootfulStop = runSiteCommand($site, ['docker', 'compose', '-f', $file, '-p', composeProjectName($site), 'stop'], 300, true);
     $steps[] = migrationStep('cutover-rootless-migration', 'Stop legacy rootful project', 'docker compose stop', $rootfulStop);
-    if ($rootfulStop['code'] !== 0) { @unlink($runtimeFile); return ['steps' => $steps]; }
+    if ($rootfulStop['code'] !== 0) { removeAsSiteUser($site, $runtimeFile); return ['steps' => $steps]; }
     if (!revalidateManifestOwnership($manifest)) {
         $restart = runSiteCommand($site, ['docker', 'compose', '-f', $file, '-p', composeProjectName($site), 'start'], 300, true);
         $steps[] = migrationStep('cutover-rootless-migration', 'Restart legacy rootful project', 'docker compose start', $restart);
-        @unlink($runtimeFile);
+        removeAsSiteUser($site, $runtimeFile);
         $steps[] = [
             'command' => 'cutover-rootless-migration', 'label' => 'Revalidate bind ownership',
             'display' => 'rescan stopped bind sources', 'exitCode' => 1, 'timedOut' => false,
@@ -3680,7 +6290,7 @@ function cutoverRootlessMigration(Site $site): array
     } catch (Throwable $error) {
         $steps[] = ['command' => 'cutover-rootless-migration', 'label' => 'Translate bind ownership', 'display' => 'journaled UID/GID translation', 'exitCode' => 1, 'timedOut' => false, 'output' => $error->getMessage()];
     } finally {
-        @unlink($runtimeFile);
+        removeAsSiteUser($site, $runtimeFile);
     }
     $down = runRootlessDockerCommand($site, ['docker', 'compose', '-f', $file, '-p', composeProjectName($site), 'down', '--remove-orphans'], 300);
     $steps[] = migrationStep('cutover-rootless-migration', 'Remove incomplete rootless project', 'docker compose down --remove-orphans', $down);
@@ -3944,16 +6554,16 @@ function composeDiffSummary(string $before, string $after): string
 function portRepairPlanForSite(Site $site): array
 {
     $root = siteRootPath($site);
-    $composeFile = findComposeFile($root);
+    $files = projectFiles($root, true);
+    $composeFile = $files['composeFile'] ?? null;
     $compose = $composeFile !== null ? composeCapability($site, $root, $composeFile) : null;
-    $package = is_file($root . '/package.json') ? json_decode((string) @file_get_contents($root . '/package.json'), true) : null;
-    $package = is_array($package) ? $package : null;
+    $package = projectJson($files, 'package.json');
     $ecosystem = null;
     foreach (['ecosystem.config.js', 'ecosystem.config.cjs', 'ecosystem.config.json'] as $candidate) {
-        if (is_file($root . '/' . $candidate)) { $ecosystem = $candidate; break; }
+        if (projectFileExists($files, $candidate)) { $ecosystem = $candidate; break; }
     }
-    $port = sitePortCapability($site, hostListeningPorts($site));
-    return portRepairCapability($site, $root, $port, $composeFile, $compose, $package, $ecosystem);
+    $port = sitePortCapability($site, hostListeningPortInspection($site));
+    return portRepairCapability($site, $files, $port, $composeFile, $compose, $package, $ecosystem);
 }
 
 function portBackupDirectory(Site $site, bool $create): ?string
@@ -3991,14 +6601,16 @@ function commitPortSourceRewrite(
     string $rewritten,
 ): bool {
     $fix = 'align-application-port';
-    if (is_link($path) || !is_file($path) || hash_file('sha256', $path) !== hash('sha256', $original)) {
-        @unlink($staged);
+    // Read again as the site user: the source must still hold what was checked.
+    [$current] = readFilesAsSiteUser($site, [$path], 1048576);
+    if (!is_string($current) || !hash_equals(hash('sha256', $original), hash('sha256', $current))) {
+        removeAsSiteUser($site, $staged);
         return syntheticFixStep($results, $fix, 'Revalidate source file', 'verify ' . $relative, false,
             'The source file changed while the repair was being prepared. Refresh preflight and try again; no change was made.');
     }
     $backupDirectory = portBackupDirectory($site, true);
     if (!$backupDirectory) {
-        @unlink($staged);
+        removeAsSiteUser($site, $staged);
         return syntheticFixStep($results, $fix, 'Create protected backup', 'backup ' . $relative, false,
             'The root-owned backup directory could not be prepared; no change was made.');
     }
@@ -4008,26 +6620,17 @@ function commitPortSourceRewrite(
         && hash_file('sha256', $backup) === hash('sha256', $original);
     if (!$backupOk) {
         @unlink($backup);
-        @unlink($staged);
+        removeAsSiteUser($site, $staged);
         return syntheticFixStep($results, $fix, 'Create protected backup', 'backup ' . $relative, false,
             'The source backup could not be verified; no change was made.');
     }
     @chmod($backup, 0600);
-    $sourceStat = @lstat($path);
-    $prepared = is_array($sourceStat)
-        && @chmod($staged, (int) $sourceStat['mode'] & 0777)
-        && @chown($staged, (int) $sourceStat['uid'])
-        && @chgrp($staged, (int) $sourceStat['gid']);
-    if (!$prepared) {
-        @unlink($backup);
-        @unlink($staged);
-        return syntheticFixStep($results, $fix, 'Preserve source ownership', 'prepare ' . $relative, false,
-            'The staged file could not preserve the original mode and numeric ownership; the original file was left unchanged.');
-    }
-    $committed = @rename($staged, $path);
+    // The site user renames the staged file, written with the source's mode,
+    // over the source.
+    $committed = siteUserRun($site, ['/usr/bin/mv', '-T', '--', $staged, $path]);
     if (!$committed) {
         @unlink($backup);
-        @unlink($staged);
+        removeAsSiteUser($site, $staged);
     }
     return syntheticFixStep($results, $fix, 'Save aligned port source', 'edit ' . $relative, $committed,
         $committed
@@ -4039,6 +6642,7 @@ function commitPortSourceRewrite(
 // execution pass must independently find the same unique literal setting.
 // Compose is resolved and safety-scanned before the staged file replaces the
 // source; dotenv rewrites preserve every unrelated byte. No service restarts.
+// The source is read, staged and replaced as the site user.
 function alignApplicationPort(Site $site, array &$results): void
 {
     $fix = 'align-application-port';
@@ -4051,11 +6655,21 @@ function alignApplicationPort(Site $site, array &$results): void
     }
     $relative = (string) $plan['file'];
     $path = $root . '/' . $relative;
-    if (!pathIsContained($path, $root) || is_link($path) || !is_file($path)) {
+    $sourceStat = @lstat($path);
+    if (!pathIsContained($path, $root) || !is_array($sourceStat) || ($sourceStat['mode'] & 0170000) !== 0100000) {
         syntheticFixStep($results, $fix, 'Revalidate source file', 'verify ' . $relative, false, 'The planned source file is unavailable or unsafe; no change was made.');
         return;
     }
-    $original = (string) @file_get_contents($path);
+    if ((int) $sourceStat['uid'] !== siteIdentity($site)['uid']) {
+        syntheticFixStep($results, $fix, 'Revalidate source file', 'verify ' . $relative, false, 'The planned source file belongs to another user, so the site user cannot replace it; no change was made.');
+        return;
+    }
+    [$original] = readFilesAsSiteUser($site, [$path], 1048576);
+    if (!is_string($original)) {
+        syntheticFixStep($results, $fix, 'Revalidate source file', 'verify ' . $relative, false, 'The planned source file is unavailable or unsafe; no change was made.');
+        return;
+    }
+    $mode = (int) $sourceStat['mode'] & 0777;
     $expected = (int) $plan['expectedPort'];
     $directoryRelative = dirname($relative) === '.' ? '' : dirname($relative) . '/';
     $stagedRelative = $directoryRelative . '.panelavo-port-check-' . bin2hex(random_bytes(6)) . (($plan['kind'] ?? '') === 'compose' ? '.yaml' : '.env');
@@ -4068,20 +6682,20 @@ function alignApplicationPort(Site $site, array &$results): void
             (int) $plan['containerPort'],
             $expected,
         );
-        if (!is_string($rewritten) || $rewritten === $original || @file_put_contents($staged, $rewritten, LOCK_EX) === false) {
-            @unlink($staged);
+        if (!is_string($rewritten) || $rewritten === $original || !writeFileAsSiteUser($site, $staged, $rewritten, $mode)) {
+            removeAsSiteUser($site, $staged);
             syntheticFixStep($results, $fix, 'Stage Compose port repair', 'rewrite ' . $relative, false, 'The unique Compose mapping could not be reproduced; no change was made.');
             return;
         }
-        @chown($staged, $site->getUser()); @chgrp($staged, $site->getUser());
         $config = runRootlessDockerCommand($site, ['docker', 'compose', '-f', $stagedRelative, '-p', composeProjectName($site), 'config', '--format', 'json'], 60, $root);
         $parsed = $config['code'] === 0 ? json_decode($config['stdout'], true) : null;
         $routing = is_array($parsed) ? composePortRouting($expected, $parsed) : [];
-        $safety = is_array($parsed) ? composeSafetyScan($parsed, $root) : ['safe' => false];
+        $socketAccess = is_array($parsed) ? rootlessSocketAccess($site, $root, $relative, $parsed, rootlessCapability($site)) : null;
+        $safety = is_array($parsed) ? composeSafetyScan($parsed, $root, $socketAccess) : ['safe' => false];
         $valid = $config['code'] === 0 && !empty($routing['portMatches']) && !empty($safety['safe']);
         syntheticFixStep($results, $fix, 'Validate aligned Compose', 'docker compose config and host-safety scan', $valid,
             $valid ? 'The staged source resolves to the CloudPanel port on loopback and passes the host-safety policy.' : 'The staged Compose source did not resolve to one safe matching loopback entry. No change was made.');
-        if (!$valid) { @unlink($staged); return; }
+        if (!$valid) { removeAsSiteUser($site, $staged); return; }
         commitPortSourceRewrite($site, $results, $relative, $path, $staged, $original, $rewritten);
         return;
     }
@@ -4089,8 +6703,8 @@ function alignApplicationPort(Site $site, array &$results): void
     $dotenv = rewriteDotenvPort($original, $expected);
     $rewritten = is_array($dotenv) ? (string) $dotenv['text'] : '';
     $valid = $rewritten !== '' && (parseEnvContent($rewritten)['PORT'] ?? null) === (string) $expected;
-    if (!$valid || @file_put_contents($staged, $rewritten, LOCK_EX) === false) {
-        @unlink($staged);
+    if (!$valid || !writeFileAsSiteUser($site, $staged, $rewritten, $mode)) {
+        removeAsSiteUser($site, $staged);
         syntheticFixStep($results, $fix, 'Stage .env port repair', 'rewrite .env PORT', false, 'The unique .env PORT assignment could not be reproduced; no change was made.');
         return;
     }
@@ -4484,6 +7098,7 @@ function databaseGatewaySection(Site $site): array
     $state = databaseGatewayState();
     $serviceReady = databaseGatewayReady($state) && databaseGatewayServiceReady();
     $items = [];
+    $sizes = siteDatabaseSizes($site->getDatabases()->toArray());
     foreach ($site->getDatabases()->toArray() as $database) {
         $key = (string) $database->getId();
         $endpoint = is_array($state['endpoints'][$key] ?? null) ? $state['endpoints'][$key] : null;
@@ -4497,7 +7112,7 @@ function databaseGatewaySection(Site $site): array
             )),
             'createdAt' => $database->getCreatedAt()?->format(DATE_ATOM),
             'exposure' => publicDatabaseGatewayEndpoint($state, $endpoint, $serviceReady),
-        ];
+        ] + ($sizes[(string) $database->getName()] ?? []);
     }
     return [
         'items' => $items,
@@ -4510,6 +7125,199 @@ function databaseGatewaySection(Site $site): array
             'active' => count((array) ($state['endpoints'] ?? [])),
         ],
     ];
+}
+
+/**
+ * Size in bytes and table count of each database, from information_schema on
+ * its database server (InnoDB sizes are estimates). Databases on a server
+ * that cannot be reached are left out.
+ */
+function siteDatabaseSizes(array $databases): array
+{
+    $servers = [];
+    foreach ($databases as $database) {
+        $server = $database->getDatabaseServer();
+        if ($server === null) continue;
+        $servers[spl_object_id($server)]['server'] = $server;
+        $servers[spl_object_id($server)]['names'][] = (string) $database->getName();
+    }
+    $sizes = [];
+    foreach ($servers as $entry) {
+        $names = $entry['names'];
+        try {
+            $rows = (new DatabaseConnection($entry['server']))->connect(5)->executeQuery(
+                'SELECT table_schema, COUNT(*), COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema IN ('
+                    . implode(', ', array_fill(0, count($names), '?')) . ') GROUP BY table_schema',
+                $names,
+            )->fetchAllNumeric();
+        } catch (Throwable) {
+            continue; // Sizes are informational; the list shows without them.
+        }
+        foreach ($names as $name) $sizes[$name] = ['bytes' => 0, 'tables' => 0];
+        foreach ($rows as [$schema, $tables, $bytes]) {
+            if (isset($sizes[(string) $schema])) $sizes[(string) $schema] = ['bytes' => (int) $bytes, 'tables' => (int) $tables];
+        }
+    }
+    return $sizes;
+}
+
+/**
+ * Gives one of a site database's users a new random password and returns it
+ * once. The gateway's own endpoint user is rotated with its endpoint instead.
+ */
+function rotateDatabaseUserPassword($manager, Site $site, array $operation): array
+{
+    $name = brokerString($operation, 'name', 2, 50, '/^[A-Za-z][A-Za-z0-9-]+$/');
+    $userName = brokerString($operation, 'user', 1, 64, '/^[A-Za-z0-9._-]+$/');
+    $database = databaseGatewayDatabase($site, $name);
+    if (!$database) throw new RuntimeException('That database does not belong to this website.');
+    $endpointUser = (string) (databaseGatewayState()['endpoints'][(string) $database->getId()]['username'] ?? '');
+    $account = null;
+    foreach ($database->getUsers()->toArray() as $candidate) {
+        if ((string) $candidate->getUserName() === $userName && $userName !== $endpointUser) $account = $candidate;
+    }
+    if (!$account) throw new RuntimeException('That user does not belong to this database.');
+    $previous = (string) $account->getDecryptedPassword();
+    // Mixed case, a digit and a symbol, so a password-strength policy on the
+    // database server accepts it.
+    $password = strongRandomPassword();
+    setDatabaseUserPassword($manager, $database, $account, $password, $previous);
+    return ['user' => $userName, 'password' => $password];
+}
+
+/** A random password with mixed case, a digit and a symbol, so strength policies accept it. */
+function strongRandomPassword(): string
+{
+    do {
+        $password = databaseGatewayRandomPassword();
+    } while (preg_match('/^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)(?=.*[-_])/', $password) !== 1);
+    return $password;
+}
+
+/**
+ * Stores a CloudPanel user's password hash directly, with the same hashing
+ * algorithm as the account's current hash, so the password never appears on a
+ * command line.
+ */
+function setPanelUserPassword($manager, string $username, string $password): void
+{
+    $target = $manager->getRepository(User::class)->findOneBy(['userName' => $username]);
+    if (!$target) respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'That user does not exist.']);
+    $current = (string) $target->getPassword();
+    $info = password_get_info($current);
+    $algorithm = in_array($info['algo'] ?? null, [PASSWORD_BCRYPT, PASSWORD_ARGON2I, PASSWORD_ARGON2ID], true) ? $info['algo'] : PASSWORD_BCRYPT;
+    $hash = password_hash($password, $algorithm, is_array($info['options'] ?? null) ? $info['options'] : []);
+    if (!is_string($hash) || !password_verify($password, $hash)) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The password could not be hashed.']);
+    }
+    $target->setPassword($hash);
+    $manager->flush();
+}
+
+/** Sets a Unix account's password through chpasswd on standard input. */
+function setUnixPassword(string $username, string $password): bool
+{
+    $identity = function_exists('posix_getpwnam') ? posix_getpwnam($username) : false;
+    if (preg_match('/^[A-Za-z_][A-Za-z0-9._-]{0,63}$/', $username) !== 1 || !is_array($identity) || (int) $identity['uid'] < 1000
+        || preg_match('/[\x00-\x1f\x7f]/', $password)) {
+        return false;
+    }
+    $chpasswd = is_executable('/usr/sbin/chpasswd') ? '/usr/sbin/chpasswd' : '/sbin/chpasswd';
+    $process = proc_open([$chpasswd], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) return false;
+    fwrite($pipes[0], $username . ':' . $password . "\n");
+    fclose($pipes[0]);
+    stream_get_contents($pipes[1]);
+    stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    return proc_close($process) === 0;
+}
+
+/**
+ * Sets a database user's password with ALTER USER over the server
+ * connection, never on a command line, and stores it in CloudPanel. $previous
+ * is put back on the server when CloudPanel cannot store the new one.
+ */
+function setDatabaseUserPassword($manager, $database, $account, string $password, string $previous): void
+{
+    $userName = (string) $account->getUserName();
+    try {
+        $connection = (new DatabaseConnection($database->getDatabaseServer()))->connect(10);
+        $plugin = (string) $connection->fetchOne("SELECT plugin FROM mysql.user WHERE user = ? AND host = '%'", [$userName]);
+        $mariaDb = stripos((string) $connection->fetchOne('SELECT VERSION()'), 'mariadb') !== false;
+    } catch (Throwable) {
+        throw new RuntimeException('The database server could not be reached. Nothing was changed.');
+    }
+    // CloudPanel creates database users as 'name'@'%' with
+    // mysql_native_password. The statement names the account's own sign-in
+    // method rather than relying on how a server version treats a bare
+    // IDENTIFIED BY. ALTER USER keeps grants and open sessions; only the
+    // password changes.
+    if (preg_match('/^(mysql_native_password|caching_sha2_password|sha256_password)$/', $plugin) !== 1 || ($mariaDb && $plugin !== 'mysql_native_password')) {
+        throw new RuntimeException($userName . ' signs in with ' . ($plugin !== '' ? $plugin : 'an unknown method') . ', which Panelavo does not change. Nothing was changed.');
+    }
+    $setPassword = static fn(string $secret) => $connection->executeStatement(
+        'ALTER USER ' . $connection->quote($userName) . "@'%' IDENTIFIED " . ($mariaDb ? '' : 'WITH ' . $plugin . ' ') . 'BY ' . $connection->quote($secret),
+    );
+    try {
+        $setPassword($password);
+    } catch (Throwable) {
+        throw new RuntimeException('The database server refused the new password for ' . $userName . '. Nothing was changed.');
+    }
+    try {
+        $account->setPassword(Crypto::encrypt($password));
+        $manager->flush();
+    } catch (Throwable $error) {
+        try {
+            $setPassword($previous);
+        } catch (Throwable) {}
+        throw new RuntimeException('The new password could not be saved in CloudPanel, so the previous password was put back.', 0, $error);
+    }
+}
+
+/** A dump path relative to the site home: a .sql or .sql.gz file with no empty, "." or ".." parts. */
+function databaseImportPath(mixed $value): ?string
+{
+    if (!is_string($value)) return null;
+    $path = trim($value, '/');
+    if ($path === '' || strlen($path) > 1024 || str_contains($path, "\0") || preg_match('/\.sql(\.gz)?$/i', $path) !== 1) return null;
+    foreach (explode('/', $path) as $part) {
+        if ($part === '' || $part === '.' || $part === '..') return null;
+    }
+    return $path;
+}
+
+/**
+ * Imports a .sql or .sql.gz file from the site home into one of the site's
+ * databases, always with the database user's rights (see
+ * importDumpAsDatabaseUser()): its SQL comes from the site user. A
+ * database-only backup is taken first, so the import can be undone from
+ * Backups.
+ */
+function importDatabaseDump(Site $site, array $operation): array
+{
+    $name = brokerString($operation, 'name', 2, 50, '/^[A-Za-z][A-Za-z0-9-]+$/');
+    $path = databaseImportPath($operation['path'] ?? null) ?? invalidBrokerRequest();
+    if (!in_array($name, siteDatabaseNames($site), true)) respond(['ok' => false, 'code' => 'FORBIDDEN']);
+    $home = realSiteDirectory($site);
+    if ($home === null) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
+    // Root never opens the file: the site user checks it here and the mysql
+    // client, also running as the site user, reads it.
+    $check = runSiteCommand($site, ['/bin/sh', '-c', 'test -f "$1" && test -r "$1" && stat -L -c %s -- "$1"', 'sh', './' . $path], 30, false, [], $home);
+    $bytes = trim($check['stdout']);
+    if ($check['code'] !== 0 || preg_match('/^\d+$/', $bytes) !== 1) throw new RuntimeException('The site user cannot read a file at ' . $path . '. Upload the dump with Files first.');
+    if ($bytes === '0') throw new RuntimeException($path . ' is empty.');
+    $backup = createBackup($site, ['files' => false, 'databases' => [$name], 'prune' => false, 'note' => 'Automatic backup before importing ' . $path]);
+    $backupId = (string) ($backup['createdBackupId'] ?? '');
+    try {
+        importDumpAsDatabaseUser($site, $name, $path, 'Database import');
+    } catch (RuntimeException $error) {
+        throw new RuntimeException($error->getMessage() . ' The database may be partly imported; backup ' . $backupId . ' holds it as it was before.');
+    }
+    return ['name' => $name, 'path' => $path, 'bytes' => (int) $bytes, 'backupId' => $backupId];
 }
 
 function databaseGatewaySlot(array $state): int
@@ -5104,8 +7912,8 @@ function resourceSiteRoot(Site $site, array $overrides): ?string
 {
     $user = (string) $site->getUser();
     if (!preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user)) return null;
-    $base = realpath('/home/' . $user . '/htdocs');
-    if (!$base || !is_dir($base)) return null;
+    $base = realSiteDirectory($site, 'htdocs');
+    if (!$base) return null;
     $domain = strtolower((string) $site->getDomainName());
     $relative = trim(str_replace('\\', '/', (string) ($overrides[$domain] ?? $site->getRootDirectory())), '/');
     if (strlen($relative) > 200 || str_contains($relative, "\0")) return null;
@@ -5559,12 +8367,17 @@ function runGit(Site $site, array $args, bool $allowFailure = false): array
     if (!$cwd) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
     $home = '/home/' . $site->getUser();
     $ssh = $home . '/.ssh';
-    if (!is_dir($ssh) && mkdir($ssh, 0700, true)) {
-        chown($ssh, $site->getUser()); chgrp($ssh, $site->getUser());
+    // The site user keeps their own SSH folder private. Root only looks at it,
+    // without following links, and never creates or changes it.
+    $sshStat = @lstat($ssh);
+    if (!is_array($sshStat) || ($sshStat['mode'] & 0170777) !== 0040700 || (int) $sshStat['uid'] !== siteIdentity($site)['uid']) {
+        $realHome = realSiteDirectory($site);
+        if ($realHome) {
+            runSiteCommand($site, ['/usr/bin/mkdir', '-p', '-m', '0700', '--', $realHome . '/.ssh'], 30, false, [], $realHome);
+            runSiteCommand($site, ['/usr/bin/chmod', '0700', '--', $realHome . '/.ssh'], 30, false, [], $realHome);
+        }
     }
-    chmod($ssh, 0700); chown($ssh, $site->getUser()); chgrp($ssh, $site->getUser());
     $knownHosts = $ssh . '/known_hosts';
-    if (is_file($knownHosts)) { chmod($knownHosts, 0600); chown($knownHosts, $site->getUser()); chgrp($knownHosts, $site->getUser()); }
     // Set the environment after sudo. Variables passed to proc_open can be
     // reset by sudo, causing SSH to use root's home or default host-key policy.
     $env = [
@@ -5585,25 +8398,280 @@ function runGit(Site $site, array $args, bool $allowFailure = false): array
     return ['code' => $code, 'stdout' => substr($stdout ?: '', 0, 500000), 'stderr' => redactDeploymentText(substr($stderr ?: '', 0, 50000))];
 }
 
-function freshSiteScaffoldInventory(string $root, array $ignored = []): ?array
+// Inspects and rearranges a site's application root for a Git clone as the
+// site user, so root never lists, hashes, copies, moves or deletes files
+// there. Run with: <action> [args]. Exit codes: 2 invalid request, 3 failed,
+// 5 partly deleted, 20-31 clone promotion steps (see gitPromotionFailure()).
+const GIT_FILES_SCRIPT = <<<'PHP'
+ini_set('display_errors', 'stderr');
+error_reporting(E_ALL);
+
+function kind(string $path): int
 {
-    $entries = array_values(array_diff(scandir($root) ?: [], ['.', '..', '.well-known'], $ignored));
+    $stat = @lstat($path);
+    return is_array($stat) ? $stat['mode'] & 0170000 : 0;
+}
+
+/** Deletes an item without following links. */
+function removeItem(string $path): bool
+{
+    $type = kind($path);
+    if ($type !== 0040000) return $type === 0 || @unlink($path);
+    $removed = true;
+    foreach (@scandir($path) ?: [] as $name) {
+        if ($name !== '.' && $name !== '..') $removed = removeItem($path . '/' . $name) && $removed;
+    }
+    return $removed && @rmdir($path);
+}
+
+/** Up to ten small top-level regular files, or null when the folder holds anything else. */
+function inventory(string $root, array $ignored): ?array
+{
+    $names = @scandir($root);
+    if ($names === false) return null;
+    $entries = array_values(array_diff($names, ['.', '..', '.well-known'], $ignored));
     sort($entries, SORT_STRING);
     if (!$entries || count($entries) > 10) return null;
     $files = [];
     $total = 0;
     foreach ($entries as $name) {
         $path = $root . '/' . $name;
-        if (is_link($path) || !is_file($path)) return null;
-        $size = filesize($path);
-        if (!is_int($size) || $size < 0 || $size > 1048576) return null;
+        if (kind($path) !== 0100000) return null;
+        $size = @filesize($path);
+        if (!is_int($size) || $size > 1048576) return null;
         $total += $size;
         if ($total > 2097152) return null;
-        $sha256 = hash_file('sha256', $path);
+        $sha256 = @hash_file('sha256', $path);
         if (!is_string($sha256)) return null;
         $files[] = ['name' => $name, 'size' => $size, 'sha256' => $sha256];
     }
     return $files;
+}
+
+/** Keeps the site's ACME challenge folder out of a cloned repository's status. */
+function addExclude(string $repository): bool
+{
+    $info = $repository . '/.git/info';
+    $exclude = $info . '/exclude';
+    if (kind($repository . '/.git') !== 0040000 || kind($info) !== 0040000 || kind($exclude) !== 0100000) return false;
+    $content = @file_get_contents($exclude);
+    if (!is_string($content)) return false;
+    foreach (preg_split('/\R/', $content) ?: [] as $line) {
+        if (trim($line) === '/.well-known/') return true;
+    }
+    $temporary = $info . '/.panelavo-exclude-' . bin2hex(random_bytes(6));
+    $updated = ($content === '' || str_ends_with($content, "\n") ? $content : $content . "\n") . "/.well-known/\n";
+    if (@file_put_contents($temporary, $updated) === false) return false;
+    $mode = @fileperms($exclude);
+    @chmod($temporary, is_int($mode) ? $mode & 0777 : 0644);
+    if (@rename($temporary, $exclude)) return true;
+    @unlink($temporary);
+    return false;
+}
+
+/** Copies preserved files back into the root, never over a changed file. */
+function restorePreserved(string $root, array $files, string $backup): bool
+{
+    $restored = true;
+    foreach ($files as $file) {
+        $name = (string) ($file['name'] ?? '');
+        $source = $backup . '/files/' . $name;
+        $target = $root . '/' . $name;
+        if ($name === '' || kind($source) !== 0100000) {
+            $restored = false;
+            continue;
+        }
+        if (kind($target) !== 0) {
+            $hash = kind($target) === 0100000 ? @hash_file('sha256', $target) : false;
+            if (!is_string($hash) || !hash_equals((string) ($file['sha256'] ?? ''), $hash)) $restored = false;
+            continue;
+        }
+        if (!@copy($source, $target)) {
+            $restored = false;
+            continue;
+        }
+        $mode = @fileperms($source);
+        if (is_int($mode)) @chmod($target, $mode & 0777);
+    }
+    return $restored;
+}
+
+$action = (string) ($argv[1] ?? '');
+$args = array_map('strval', array_slice($argv, 2));
+foreach ($args as $arg) {
+    if ($arg === '') exit(2);
+}
+
+switch ($action) {
+    case 'inspect':
+        $directory = $args[0] ?? '';
+        if ($directory === '' || $directory[0] !== '/') exit(2);
+        if (kind($directory) !== 0040000) {
+            echo json_encode(['exists' => false]);
+            break;
+        }
+        $entries = array_values(array_diff(@scandir($directory) ?: [], ['.', '..']));
+        sort($entries, SORT_STRING);
+        $wellKnown = kind($directory . '/.well-known');
+        echo json_encode([
+            'exists' => true,
+            'entries' => $entries,
+            'wellKnown' => $wellKnown === 0 ? 'missing' : ($wellKnown === 0040000 ? 'directory' : 'other'),
+            'inventory' => inventory($directory, array_slice($args, 1)),
+        ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        break;
+    case 'exclude':
+        if (!addExclude($args[0] ?? '')) exit(3);
+        break;
+    case 'remove':
+        $path = $args[0] ?? '';
+        if ($path === '' || $path[0] !== '/') exit(2);
+        if (!removeItem($path)) exit(5);
+        break;
+    case 'promote':
+        // Moves a finished clone from <root>/<temporary> into <root>. Scaffold
+        // files are set aside and deleted afterwards; preserved files are first
+        // copied into a private folder in the backups folder. Any failure puts
+        // the original files back.
+        [$root, $temporary, $style] = [$args[0] ?? '', $args[1] ?? '', $args[2] ?? ''];
+        if ($root === '' || $root[0] !== '/' || kind($root) !== 0040000
+            || preg_match('/^\.panelavo-clone-[a-f0-9]{16}$/', $temporary) !== 1
+            || !in_array($style, ['none', 'scaffold', 'preserve'], true)) exit(2);
+        $request = json_decode((string) stream_get_contents(STDIN), true);
+        $expected = is_array($request) && is_array($request['files'] ?? null) ? array_values($request['files']) : [];
+        $backups = is_array($request) ? (string) ($request['backups'] ?? '') : '';
+        $clone = $root . '/' . $temporary;
+        $fail = static function (int $code) use ($clone): never {
+            removeItem($clone);
+            exit($code);
+        };
+        if (kind($clone) !== 0040000) exit(20);
+        $cloned = array_values(array_diff(@scandir($clone) ?: [], ['.', '..']));
+        if (!in_array('.git', $cloned, true)) $fail(20);
+        if (kind($root . '/.well-known') === 0040000 && !addExclude($clone)) $fail(21);
+        $names = array_map(static fn($file): string => is_array($file) ? (string) ($file['name'] ?? '') : '', $expected);
+        foreach ($cloned as $name) {
+            if (kind($root . '/' . $name) !== 0 && !in_array($name, $names, true)) $fail(22);
+        }
+        if ($style !== 'none' && json_encode(inventory($root, [$temporary])) !== json_encode($expected)) $fail(23);
+
+        $backup = null;
+        if ($style === 'preserve') {
+            $folder = $backups . '/preserved-git';
+            $backup = $folder . '/' . gmdate('Ymd-His') . '-' . bin2hex(random_bytes(4));
+            if ($backups === '' || $backups[0] !== '/' || kind($backups) !== 0040000
+                || (kind($folder) === 0 && !@mkdir($folder, 0700)) || kind($folder) !== 0040000
+                || !@mkdir($backup, 0700) || !@mkdir($backup . '/files', 0700)) $fail(24);
+            @chmod($folder, 0700);
+            $files = [];
+            foreach ($expected as $file) {
+                $name = (string) $file['name'];
+                $source = $root . '/' . $name;
+                $target = $backup . '/files/' . $name;
+                $mode = @fileperms($source);
+                $mode = is_int($mode) ? $mode & 0777 : 0600;
+                if (kind($source) !== 0100000 || !@copy($source, $target)
+                    || !hash_equals((string) ($file['sha256'] ?? ''), (string) @hash_file('sha256', $target))) {
+                    removeItem($backup);
+                    $fail(24);
+                }
+                @chmod($target, $mode);
+                $files[] = $file + ['mode' => $mode];
+            }
+            $manifest = json_encode(['createdAt' => gmdate(DATE_ATOM), 'files' => $files], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            if (!is_string($manifest) || @file_put_contents($backup . '/manifest.json', $manifest) === false) {
+                removeItem($backup);
+                $fail(24);
+            }
+            @chmod($backup . '/manifest.json', 0600);
+        }
+
+        $staged = [];
+        $scaffoldBackup = null;
+        if ($style === 'scaffold') {
+            $scaffoldBackup = $root . '/.panelavo-scaffold-' . bin2hex(random_bytes(8));
+            if (!@mkdir($scaffoldBackup, 0700)) $fail(25);
+            foreach ($names as $name) {
+                if ($name === '' || !@rename($root . '/' . $name, $scaffoldBackup . '/' . $name)) {
+                    $restored = true;
+                    foreach (array_reverse($staged) as $done) {
+                        if (!@rename($scaffoldBackup . '/' . $done, $root . '/' . $done)) $restored = false;
+                    }
+                    if ($restored) removeItem($scaffoldBackup);
+                    $fail($restored ? 26 : 27);
+                }
+                $staged[] = $name;
+            }
+        } elseif ($style === 'preserve') {
+            foreach ($names as $name) {
+                if ($name === '' || !@unlink($root . '/' . $name)) $fail(restorePreserved($root, $expected, (string) $backup) ? 28 : 29);
+                $staged[] = $name;
+            }
+        }
+
+        $promoted = [];
+        foreach ($cloned as $name) {
+            if (@rename($clone . '/' . $name, $root . '/' . $name)) {
+                $promoted[] = $name;
+                continue;
+            }
+            $restored = true;
+            foreach (array_reverse($promoted) as $done) {
+                if (!@rename($root . '/' . $done, $clone . '/' . $done)) $restored = false;
+            }
+            if ($scaffoldBackup !== null) {
+                foreach (array_reverse($staged) as $done) {
+                    if (!@rename($scaffoldBackup . '/' . $done, $root . '/' . $done)) $restored = false;
+                }
+            } elseif ($style === 'preserve' && !restorePreserved($root, $expected, (string) $backup)) {
+                $restored = false;
+            }
+            if (!$restored) exit(31);
+            if ($scaffoldBackup !== null) removeItem($scaffoldBackup);
+            $fail(30);
+        }
+        @rmdir($clone);
+        if ($scaffoldBackup !== null) removeItem($scaffoldBackup);
+        echo json_encode(['backup' => $backup], JSON_UNESCAPED_SLASHES);
+        break;
+    default:
+        exit(2);
+}
+PHP;
+
+function runGitFiles(Site $site, string $action, array $args, ?string $stdin = null): array
+{
+    $home = realSiteDirectory($site);
+    if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    return runSiteCommand($site, array_merge([PHP_BINARY, '-n', '-r', GIT_FILES_SCRIPT, '--', $action], $args), 300, false, [], $home, $stdin);
+}
+
+/** An application root's entries and top-level file inventory, read as the site user. */
+function siteRootInspection(Site $site, string $root, array $ignored = []): ?array
+{
+    $result = runGitFiles($site, 'inspect', array_merge([$root], $ignored));
+    $state = $result['code'] === 0 ? json_decode($result['stdout'], true) : null;
+    return is_array($state) && is_bool($state['exists'] ?? null) ? $state : null;
+}
+
+/** The response for a failed clone promotion (GIT_FILES_SCRIPT exit codes). */
+function gitPromotionFailure(int $code): array
+{
+    [$status, $message] = [
+        20 => ['GIT_FAILED', null],
+        21 => ['GIT_FAILED', 'The cloned repository could not be set to ignore the ACME challenge folder.'],
+        22 => ['GIT_FAILED', 'The repository conflicts with preserved website files.'],
+        23 => ['DIRECTORY_NOT_EMPTY', 'The existing files changed while the repository was being staged. Nothing was replaced.'],
+        24 => ['GIT_FAILED', 'The existing files could not be copied into the private backup.'],
+        25 => ['GIT_FAILED', null],
+        26 => ['GIT_FAILED', 'The original website files could not be staged and were restored.'],
+        27 => ['SITE_UPDATE_FAILED', 'The original website files remain in protected staging because automatic restoration could not complete.'],
+        28 => ['GIT_FAILED', 'The existing files could not be staged and were restored from the private backup.'],
+        29 => ['SITE_UPDATE_FAILED', 'The existing files remain in the private backup because automatic restoration could not complete.'],
+        30 => ['GIT_FAILED', 'The repository checkout could not be promoted; the original files were restored.'],
+        31 => ['SITE_UPDATE_FAILED', 'Repository promotion failed and protected staging was retained because automatic restoration could not complete.'],
+    ][$code] ?? ['GIT_FAILED', 'The repository could not be moved into place as the site user.'];
+    return array_filter(['ok' => false, 'code' => $status, 'message' => $message], static fn($value): bool => $value !== null);
 }
 
 function freshSiteScaffoldPath(Site $site, bool $create): ?string
@@ -5627,8 +8695,8 @@ function captureFreshSiteScaffold(Site $site): void
 {
     $root = realpath(siteRootPath($site));
     if (!$root || !is_dir($root)) return;
-    $files = freshSiteScaffoldInventory($root);
-    $path = $files ? freshSiteScaffoldPath($site, true) : null;
+    $files = siteRootInspection($site, $root)['inventory'] ?? null;
+    $path = is_array($files) && $files ? freshSiteScaffoldPath($site, true) : null;
     if (!$path) return;
     $encoded = json_encode([
         'version' => 1,
@@ -5644,10 +8712,11 @@ function captureFreshSiteScaffold(Site $site): void
     if (!@rename($temporary, $path)) @unlink($temporary);
 }
 
-function loadFreshSiteScaffold(Site $site, string $root, array $ignored = []): ?array
+/** The scaffold manifest recorded at site creation, when $current (the root's inventory now) still matches it. */
+function loadFreshSiteScaffold(Site $site, string $root, ?array $current): ?array
 {
     $path = freshSiteScaffoldPath($site, false);
-    if (!$path || is_link($path) || !is_file($path)) return null;
+    if ($current === null || !$path || is_link($path) || !is_file($path)) return null;
     $manifest = json_decode((string) @file_get_contents($path), true);
     if (!is_array($manifest)
         || (int) ($manifest['version'] ?? 0) !== 1
@@ -5657,11 +8726,41 @@ function loadFreshSiteScaffold(Site $site, string $root, array $ignored = []): ?
         || !is_array($manifest['files'] ?? null)) {
         return null;
     }
-    $current = freshSiteScaffoldInventory($root, $ignored);
-    return is_array($current) && hash_equals(
+    return hash_equals(
         hash('sha256', json_encode($manifest['files'], JSON_UNESCAPED_SLASHES) ?: ''),
         hash('sha256', json_encode($current, JSON_UNESCAPED_SLASHES) ?: ''),
     ) ? ['path' => $path, 'files' => $current] : null;
+}
+
+function gitCloneReadiness(Site $site, ?string $root = null, array $ignored = []): array
+{
+    $root ??= siteRootPath($site);
+    if (!is_dir($root)) return ['status' => 'empty', 'files' => [], 'detail' => 'The application folder will be created for the repository.'];
+    $real = realpath($root);
+    $state = $real ? siteRootInspection($site, $real, $ignored) : null;
+    if (!$real || !$state) return ['status' => 'blocked', 'files' => [], 'detail' => 'The application folder could not be inspected safely.'];
+    return gitCloneReadinessOf($site, $real, $state, $ignored);
+}
+
+/** Clone readiness from a siteRootInspection() of the real application root. */
+function gitCloneReadinessOf(Site $site, string $real, array $state, array $ignored = []): array
+{
+    if (!$state['exists']) return ['status' => 'empty', 'files' => [], 'detail' => 'The application folder will be created for the repository.'];
+    $entries = array_values(array_diff((array) ($state['entries'] ?? []), ['.well-known'], $ignored));
+    if (!$entries) return ['status' => 'empty', 'files' => [], 'detail' => 'The application folder is empty.'];
+    $inventory = is_array($state['inventory'] ?? null) ? $state['inventory'] : null;
+    $scaffold = loadFreshSiteScaffold($site, $real, $inventory);
+    if ($scaffold) return [
+        'status' => 'scaffold',
+        'files' => array_values(array_map(static fn(array $file): string => (string) $file['name'], $scaffold['files'])),
+        'detail' => 'Only the unchanged website placeholder files created with this site are present.',
+    ];
+    if ($inventory) return [
+        'status' => 'files',
+        'files' => array_values(array_map(static fn(array $file): string => (string) $file['name'], $inventory)),
+        'detail' => 'Small top-level files are present. They can be preserved in a private backup when explicitly requested.',
+    ];
+    return ['status' => 'blocked', 'files' => $entries, 'detail' => 'The folder contains directories, links, large files, or too many files to replace safely.'];
 }
 
 function gitChanges(Site $site): array
@@ -5694,7 +8793,7 @@ function ensureSiteProjectAccess(Site $site): void
     $root = realpath(siteRootPath($site));
     if (!$root || !is_dir($root)) return;
     $user = (string) $site->getUser();
-    $homeRoot = realpath('/home/' . $user . '/htdocs');
+    $homeRoot = realSiteDirectory($site, 'htdocs');
     if (!$homeRoot || ($root !== $homeRoot && !str_starts_with($root, $homeRoot . '/'))) {
         respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     }
@@ -5719,24 +8818,330 @@ function ensureSiteProjectAccess(Site $site): void
         return;
     }
 
+    // Both commands start in the root and work on "."; see pinnedToDirectory.
     $access = runSiteCommand(
         $site,
-        [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $user . ':rwX,m::rwX', $root],
+        pinnedToDirectory($root, [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $user . ':rwX,m::rwX', '.']),
         900,
         true,
+        [],
+        $root,
     );
     if ($access['code'] !== 0) {
         respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not grant the site user project access: ' . trim($access['stderr'] ?: $access['stdout'])]);
     }
     $inheritance = runSiteCommand(
         $site,
-        ['/usr/bin/find', '-P', $root, '-type', 'd', '-exec', $setfacl, '--modify', 'd:u:' . $user . ':rwx,d:m::rwx', '{}', '+'],
+        pinnedToDirectory($root, ['/usr/bin/find', '-P', '.', '-type', 'd', '-exec', $setfacl, '--modify', 'd:u:' . $user . ':rwx,d:m::rwx', '{}', '+']),
         900,
         true,
+        [],
+        $root,
     );
     if ($inheritance['code'] !== 0) {
         respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not enable inherited site-user project access: ' . trim($inheritance['stderr'] ?: $inheritance['stdout'])]);
     }
+}
+
+// Sections whose reads run as the site user inside the application tree. Only
+// these need the project ACL invariant checked first; other section reads use
+// CloudPanel's database, fixed system paths, or root-only reads.
+const SITE_SECTIONS_READING_PROJECT_TREE = ['file-manager', 'git', 'actions', 'env', 'backups'];
+const MAX_BATCHED_SITE_SECTIONS = 4;
+
+/**
+ * The section names one site-section request asks for: either the legacy
+ * single `section` or a `sections` list of 1-4 unique, well-formed names.
+ */
+function requestedSiteSections(array $input): array
+{
+    if (!array_key_exists('sections', $input)) return [(string) ($input['section'] ?? '')];
+    $sections = $input['sections'];
+    if (!is_array($sections) || !array_is_list($sections) || $sections === []
+        || count($sections) > MAX_BATCHED_SITE_SECTIONS || array_key_exists('section', $input)) {
+        invalidBrokerRequest();
+    }
+    foreach ($sections as $section) {
+        if (!is_string($section) || preg_match('/^[a-z][a-z0-9-]{0,31}$/', $section) !== 1) invalidBrokerRequest();
+    }
+    if (count(array_unique($sections)) !== count($sections)) invalidBrokerRequest();
+    return $sections;
+}
+
+function siteSectionData(Site $site, User $user, string $section): array
+{
+    return match ($section) {
+        'vhost' => ['content' => @file_get_contents('/etc/nginx/sites-enabled/' . $site->getDomainName() . '.conf') ?: ''],
+        'databases' => databaseGatewaySection($site),
+        'certificates' => ['items' => array_map(fn($cert) => [
+            'id' => (string) $cert->getId(),
+            'type' => certificateType((int) $cert->getType()),
+            'domains' => $cert->getDomains(),
+            'expiresAt' => $cert->getExpiresAt()?->format(DATE_ATOM),
+            'default' => $cert->getDefaultCertificate(),
+        ], $site->getCertificates()->toArray())],
+        'security' => [
+            'blockedIps' => array_map(fn($item) => $item->getIp(), $site->getBlockedIps()->toArray()),
+            'blockedBots' => array_map(fn($item) => $item->getName(), $site->getBlockedBots()->toArray()),
+            'basicAuth' => $site->getBasicAuth() ? [
+                'active' => $site->getBasicAuth()->getIsActive(),
+                'username' => $site->getBasicAuth()->getUserName(),
+            ] : null,
+            'cloudflareOnly' => $site->allowTrafficFromCloudflareOnly(),
+        ],
+        'users' => [
+            'primary' => $site->getUser(),
+            'ssh' => array_map(fn($item) => $item->getUserName(), $site->getSshUsers()->toArray()),
+            'ftp' => array_map(fn($item) => ['username' => $item->getUserName(), 'home' => $item->getHomeDirectory()], $site->getFtpUsers()->toArray()),
+            'keyPair' => siteKeyPair($site),
+        ],
+        'file-manager' => fileManagerListing($site, null),
+        'git' => gitSection($site),
+        'actions' => actionsSection($site, $user),
+        'env' => envSection($site),
+        'backups' => backupsSection($site),
+        'terminal' => [
+            'user' => $site->getUser(),
+            'home' => '/home/' . $site->getUser(),
+            'root' => siteRootPath($site),
+        ],
+        'cloud-ssh-host' => cloudSshHostIdentity(),
+        'cron-jobs' => ['sitePath' => siteRootPath($site), 'items' => array_map('cronJobView', $site->getCronJobs()->toArray())],
+        'logs' => (function () use ($site) {
+            $listing = siteLogs($site, 'list');
+            $files = is_array($listing['files'] ?? null) ? $listing['files'] : [];
+            return array_filter([
+                'path' => '/home/' . $site->getUser() . '/logs',
+                'items' => array_column($files, 'name'),
+                'files' => $files,
+                'error' => $listing['error'] ?? null,
+            ], static fn($value) => $value !== null);
+        })(),
+        default => ['site' => publicSite($site)],
+    };
+}
+
+/**
+ * A cron command's paused state. CloudPanel has no paused flag, so a paused
+ * job keeps its line in /etc/cron.d with the command commented out: cron
+ * still starts /bin/sh, which ignores the comment. Returns [paused, the
+ * command without the comment mark].
+ */
+function cronCommandState(string $command): array
+{
+    $paused = str_starts_with(ltrim($command), '#');
+    return [$paused, $paused ? ltrim(substr(ltrim($command), 1)) : $command];
+}
+
+/**
+ * The five schedule fields and the command lines joined with &&, or null
+ * when either is invalid. Fields hold only cron syntax (digits, names, *,
+ * commas, slashes, hyphens), and neither can carry a line break, so no input
+ * can add a line to the site's crontab.
+ */
+function cronJobInput(array $operation): ?array
+{
+    if (!is_string($operation['schedule'] ?? null) || !is_string($operation['command'] ?? null)) return null;
+    if (str_contains($operation['schedule'] . $operation['command'], "\0")) return null;
+    $fields = preg_split('/\s+/', trim($operation['schedule'])) ?: [];
+    if (count($fields) !== 5) return null;
+    foreach ($fields as $field) {
+        if (preg_match('#^[0-9A-Za-z*,/-]{1,64}$#', $field) !== 1) return null;
+    }
+    $lines = array_values(array_filter(array_map('trim', preg_split('/\R/', $operation['command']) ?: []), static fn(string $line): bool => $line !== ''));
+    $command = implode(' && ', $lines);
+    if ($lines === [] || count($lines) > 20 || strlen($command) > 10000) return null;
+    return [$fields, $command];
+}
+
+/**
+ * Newest start per job in `journalctl -t CRON -o short-unix -r` output for
+ * $user. $jobs maps job id => the command as cron logs it; a long command may
+ * be logged cut short, so a logged prefix of 200 bytes or more also matches.
+ * Returns [['id' => id, 'startedAt' => Unix time], ...].
+ */
+function cronRunsFromJournal(string $output, string $user, array $jobs): array
+{
+    $pattern = '/^(\d+)(?:\.\d+)? \S+ CRON\[\d+\]: \(' . preg_quote($user, '/') . '\) CMD \((.*)\)$/';
+    $runs = [];
+    foreach (explode("\n", $output) as $line) {
+        if (count($runs) === count($jobs)) break;
+        if (preg_match($pattern, rtrim($line, "\r"), $match) !== 1) continue;
+        foreach ($jobs as $id => $command) {
+            if (isset($runs[$id])) continue;
+            if ($match[2] === $command || (strlen($match[2]) >= 200 && str_starts_with($command, $match[2]))) $runs[$id] = (int) $match[1];
+        }
+    }
+    return array_map(static fn($id, int $at): array => ['id' => (string) $id, 'startedAt' => $at], array_keys($runs), array_values($runs));
+}
+
+/**
+ * A crontab command as cron runs it: an unescaped % ends the command and the
+ * rest is sent on standard input with each further % read as a line break;
+ * \% stands for a literal %. Returns [command, standard input or null].
+ */
+function cronShellCommand(string $command): array
+{
+    $parts = [''];
+    $length = strlen($command);
+    for ($index = 0; $index < $length; $index++) {
+        $character = $command[$index];
+        $last = count($parts) - 1;
+        if ($character === '\\' && ($command[$index + 1] ?? '') === '%') {
+            $parts[$last] .= '%';
+            $index++;
+        } elseif ($character === '%') {
+            $parts[] = '';
+        } else {
+            $parts[$last] .= $character;
+        }
+    }
+    $shell = array_shift($parts);
+    return [$shell, $parts === [] ? null : implode("\n", $parts) . "\n"];
+}
+
+/** A cron job as the panel shows it; a paused job's command is shown without its comment mark. */
+function cronJobView(CronJob $job): array
+{
+    [$paused, $command] = cronCommandState((string) $job->getCommand());
+    return [
+        'id' => (string) $job->getId(),
+        'schedule' => $job->getSchedule(),
+        'command' => $command,
+        'expression' => $job->getCrontabExpression(),
+        'paused' => $paused,
+    ];
+}
+
+/** The cron job with this id when it belongs to $site. */
+function siteCronJob($manager, Site $site, mixed $id): CronJob
+{
+    $job = is_int($id) || (is_string($id) && ctype_digit($id)) ? $manager->getRepository(CronJob::class)->find((int) $id) : null;
+    if (!$job instanceof CronJob || $job->getSite()?->getId() !== $site->getId()) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'That cron job no longer exists. Refresh the list.']);
+    }
+    return $job;
+}
+
+/**
+ * Runs a job's command once now, as cron would: /bin/sh -c as the site user,
+ * from its home folder, with cron's default PATH. Output is capped at 64 KiB
+ * and the run at five minutes.
+ */
+function runCronJobNow(Site $site, string $command): array
+{
+    $home = realSiteDirectory($site);
+    if ($home === null) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+    $started = microtime(true);
+    [$shell, $input] = cronShellCommand($command);
+    $result = runSiteCommand($site, ['/bin/sh', '-c', $shell], 300, false, ['SHELL' => '/bin/sh', 'PATH' => '/usr/bin:/bin'], $home, $input, 65536);
+    return ['run' => [
+        'exitCode' => $result['code'],
+        'timedOut' => $result['timedOut'],
+        'stdout' => $result['stdout'],
+        'stderr' => $result['stderr'],
+        'durationMs' => (int) round((microtime(true) - $started) * 1000),
+    ]];
+}
+
+/** When cron last started each of the site's jobs in the past eight days, from the system journal. */
+function cronJobRuns(Site $site): array
+{
+    $user = (string) $site->getUser();
+    $journal = array_values(array_filter(['/usr/bin/journalctl', '/bin/journalctl'], 'is_executable'))[0] ?? null;
+    $jobs = [];
+    // Cron logs the shell part of a command (see cronShellCommand()). A paused
+    // job still starts /bin/sh with its commented line, so match the command
+    // without the mark: the last start shown is the last real run.
+    foreach ($site->getCronJobs() as $job) $jobs[(string) $job->getId()] = cronShellCommand(cronCommandState((string) $job->getCommand())[1])[0];
+    if ($journal === null || $jobs === [] || preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user) !== 1) return [];
+    $result = runAsAccount(null, '', [
+        '/usr/bin/timeout', '--signal=KILL', '30s', $journal, '-t', 'CRON', '--since', '-192h', '-r', '-n', '5000', '-o', 'short-unix', '-q', '--no-pager',
+        '--grep', '^\(' . preg_quote($user, '/') . '\) CMD \(',
+    ], '', 30, 8388608);
+    return cronRunsFromJournal($result['stdout'], $user, $jobs);
+}
+
+function runDumpSigningSelfTest(): never
+{
+    $assert = static function (bool $condition, string $message): void {
+        if (!$condition) throw new RuntimeException($message);
+    };
+    $key = str_repeat('ab', 32);
+    $fields = ['site-1', 'app', 'databases/app.sql.gz', 120, str_repeat('c', 64)];
+    $signature = databaseDumpSignature($key, ...$fields);
+    $assert(preg_match('/^[a-f0-9]{64}$/', $signature) === 1, 'a signature is a SHA-256 HMAC');
+    $assert($signature === databaseDumpSignature($key, ...$fields), 'signatures are stable');
+    $assert($signature === databaseDumpSignature($key, 'site-1', 'app', 'databases/app.sql.gz', 120, str_repeat('C', 64)), 'the digest is compared in lower case');
+    foreach ([[0, 'site-2'], [1, 'other'], [2, 'databases/other.sql.gz'], [3, 121], [4, str_repeat('d', 64)]] as [$index, $value]) {
+        $changed = $fields;
+        $changed[$index] = $value;
+        $assert(!hash_equals($signature, databaseDumpSignature($key, ...$changed)), 'field ' . $index . ' must be signed');
+    }
+    $assert(!hash_equals($signature, databaseDumpSignature(str_repeat('ef', 32), ...$fields)), 'another key gives another signature');
+    $payloads = backupPayloads(['databases' => [
+        ['name' => 'app', 'file' => 'databases/app.sql.gz', 'bytes' => 120, 'sha256' => str_repeat('c', 64), 'signature' => $signature],
+        ['name' => 'old', 'file' => 'databases/old.sql.gz', 'bytes' => 1, 'sha256' => str_repeat('e', 64)],
+    ]], 'databases');
+    $assert(($payloads[0]['signature'] ?? null) === $signature && array_key_exists('signature', $payloads[1]) && $payloads[1]['signature'] === null, 'payloads carry their signature, or null');
+    foreach (['dump.sql', '/htdocs/app/db.SQL.GZ/', 'backups/old/app.sql.gz'] as $valid) {
+        $assert(databaseImportPath($valid) === trim($valid, '/'), 'import path ' . $valid . ' is valid');
+    }
+    foreach (['', '/', 'dump.txt', 'dump.sql.zip', '../x.sql', 'a/../b.sql', 'a//b.sql', './a.sql', "a\0.sql", str_repeat('a', 1021) . '.sql', ['a.sql'], null] as $invalid) {
+        $assert(databaseImportPath($invalid) === null, 'import path ' . json_encode($invalid) . ' is refused');
+    }
+    echo "Database dump signing self-test passed.\n";
+    exit(0);
+}
+
+function runCronSelfTest(): never
+{
+    $assert = static function (bool $condition, string $message): void {
+        if (!$condition) throw new RuntimeException($message);
+    };
+    $assert(cronCommandState('# php artisan schedule:run') === [true, 'php artisan schedule:run'], 'a commented command is paused');
+    $assert(cronCommandState('  #php a') === [true, 'php a'], 'leading space and no gap still pause');
+    $assert(cronCommandState('php a # note') === [false, 'php a # note'], 'a trailing comment does not pause');
+
+    $valid = cronJobInput(['schedule' => ' */5  1-5 * jan mon-fri ', 'command' => "cd /home/site/htdocs/app\r\n\nphp artisan schedule:run\n0"]);
+    $assert($valid === [['*/5', '1-5', '*', 'jan', 'mon-fri'], 'cd /home/site/htdocs/app && php artisan schedule:run && 0'], 'valid input must normalize: ' . json_encode($valid));
+    foreach ([
+        ['schedule' => '* * * *', 'command' => 'true'],
+        ['schedule' => '* * * * * *', 'command' => 'true'],
+        ['schedule' => '* * * * ;rm', 'command' => 'true'],
+        ['schedule' => '* * * * *', 'command' => " \n "],
+        ['schedule' => '* * * * *', 'command' => implode("\n", array_fill(0, 21, 'true'))],
+        ['schedule' => '* * * * *', 'command' => str_repeat('x', 10001)],
+        ['schedule' => '* * * * *', 'command' => "true\0"],
+        ['schedule' => '* * * * *', 'command' => "tr\0ue"],
+        ['schedule' => "* * * * *\0", 'command' => 'true'],
+        ['schedule' => ['*'], 'command' => 'true'],
+        ['schedule' => '* * * * *'],
+    ] as $invalid) {
+        $assert(cronJobInput($invalid) === null, 'invalid input must be refused: ' . json_encode($invalid));
+    }
+
+    $assert(cronShellCommand('php a.php') === ['php a.php', null], 'a plain command has no input');
+    $assert(cronShellCommand('date +\\%F > out') === ['date +%F > out', null], 'an escaped % stays in the command');
+    $assert(cronShellCommand('mail -s hi root%line one%line \\%2') === ['mail -s hi root', "line one\nline %2\n"], 'an unescaped % starts the input');
+    $assert(cronShellCommand('a \\b') === ['a \\b', null], 'other backslashes are kept');
+
+    $long = '/bin/sh -c ' . str_repeat('a', 300);
+    $journal = implode("\n", [
+        '1796942701.917362 host CRON[3]: (site-1) CMD (/bin/sh run.sh > /dev/null 2>&1)',
+        '1796942700.100000 host CRON[2]: (site-10) CMD (php artisan schedule:run)',
+        '1796942600.100000 host CRON[2]: (site-1) CMD (' . substr($long, 0, 250) . ')',
+        '1796942401.803028 host CRON[1]: (site-1) CMD (/bin/sh run.sh > /dev/null 2>&1)',
+        '1796942000.000000 host CRON[1]: (site-1) CMD (php artisan schedule:run)',
+    ]);
+    $runs = cronRunsFromJournal($journal, 'site-1', ['7' => '/bin/sh run.sh > /dev/null 2>&1', '8' => 'php artisan schedule:run', '9' => $long, '10' => 'never']);
+    $assert($runs === [
+        ['id' => '7', 'startedAt' => 1796942701],
+        ['id' => '9', 'startedAt' => 1796942600],
+        ['id' => '8', 'startedAt' => 1796942000],
+    ], 'the newest start per job, for this user only, with long commands matched by prefix: ' . json_encode($runs));
+    echo "Cron job self-test passed.\n";
+    exit(0);
 }
 
 function invalidBrokerRequest(): never
@@ -5937,7 +9342,7 @@ function deploymentEvent(array $event): void
 
 function deploymentSiteLock(Site $site)
 {
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
     return $lock;
 }
@@ -5966,7 +9371,7 @@ function updateDeploymentSource(Site $site, string $branch, ?string $expected): 
     return ['status' => 'updated', 'commit' => $commit, 'branch' => $branch, 'localChanges' => false];
 }
 
-function resolveCustomDeployment(array $state, array $operations): array
+function resolveCustomDeployment(Site $site, array $state, array $operations): array
 {
     if (count($operations) > 10) invalidBrokerRequest();
     $allowed = ['node-install','node-run','npm-install','npm-ci','npm-run','composer-install','composer-install-production','composer-validate','python-create-venv','python-install','pip-install','artisan-optimize','artisan-optimize-clear','artisan-migrate','artisan-storage-link','artisan-queue-restart','symfony-cache-clear','wp-cache-flush','wp-cron-run','django-check-deploy','django-migrate','django-collectstatic','compose-validate','compose-pull','compose-deploy','compose-up','compose-restart','compose-ps','pm2-start','pm2-restart','pm2-restart-one','pm2-save','upstream-check'];
@@ -5974,7 +9379,7 @@ function resolveCustomDeployment(array $state, array $operations): array
     foreach ($operations as $operation) {
         if (!is_array($operation) || array_diff(array_keys($operation), ['command','script','name']) || !in_array($operation['command'] ?? '', $allowed, true)) invalidBrokerRequest();
         $command = $operation['command'];
-        $step = resolveOperationStep($state, $command, $operation);
+        $step = resolveOperationStep($site, $state, $command, $operation);
         if (!empty($step['asRoot'])) respond(['ok' => false, 'code' => 'FORBIDDEN']);
         $steps[] = $step;
         if ($command === 'python-create-venv') {
@@ -5989,7 +9394,7 @@ function deploymentHealthStep(Site $site, array $state, string $path): array
 {
     if (!preg_match('#^/(?!/)[A-Za-z0-9/._~!$&\'()*+,;=:@%?-]*$#', $path) || strlen($path) > 512 || preg_match('/%(?:0[0-9a-f]|1[0-9a-f]|7f)/i', $path)) invalidBrokerRequest();
     $state['healthPath'] = $path;
-    if (!empty($state['expectedPort'])) return resolveOperationStep($state, 'runtime-port-verify', []);
+    if (!empty($state['expectedPort'])) return resolveOperationStep($site, $state, 'runtime-port-verify', []);
     if (empty($state['tools']['curl']['available'])) respond(['ok' => false, 'code' => 'TOOL_UNAVAILABLE']);
     return ['command' => 'health-check', 'label' => 'Check website response', 'args' => ['curl', '--fail', '--silent', '--show-error', '--output', '/dev/null', '--connect-timeout', '3', '--max-time', '10', '--retry', '12', '--retry-all-errors', '--retry-delay', '5', '--retry-max-time', '90', '--resolve', $site->getDomainName() . ':443:127.0.0.1', '--write-out', 'HTTP %{http_code}', 'https://' . $site->getDomainName() . $path], 'timeout' => 120, 'asRoot' => false];
 }
@@ -6007,46 +9412,221 @@ function manageDeployment(Site $site, User $user, array $operation): array
     $lock = deploymentSiteLock($site);
     try {
         $GLOBALS['panelavoDeploymentEvents'] = $operation['action'] === 'deployment';
+        $action = (string) ($operation['action'] ?? '');
+        $healthPath = (string) ($operation['healthPath'] ?? '/');
+        $custom = $operation['deployOperations'] ?? [];
+        if (!is_array($custom)) invalidBrokerRequest();
+        $resolveSteps = static function () use ($site, $user, $healthPath, $custom): array {
+            $state = operationsState($site, $user);
+            $health = deploymentHealthStep($site, $state, $healthPath);
+            $state['healthPath'] = $healthPath;
+            if ($custom) $steps = resolveCustomDeployment($site, $state, $custom);
+            else {
+                $plan = !empty($state['hasCompose']) ? 'compose' : match ($site->getType()) {
+                    Site::TYPE_NODEJS => 'node', Site::TYPE_PYTHON => 'python',
+                    Site::TYPE_STATIC => !empty($state['hasBuildScript']) ? 'static-build' : null,
+                    Site::TYPE_PHP => (!empty($state['hasComposer']) || !empty($state['hasPackageJson'])) ? 'php' : null,
+                    default => null,
+                };
+                $steps = $plan ? resolveDeploymentPlan($site, $state, $plan) : [];
+            }
+            if (!empty($state['hasCompose']) && !in_array('compose-wait', array_column($steps, 'command'), true)) $steps[] = resolveOperationStep($site, $state, 'compose-wait', []);
+            // Always finish with the configured health path, including custom recipes.
+            $steps = array_values(array_filter($steps, static fn(array $step): bool => !in_array($step['command'], ['runtime-port-verify','compose-port-verify'], true)));
+            $steps[] = $health;
+            return $steps;
+        };
+
+        // Resolve the complete plan before the recovery snapshot or live source
+        // is touched. Latest-source deployments resolve it again after the
+        // fast-forward because the new commit may change its runtime manifest.
+        $steps = $resolveSteps();
+        if ($action === 'validate-deployment') return ['steps' => array_map(static fn(array $step): array => ['label' => $step['label'], 'command' => $step['command']], $steps)];
+
+        $expected = $operation['expectedCommit'] ?? null;
+        if ($expected !== null && (!is_string($expected) || !preg_match('/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/', $expected))) invalidBrokerRequest();
+        if (($operation['source'] ?? '') === 'latest') {
+            if (gitChanges($site)) respond(['ok' => false, 'code' => 'GIT_CONFLICT', 'message' => 'Local changes or untracked files must be committed, moved, or explicitly discarded before updating. No files were stashed.']);
+            $current = trim(runGit($site, ['branch', '--show-current'])['stdout']);
+            $branch = (string) ($operation['branch'] ?? '');
+            if ($branch === '') $branch = $current;
+            validateDeploymentBranch($site, $branch);
+            if ($current !== $branch) respond(['ok' => false, 'code' => 'GIT_CONFLICT', 'message' => 'Check out the configured deployment branch before deploying. Detached checkouts cannot deploy latest changes.']);
+        }
+
+        deploymentEvent(['type' => 'step', 'label' => 'Create recovery backup', 'status' => 'running']);
+        $backup = createBackup($site, [
+            'files' => true,
+            'databases' => siteDatabaseNames($site),
+            'prune' => false,
+            'note' => 'Automatic recovery snapshot before in-place deployment.',
+        ]);
+        $backupId = (string) ($backup['createdBackupId'] ?? '');
+        if ($backupId === '') respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The deployment recovery backup could not be identified.']);
+        $recovery = [
+            'strategy' => 'in-place-with-recovery-backup',
+            'backupId' => $backupId,
+            'includes' => 'application-files-and-existing-databases',
+            'consistency' => 'live-best-effort',
+            'healthPath' => $healthPath,
+            'healthGate' => 'required',
+            'restoreMode' => 'manual',
+            'retained' => true,
+            'limitations' => 'Restore is an in-place file overlay plus database import, not an automatic or exact point-in-time rollback.',
+        ];
+        deploymentEvent(['type' => 'step', 'label' => 'Recovery backup ready', 'status' => 'succeeded', 'backupId' => $backupId, 'recovery' => $recovery]);
+
         $source = ['status' => 'current'];
-        if (($operation['action'] ?? '') === 'deployment' && ($operation['source'] ?? '') === 'latest') {
-            $expected = $operation['expectedCommit'] ?? null;
-            if ($expected !== null && (!is_string($expected) || !preg_match('/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/', $expected))) invalidBrokerRequest();
+        if (($operation['source'] ?? '') === 'latest') {
             $source = updateDeploymentSource($site, (string) ($operation['branch'] ?? ''), $expected);
+            $steps = $resolveSteps();
         } elseif (is_dir(siteRootPath($site) . '/.git') || is_file(siteRootPath($site) . '/.git')) {
             $source += ['commit' => trim(runGit($site, ['rev-parse', '--verify', 'HEAD'], true)['stdout']), 'localChanges' => gitChanges($site) !== []];
         }
-        $state = operationsState($site, $user);
-        $health = deploymentHealthStep($site, $state, (string) ($operation['healthPath'] ?? '/'));
-        $state['healthPath'] = (string) ($operation['healthPath'] ?? '/');
-        $custom = $operation['deployOperations'] ?? [];
-        if (!is_array($custom)) invalidBrokerRequest();
-        if ($custom) $steps = resolveCustomDeployment($state, $custom);
-        else {
-            $plan = !empty($state['hasCompose']) ? 'compose' : match ($site->getType()) {
-                Site::TYPE_NODEJS => 'node', Site::TYPE_PYTHON => 'python',
-                Site::TYPE_STATIC => !empty($state['hasBuildScript']) ? 'static-build' : null,
-                Site::TYPE_PHP => (!empty($state['hasComposer']) || !empty($state['hasPackageJson'])) ? 'php' : null,
-                default => null,
-            };
-            $steps = $plan ? resolveDeploymentPlan($site, $state, $plan) : [];
-        }
-        if (!empty($state['hasCompose']) && !in_array('compose-wait', array_column($steps, 'command'), true)) $steps[] = resolveOperationStep($state, 'compose-wait', []);
-        // Always finish with the configured health path, including custom recipes.
-        $steps = array_values(array_filter($steps, static fn(array $step): bool => !in_array($step['command'], ['runtime-port-verify','compose-port-verify'], true)));
-        $steps[] = $health;
-        if ($operation['action'] === 'validate-deployment') return ['steps' => array_map(static fn(array $step): array => ['label' => $step['label'], 'command' => $step['command']], $steps)];
-        return ['source' => $source, 'deployment' => deploymentRun($site, $steps)];
+        return ['source' => $source, 'deployment' => deploymentRun($site, $steps), 'recovery' => $recovery];
     } finally {
         flock($lock, LOCK_UN); fclose($lock);
         $GLOBALS['panelavoDeploymentEvents'] = false;
     }
 }
 
+function parseGitRemoteBranches(string $raw): array
+{
+    $raw = trim($raw);
+    if ($raw === '') return [];
+    $branches = [];
+    foreach (preg_split('/\R/', $raw) ?: [] as $line) {
+        [$name, $symbolic] = array_pad(explode("\0", $line, 2), 2, '');
+        if ($name !== '' && $symbolic === '') $branches[] = $name;
+    }
+    sort($branches, SORT_STRING);
+    return array_values(array_unique($branches));
+}
+
+function gitRemoteBranches(Site $site): array
+{
+    return parseGitRemoteBranches(runGit($site, ['for-each-ref', '--format=%(refname:short)%00%(symref)', 'refs/remotes'], true)['stdout']);
+}
+
+function gitGraphRefs(Site $site): array
+{
+    $raw = rtrim(runGit($site, [
+        'for-each-ref',
+        '--format=%(objectname)%00%(*objectname)%00%(refname:short)',
+        'refs/heads', 'refs/remotes', 'refs/tags',
+    ], true)['stdout']);
+    $refs = [];
+    foreach ($raw === '' ? [] : (preg_split('/\R/', $raw) ?: []) as $line) {
+        [$object, $peeled, $name] = array_pad(explode("\0", $line, 3), 3, '');
+        $hash = $peeled !== '' ? $peeled : $object;
+        if ($hash !== '' && $name !== '') $refs[$hash][] = $name;
+    }
+    foreach ($refs as &$names) { sort($names, SORT_STRING); $names = array_values(array_unique($names)); }
+    unset($names);
+    return $refs;
+}
+
+function parseGitGraph(string $raw, array $refs = []): array
+{
+    if ($raw === '') return [];
+    $fields = explode("\0", rtrim($raw, "\0"));
+    $graph = [];
+    for ($index = 0; $index + 5 < count($fields) && count($graph) < 50; $index += 6) {
+        $graph[] = [
+            'hash' => $fields[$index],
+            'shortHash' => $fields[$index + 1],
+            'parents' => $fields[$index + 2] === '' ? [] : preg_split('/\s+/', $fields[$index + 2]),
+            'refs' => array_values((array) ($refs[$fields[$index]] ?? [])),
+            'author' => $fields[$index + 3],
+            'date' => $fields[$index + 4],
+            'subject' => $fields[$index + 5],
+        ];
+    }
+    return $graph;
+}
+
+function gitValidatedPath(Site $site, string $name): ?string
+{
+    $gitDirectory = trim(runGit($site, ['rev-parse', '--path-format=absolute', '--absolute-git-dir'], true)['stdout']);
+    $path = trim(runGit($site, ['rev-parse', '--path-format=absolute', '--git-path', $name], true)['stdout']);
+    $gitReal = $gitDirectory !== '' ? realpath($gitDirectory) : false;
+    if (!$gitReal || $path === '' || !file_exists($path)) return null;
+    $pathReal = realpath($path);
+    if (!$pathReal || ($pathReal !== $gitReal && !str_starts_with($pathReal, $gitReal . '/'))) return null;
+    return $pathReal;
+}
+
+function classifyGitOperation(array $markers, string $sequencerTodo = ''): ?string
+{
+    if (!empty($markers['rebase-merge']) || !empty($markers['rebase-apply'])) return 'rebase';
+    if (!empty($markers['MERGE_HEAD'])) return 'merge';
+    if (!empty($markers['CHERRY_PICK_HEAD'])) return 'cherry-pick';
+    if (!empty($markers['REVERT_HEAD'])) return 'revert';
+    $line = trim((string) strtok($sequencerTodo, "\r\n"));
+    if (preg_match('/^pick\s/', $line)) return 'cherry-pick';
+    if (preg_match('/^revert\s/', $line)) return 'revert';
+    return null;
+}
+
+function gitOperationState(Site $site): array
+{
+    $markers = [];
+    foreach (['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'] as $marker) {
+        $markers[$marker] = gitValidatedPath($site, $marker) !== null;
+    }
+    $todo = gitValidatedPath($site, 'sequencer/todo');
+    $sequencerTodo = $todo ? (string) @file_get_contents($todo, false, null, 0, 4096) : '';
+    $operation = classifyGitOperation($markers, $sequencerTodo);
+    $raw = runGit($site, ['diff', '--name-only', '--diff-filter=U', '-z'], true)['stdout'];
+    $conflicts = array_values(array_filter(explode("\0", $raw), static fn(string $path): bool => $path !== ''));
+    return ['operation' => $operation, 'conflictedFiles' => $conflicts];
+}
+
+function classifyGitBranchSelection(string $branch, array $locals, array $remotes, bool $remoteAllowed = true): string
+{
+    $isLocal = in_array($branch, $locals, true);
+    $isRemote = $remoteAllowed && in_array($branch, $remotes, true);
+    if ($isLocal && $isRemote) return 'ambiguous';
+    if ($isLocal) return 'local';
+    if ($isRemote) return 'remote';
+    return 'missing';
+}
+
+function gitKnownBranch(Site $site, string $branch, bool $remoteAllowed = true): array
+{
+    validateDeploymentBranch($site, $branch);
+    $local = trim(runGit($site, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'], true)['stdout']);
+    $locals = $local === '' ? [] : preg_split('/\R/', $local);
+    $selection = classifyGitBranchSelection($branch, $locals, gitRemoteBranches($site), $remoteAllowed);
+    if ($selection === 'ambiguous') respond(['ok' => false, 'code' => 'GIT_CONFLICT', 'message' => 'That name identifies both a local and a remote branch. Rename one branch before continuing.']);
+    if ($selection === 'local') return ['name' => $branch, 'remote' => false];
+    if ($selection === 'remote') return ['name' => $branch, 'remote' => true];
+    respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'Choose an existing local branch or an exact fetched remote branch.']);
+}
+
+function gitConflictPath(Site $site, string $requested): string
+{
+    if ($requested === '' || strlen($requested) > 1000 || str_contains($requested, "\0") || str_starts_with($requested, '/') || str_contains($requested, '\\')) invalidBrokerRequest();
+    foreach (explode('/', $requested) as $part) if ($part === '' || $part === '.' || $part === '..') invalidBrokerRequest();
+    $state = gitOperationState($site);
+    if (!in_array($requested, $state['conflictedFiles'], true)) invalidBrokerRequest();
+    if (trim(runGit($site, ['ls-files', '--unmerged', '--', $requested], true)['stdout']) === '') invalidBrokerRequest();
+    return $requested;
+}
+
+function gitIdentityOptions(Site $site): array
+{
+    $options = [];
+    if (trim(runGit($site, ['config', '--get', 'user.name'], true)['stdout']) === '') $options = array_merge($options, ['-c', 'user.name=Panelavo ' . $site->getUser()]);
+    if (trim(runGit($site, ['config', '--get', 'user.email'], true)['stdout']) === '') $options = array_merge($options, ['-c', 'user.email=' . $site->getUser() . '@localhost']);
+    return $options;
+}
+
 function gitSection(Site $site, ?array $selectedChange = null, ?string $notice = null): array
 {
     $root = siteRootPath($site);
     $repo = is_dir($root . '/.git') || is_file($root . '/.git');
-    if (!$repo) return ['isRepository' => false, 'path' => $root];
+    if (!$repo) return ['isRepository' => false, 'path' => $root, 'cloneReadiness' => gitCloneReadiness($site, $root)];
     $branch = trim(runGit($site, ['branch', '--show-current'], true)['stdout']);
     $head = trim(runGit($site, ['rev-parse', '--verify', 'HEAD'], true)['stdout']);
     $remotesRaw = redactDeploymentText(trim(runGit($site, ['remote', '-v'], true)['stdout']));
@@ -6054,10 +9634,15 @@ function gitSection(Site $site, ?array $selectedChange = null, ?string $notice =
     $counts = $upstream ? preg_split('/\s+/', trim(runGit($site, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], true)['stdout'])) : [];
     $branchesRaw = trim(runGit($site, ['branch', '--format=%(refname:short)'], true)['stdout']);
     $logRaw = trim(runGit($site, ['log', '-20', '--pretty=format:%h%x09%an%x09%ar%x09%s'], true)['stdout']);
+    $graphRaw = runGit($site, ['log', '--all', '--topo-order', '-50', '-z', '--date=iso-strict', '--pretty=format:%H%x00%h%x00%P%x00%an%x00%aI%x00%s'], true)['stdout'];
     $data = ['isRepository' => true, 'path' => $root, 'branch' => $branch, 'head' => $head, 'upstream' => $upstream, 'ahead' => (int) ($counts[0] ?? 0), 'behind' => (int) ($counts[1] ?? 0),
+        'cloneReadiness' => ['status' => 'blocked', 'files' => [], 'detail' => 'This application folder is already a Git repository.'],
         'remotes' => array_values(array_filter(array_map(fn($line) => preg_split('/\s+/', $line), explode("\n", $remotesRaw)))),
         'branches' => $branchesRaw === '' ? [] : explode("\n", $branchesRaw),
+        'remoteBranches' => gitRemoteBranches($site),
         'changes' => gitChanges($site),
+        'graph' => parseGitGraph($graphRaw, gitGraphRefs($site)),
+        'state' => gitOperationState($site),
         'commits' => $logRaw === '' ? [] : array_map(function ($line) { $p = explode("\t", $line, 4); return ['hash' => $p[0] ?? '', 'author' => $p[1] ?? '', 'date' => $p[2] ?? '', 'subject' => $p[3] ?? '']; }, explode("\n", $logRaw))];
     if ($selectedChange !== null) $data['selectedDiff'] = ['path' => $selectedChange['path'], 'diff' => substr(gitFileDiff($site, $selectedChange), 0, 300000)];
     if ($notice !== null) $data['notice'] = $notice;
@@ -6071,8 +9656,7 @@ function gitSection(Site $site, ?array $selectedChange = null, ?string $notice =
 // separate data-aware deployment contract rather than a code-only swap.
 function managedReleasePaths(Site $site): array
 {
-    $user = (string) $site->getUser();
-    $base = realpath('/home/' . $user . '/htdocs');
+    $base = realSiteDirectory($site, 'htdocs');
     $relative = configuredSiteRootDirectory($site);
     if (!$base || $relative === '' || str_starts_with($relative, '.panelavo-releases')) {
         respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'Managed releases require an application root below the site htdocs directory.']);
@@ -6179,16 +9763,23 @@ function inspectReleaseArchive(Site $site, string $artifact, int $stripComponent
     }
 }
 
-function preserveReleaseEnvironment(string $current, string $staged): void
+function preserveReleaseEnvironment(Site $site, string $current, string $staged): void
 {
-    foreach (PANELAVO_ENV_FILES as $name) {
-        $source = $current . '/' . $name;
-        $target = $staged . '/' . $name;
-        if (!is_file($source) || is_link($source) || (int) @filesize($source) > 262144) continue;
-        if (is_link($target) || (file_exists($target) && !is_file($target))) invalidBrokerRequest();
-        if (!@copy($source, $target)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not preserve the existing environment file for the staged release.']);
-        @chmod($target, @fileperms($source) & 0777);
-    }
+    // Copied as the site user, so a linked or swapped file is only ever read
+    // with that user's permissions.
+    $copy = 'foreach (array_slice($argv, 3) as $name) {'
+        . ' $source = $argv[1] . "/" . $name; $target = $argv[2] . "/" . $name;'
+        . ' if (is_link($source) || !is_file($source) || (int) @filesize($source) > 262144) continue;'
+        . ' if (is_link($target) || (file_exists($target) && !is_file($target))) exit(2);'
+        . ' if (!@copy($source, $target)) exit(3);'
+        . ' @chmod($target, @fileperms($source) & 0777);'
+        . '}';
+    $home = realSiteDirectory($site);
+    $result = $home
+        ? runSiteCommand($site, array_merge([PHP_BINARY, '-n', '-r', $copy, '--', $current, $staged], PANELAVO_ENV_FILES), 60, false, [], $home)
+        : ['code' => 3];
+    if ($result['code'] === 2) invalidBrokerRequest();
+    if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not preserve the existing environment file for the staged release.']);
 }
 
 function resolveManagedReleasePlan(Site $site, User $user, string $relative, string $plan): array
@@ -6207,14 +9798,14 @@ function resolveManagedReleasePlan(Site $site, User $user, string $relative, str
     }
 }
 
-function switchManagedRelease(string $root, string $target): bool
+function switchManagedRelease(Site $site, string $root, string $target): bool
 {
+    // The site user swaps the pointer: a new link renamed over the old one.
     $temporary = dirname($root) . '/.panelavo-release-pointer-' . bin2hex(random_bytes(8));
-    if (!@symlink($target, $temporary) || !@rename($temporary, $root)) {
-        @unlink($temporary);
-        return false;
-    }
-    return true;
+    if (siteUserRun($site, ['/usr/bin/ln', '-s', '--', $target, $temporary])
+        && siteUserRun($site, ['/usr/bin/mv', '-T', '--', $temporary, $root])) return true;
+    removeAsSiteUser($site, $temporary);
+    return false;
 }
 
 function currentManagedRelease(array $paths): ?string
@@ -6263,7 +9854,7 @@ function listManagedReleases(Site $site): array
     return ['managed' => is_link($paths['root']), 'items' => $items];
 }
 
-function retainManagedReleases(array $paths, string $current, int $retain = 10): void
+function retainManagedReleases(Site $site, array $paths, string $current, int $retain = 10): void
 {
     $directories = glob($paths['releases'] . '/*', GLOB_ONLYDIR) ?: [];
     usort($directories, static fn(string $a, string $b): int => ((int) @filemtime($b)) <=> ((int) @filemtime($a)));
@@ -6276,7 +9867,7 @@ function retainManagedReleases(array $paths, string $current, int $retain = 10):
             $kept++;
             continue;
         }
-        deleteTree($real);
+        removeAsSiteUser($site, $real);
     }
 }
 
@@ -6288,13 +9879,14 @@ function manageArtifactRelease(Site $site, User $user, array $operation): array
     $releaseId = brokerString($operation, 'releaseId', 1, 100, '/^[A-Za-z0-9._-]+$/');
     $plan = brokerString($operation, 'plan', 1, 32, '/^(node|static-build|php|python)$/');
     $healthPath = brokerString($operation, 'healthPath', 1, 500, '#^/[A-Za-z0-9._~!$&\'()*+,;=:@%/-]*(\?[A-Za-z0-9._~!$&\'()*+,;=:@%/?-]*)?$#');
-    if (!is_dir($paths['releases']) && !@mkdir($paths['releases'], 0750, true)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
-    foreach ([$paths['base'] . '/.panelavo-releases', $paths['managed'], $paths['releases']] as $directory) {
-        @chown($directory, $site->getUser());
-        @chgrp($directory, $site->getUser());
-        @chmod($directory, 0750);
+    // The site user creates the release folders; root never makes or changes
+    // folders in a site home.
+    if (!siteUserRun($site, ['/usr/bin/mkdir', '-p', '-m', '0750', '--', $paths['releases']])
+        || !siteUserRun($site, ['/usr/bin/chmod', '0750', '--', $paths['base'] . '/.panelavo-releases', $paths['managed'], $paths['releases']])
+        || realDirectoryBelow($paths['base'], substr($paths['releases'], strlen($paths['base']) + 1)) !== $paths['releases']) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
     }
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
     try {
         if ($action === 'deploy') {
@@ -6311,27 +9903,37 @@ function manageArtifactRelease(Site $site, User $user, array $operation): array
             $maximumBytes = min(10 * 1024 * 1024 * 1024, (int) floor($freeBytes * 0.7));
             if ($maximumBytes < 1024 * 1024) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'There is not enough free storage to stage this release safely.']);
             inspectReleaseArchive($site, $artifact, $strip, $currentReal, $maximumBytes);
+            $required = array_map(static fn($path): string => safeReleaseRelativePath($path), array_values((array) ($operation['requiredPaths'] ?? [])));
             $staging = $paths['releases'] . '/.staging-' . $releaseId;
-            if (!@mkdir($staging, 0700)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
+            if (!siteUserRun($site, ['/usr/bin/mkdir', '-m', '0700', '--', $staging])) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
+            // The site user unpacks the validated archive, which root reads from
+            // the panel's own upload and passes on standard input.
             $extract = runSiteCommand($site, array_merge(
-                ['/usr/bin/tar', 'xzf', $artifact, '--no-same-owner', '--no-same-permissions'],
+                ['/usr/bin/tar', 'xzf', '-', '--no-same-owner', '--no-same-permissions'],
                 $strip === 1 ? ['--strip-components=1'] : [],
                 ['-C', $staging],
-            ), 900, true, [], $staging);
-            if ($extract['code'] !== 0) { deleteTree($staging); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The validated release archive could not be extracted.']); }
-            $entries = array_values(array_diff(@scandir($staging) ?: [], ['.', '..']));
-            if (!$entries) { deleteTree($staging); invalidBrokerRequest(); }
-            foreach ((array) ($operation['requiredPaths'] ?? []) as $required) {
-                $relative = safeReleaseRelativePath($required);
-                if (!file_exists($staging . '/' . $relative) && !is_link($staging . '/' . $relative)) {
-                    deleteTree($staging);
+            ), 900, false, [], $staging, null, 65536, $artifact);
+            if ($extract['code'] !== 0) {
+                removeAsSiteUser($site, $staging);
+                respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The validated release archive could not be extracted.']);
+            }
+            $listed = runSiteCommand($site, ['/usr/bin/find', $staging, '-mindepth', '1', '-maxdepth', '1', '-print', '-quit'], 60, false, [], $staging);
+            if ($listed['code'] !== 0 || trim($listed['stdout']) === '') {
+                removeAsSiteUser($site, $staging);
+                invalidBrokerRequest();
+            }
+            foreach ($required as $relative) {
+                if (!siteUserRun($site, ['/usr/bin/stat', '--printf=', '--', $staging . '/' . $relative])) {
+                    removeAsSiteUser($site, $staging);
                     respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'A required release path is missing: ' . $relative]);
                 }
             }
-            preserveReleaseEnvironment($currentReal, $staging);
-            @mkdir($staging . '/.well-known/acme-challenge', 0755, true);
-            $ownership = runSiteCommand($site, ['/usr/bin/chown', '-R', '--', $site->getUser() . ':' . $site->getUser(), $staging], 900, true, [], $staging);
-            if ($ownership['code'] !== 0 || !@rename($staging, $destination)) { deleteTree($staging); respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']); }
+            preserveReleaseEnvironment($site, $currentReal, $staging);
+            siteUserRun($site, ['/usr/bin/mkdir', '-p', '-m', '0755', '--', $staging . '/.well-known/acme-challenge']);
+            if (!siteUserRun($site, ['/usr/bin/mv', '-T', '--', $staging, $destination])) {
+                removeAsSiteUser($site, $staging);
+                respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
+            }
         } elseif ($action === 'rollback') {
             $destination = realpath($paths['releases'] . '/' . $releaseId);
             if (!$destination || dirname($destination) !== $paths['releases'] || !is_dir($destination)) invalidBrokerRequest();
@@ -6345,18 +9947,18 @@ function manageArtifactRelease(Site $site, User $user, array $operation): array
         if ($previous === null) {
             $legacyId = 'legacy-' . gmdate('YmdHis') . '-' . bin2hex(random_bytes(4));
             $previous = $paths['releases'] . '/' . $legacyId;
-            if (!@rename($paths['root'], $previous)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not adopt the existing application as the rollback release.']);
-            if (!switchManagedRelease($paths['root'], $destination)) {
-                @rename($previous, $paths['root']);
+            if (!siteUserRun($site, ['/usr/bin/mv', '-T', '--', $paths['root'], $previous])) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not adopt the existing application as the rollback release.']);
+            if (!switchManagedRelease($site, $paths['root'], $destination)) {
+                siteUserRun($site, ['/usr/bin/mv', '-T', '--', $previous, $paths['root']]);
                 respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not atomically activate the release pointer.']);
             }
         } else {
             if (hash_equals($previous, $destination)) invalidBrokerRequest();
-            if (!switchManagedRelease($paths['root'], $destination)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not atomically activate the release pointer.']);
+            if (!switchManagedRelease($site, $paths['root'], $destination)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not atomically activate the release pointer.']);
         }
         $run = runManagedReleasePlan($site, $steps, $healthPath);
         if (!$run['ok']) {
-            if (!switchManagedRelease($paths['root'], $previous)) {
+            if (!switchManagedRelease($site, $paths['root'], $previous)) {
                 respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The release failed and the previous release pointer could not be restored. Inspect the website immediately.']);
             }
             $previousRelative = substr($previous, strlen($paths['base']) + 1);
@@ -6371,7 +9973,7 @@ function manageArtifactRelease(Site $site, User $user, array $operation): array
             ]);
         }
         ensureSiteProjectAccess($site);
-        retainManagedReleases($paths, $destination);
+        retainManagedReleases($site, $paths, $destination);
         $listing = listManagedReleases($site);
         return ['releaseId' => $releaseId, 'activated' => true, 'run' => $run, 'releases' => $listing['items']];
     } finally {
@@ -6404,14 +10006,14 @@ function manageSiteRecovery(Site $site, User $user, array $operation): array
     if ($action === 'diagnose-proxy') {
         $startedAt = gmdate(DATE_ATOM);
         $state = operationsState($site, $user);
-        $steps = executeOperationSteps($site, [resolveOperationStep($state, 'upstream-check', [])]);
+        $steps = executeOperationSteps($site, [resolveOperationStep($site, $state, 'upstream-check', [])]);
         return ['run' => recoveryRun($action, $steps, $startedAt)];
     }
     if (!in_array($action, ['repair-site-acl', 'restart-rootless-runtime', 'recover-rootless-migration'], true)) invalidBrokerRequest();
     if ($action === 'recover-rootless-migration' && $user->getRole() !== User::ROLE_ADMIN) {
         respond(['ok' => false, 'code' => 'FORBIDDEN']);
     }
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
     $startedAt = gmdate(DATE_ATOM);
     try {
@@ -6529,40 +10131,40 @@ function selectLanceTables(array $tables, array $include, array $exclude): array
     return $selected;
 }
 
-function lanceSnapshotRoot(Site $site): string
+/**
+ * The site's datastore snapshot folder, created as the site user when asked.
+ * Null when it is missing or not a real folder below the home.
+ */
+function lanceSnapshotRoot(Site $site, bool $create = false): ?string
 {
-    return '/home/' . $site->getUser() . '/backups/datastores';
-}
-
-function writeLanceManifest(Site $site, string $path, array $manifest): bool
-{
-    $temporary = $path . '.tmp-' . bin2hex(random_bytes(4));
-    $encoded = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-    $ok = is_string($encoded) && @file_put_contents($temporary, $encoded . "\n", LOCK_EX) !== false
-        && @chown($temporary, $site->getUser()) && @chgrp($temporary, $site->getUser())
-        && @chmod($temporary, 0600) && @rename($temporary, $path);
-    if (!$ok) @unlink($temporary);
-    return $ok;
+    if ($create) {
+        $base = backupsBase($site);
+        if (!file_exists($base . '/datastores') && !is_link($base . '/datastores')) {
+            runSiteCommand($site, ['/usr/bin/mkdir', '-m', '0750', '--', $base . '/datastores'], 30, false, [], $base);
+        }
+    }
+    return realSiteDirectory($site, 'backups/datastores');
 }
 
 function lanceSnapshotManifest(Site $site, string $snapshotId, ?string $relative = null): array
 {
     if (preg_match('/^[A-Za-z0-9-]{1,64}$/', $snapshotId) !== 1) invalidBrokerRequest();
     $root = lanceSnapshotRoot($site);
-    $directory = realpath($root . '/' . $snapshotId);
-    if (!$directory || dirname($directory) !== realpath($root) || is_link($directory)) {
+    $directory = $root === null ? null : realDirectoryBelow($root, $snapshotId);
+    if ($directory === null) {
         respond(['ok' => false, 'code' => 'SITE_NOT_FOUND', 'message' => 'The selective datastore snapshot was not found.']);
     }
-    $manifestPath = $directory . '/manifest.json';
     $archive = $directory . '/tables.tar.gz';
-    $manifest = json_decode((string) @file_get_contents($manifestPath), true);
+    // The site user's own files, so they are read and checksummed as that user.
+    [$content] = readFilesAsSiteUser($site, [$directory . '/manifest.json'], 1048576);
+    $manifest = is_string($content) ? json_decode($content, true) : null;
+    $digest = siteFileDigest($site, $archive);
     if (!is_array($manifest) || ($manifest['driver'] ?? null) !== 'lancedb'
-        || ($manifest['snapshotId'] ?? null) !== $snapshotId || !is_file($archive) || is_link($archive)
+        || ($manifest['snapshotId'] ?? null) !== $snapshotId || $digest === null
         || ($relative !== null && ($manifest['path'] ?? null) !== $relative)) {
         respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The datastore snapshot manifest is invalid or belongs to another path.']);
     }
-    $actual = @hash_file('sha256', $archive);
-    if (!is_string($actual) || !hash_equals((string) ($manifest['sha256'] ?? ''), $actual)) {
+    if (!hash_equals((string) ($manifest['sha256'] ?? ''), $digest['sha256'])) {
         respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The datastore snapshot checksum does not match its manifest.']);
     }
     return ['directory' => $directory, 'archive' => $archive, 'manifest' => $manifest];
@@ -6571,11 +10173,16 @@ function lanceSnapshotManifest(Site $site, string $snapshotId, ?string $relative
 function listLanceSnapshots(Site $site, string $relative): array
 {
     $root = lanceSnapshotRoot($site);
-    $items = [];
-    foreach (glob($root . '/*', GLOB_ONLYDIR) ?: [] as $directory) {
+    $ids = [];
+    foreach (($root === null ? [] : glob($root . '/*', GLOB_ONLYDIR)) ?: [] as $directory) {
         $id = basename($directory);
-        if (preg_match('/^[A-Za-z0-9-]{1,64}$/', $id) !== 1 || is_link($directory)) continue;
-        $manifest = json_decode((string) @file_get_contents($directory . '/manifest.json'), true);
+        if (preg_match('/^[A-Za-z0-9-]{1,64}$/', $id) === 1 && !is_link($directory)) $ids[] = $id;
+    }
+    if (!$ids) return [];
+    $contents = readFilesAsSiteUser($site, array_map(static fn(string $id): string => $root . '/' . $id . '/manifest.json', $ids));
+    $items = [];
+    foreach ($ids as $index => $id) {
+        $manifest = is_string($contents[$index] ?? null) ? json_decode($contents[$index], true) : null;
         if (!is_array($manifest) || ($manifest['driver'] ?? null) !== 'lancedb' || ($manifest['path'] ?? null) !== $relative) continue;
         $items[] = [
             'snapshotId' => $id,
@@ -6595,9 +10202,9 @@ function lanceComposeSteps(Site $site, User $user): array
     if (empty($state['hasCompose']) || empty($state['compose']['safe']) || empty($state['compose']['daemonAvailable'])) {
         respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'Selective LanceDB operations require a safe, ready rootless Compose project.']);
     }
-    $start = [resolveOperationStep($state, 'compose-up', [])];
-    if (!empty($state['expectedPort'])) $start[] = resolveOperationStep($state, 'compose-port-verify', []);
-    return ['stop' => [resolveOperationStep($state, 'compose-down', [])], 'start' => $start];
+    $start = [resolveOperationStep($site, $state, 'compose-up', [])];
+    if (!empty($state['expectedPort'])) $start[] = resolveOperationStep($site, $state, 'compose-port-verify', []);
+    return ['stop' => [resolveOperationStep($site, $state, 'compose-down', [])], 'start' => $start];
 }
 
 function stepsSucceeded(array $steps): bool
@@ -6658,32 +10265,31 @@ function createLanceSnapshot(Site $site, User $user, array $paths, array $operat
     }
     $readyPath = brokerString($operation, 'readyPath', 1, 500, '#^/[A-Za-z0-9._~!$&\'()*+,;=:@%/-]*(\?[A-Za-z0-9._~!$&\'()*+,;=:@%/?-]*)?$#');
     $compose = lanceComposeSteps($site, $user);
-    $root = lanceSnapshotRoot($site);
-    if (!is_dir($root) && !@mkdir($root, 0750, true)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
-    @chown(dirname($root), $site->getUser()); @chgrp(dirname($root), $site->getUser()); @chmod(dirname($root), 0750);
-    @chown($root, $site->getUser()); @chgrp($root, $site->getUser()); @chmod($root, 0750);
+    $root = lanceSnapshotRoot($site, true);
+    if ($root === null) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
     $snapshotId = 'ds-' . gmdate('YmdHis') . '-' . bin2hex(random_bytes(4));
     $partial = $root . '/.partial-' . $snapshotId;
     $final = $root . '/' . $snapshotId;
-    if (!@mkdir($partial, 0700)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
-    @chown($partial, $site->getUser()); @chgrp($partial, $site->getUser());
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
-    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { deleteTree($partial); respond(['ok' => false, 'code' => 'OPERATION_BUSY']); }
+    // The snapshot folder belongs to the site user, who creates, fills,
+    // describes and activates it.
+    if (!siteUserRun($site, ['/usr/bin/mkdir', '-m', '0700', '--', $partial])) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { removeAsSiteUser($site, $partial); respond(['ok' => false, 'code' => 'OPERATION_BUSY']); }
     try {
         $stopped = executeOperationSteps($site, $compose['stop']);
-        if (!stepsSucceeded($stopped)) { deleteTree($partial); respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The rootless Compose project could not be quiesced safely.']); }
+        if (!stepsSucceeded($stopped)) { removeAsSiteUser($site, $partial); respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The rootless Compose project could not be quiesced safely.']); }
         $archive = $partial . '/tables.tar.gz';
         $entries = array_map(static fn(string $name): string => $name . '.lance', $selected);
         $tar = runSiteCommand($site, array_merge(['/usr/bin/tar', 'czf', $archive, '--'], $entries), 900, false, [], $paths['directory']);
         $started = executeOperationSteps($site, $compose['start']);
         $ready = stepsSucceeded($started) ? lanceReadyCheck($site, $readyPath) : ['code' => 1, 'stderr' => 'Compose restart failed.'];
         if ($tar['code'] !== 0 || !stepsSucceeded($started) || $ready['code'] !== 0) {
-            deleteTree($partial);
+            removeAsSiteUser($site, $partial);
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => $tar['code'] !== 0
                 ? 'The selected LanceDB tables could not be archived; the website restart was still attempted.'
                 : 'The snapshot completed but the website did not pass its restart/readiness gate.']);
         }
-        $sha256 = @hash_file('sha256', $archive);
+        $digest = siteFileDigest($site, $archive);
         $manifest = [
             'version' => 1,
             'snapshotId' => $snapshotId,
@@ -6691,11 +10297,14 @@ function createLanceSnapshot(Site $site, User $user, array $paths, array $operat
             'path' => $paths['relative'],
             'tables' => $selected,
             'createdAt' => gmdate(DATE_ATOM),
-            'bytes' => (int) (@filesize($archive) ?: 0),
-            'sha256' => is_string($sha256) ? $sha256 : '',
+            'bytes' => (int) ($digest['bytes'] ?? 0),
+            'sha256' => (string) ($digest['sha256'] ?? ''),
         ];
-        if (!$manifest['sha256'] || !writeLanceManifest($site, $partial . '/manifest.json', $manifest) || !@rename($partial, $final)) {
-            deleteTree($partial);
+        $encoded = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        if (!$manifest['sha256'] || !is_string($encoded)
+            || !writeFileAsSiteUser($site, $partial . '/manifest.json', $encoded . "\n", 0600)
+            || !siteUserRun($site, ['/usr/bin/mv', '-T', '--', $partial, $final])) {
+            removeAsSiteUser($site, $partial);
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
         }
         return ['snapshot' => $manifest, 'stop' => $stopped, 'start' => $started, 'ready' => true];
@@ -6732,6 +10341,10 @@ function inspectLanceSnapshotArchive(Site $site, string $archive, array $tables)
     }
 }
 
+// Staged tables take the numeric owners of the tables they replace, so the
+// rootless containers keep access. Root works on each staged table only from
+// a working folder pinned to it, on '.', so a link swapped in cannot redirect
+// the walk's starting point.
 function prepareLanceRestoreOwnership(Site $site, string $datastore, string $staging, array $tables): void
 {
     $identity = siteIdentity($site);
@@ -6750,18 +10363,14 @@ function prepareLanceRestoreOwnership(Site $site, string $datastore, string $sta
         if (!$uidAllowed || !$gidAllowed) {
             respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'A selected table has ownership outside this rootless site user mapping. Repair or migrate ownership before restoring it.']);
         }
-        $result = runSiteCommand($site, [
-            '/usr/bin/chown', '-R', '--', $uid . ':' . $gid, $staging . '/' . $name . '.lance',
-        ], 900, true, [], $staging);
-        if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The staged table ownership could not be prepared safely.']);
         $table = $staging . '/' . $name . '.lance';
-        $access = runSiteCommand($site, [
-            $setfacl, '--physical', '--recursive', '--modify', 'u:' . $identity['user'] . ':rwX,m::rwX', $table,
-        ], 900, true, [], $staging);
-        $inheritance = runSiteCommand($site, [
-            '/usr/bin/find', '-P', $table, '-type', 'd', '-exec', $setfacl,
+        $result = runPinnedAsRoot($site, $table, ['/usr/bin/chown', '-R', '--', $uid . ':' . $gid, '.']);
+        if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The staged table ownership could not be prepared safely.']);
+        $access = runPinnedAsRoot($site, $table, [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $identity['user'] . ':rwX,m::rwX', '.']);
+        $inheritance = runPinnedAsRoot($site, $table, [
+            '/usr/bin/find', '-P', '.', '-type', 'd', '-exec', $setfacl,
             '--modify', 'd:u:' . $identity['user'] . ':rwx,d:m::rwx', '{}', '+',
-        ], 900, true, [], $staging);
+        ]);
         if ($access['code'] !== 0 || $inheritance['code'] !== 0) {
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The staged table ACL invariant could not be prepared safely.']);
         }
@@ -6782,45 +10391,60 @@ function restoreLanceSnapshot(Site $site, User $user, array $paths, array $opera
     $manifestTables = (array) ($snapshot['manifest']['tables'] ?? []);
     foreach ($manifestTables as $name) if (!is_string($name) || preg_match('/^[A-Za-z0-9_.-]{1,100}$/', $name) !== 1) invalidBrokerRequest();
     inspectLanceSnapshotArchive($site, $snapshot['archive'], $manifestTables);
-    $staging = dirname($paths['directory']) . '/.panelavo-lancedb-stage-' . bin2hex(random_bytes(6));
-    if (!@mkdir($staging, 0700)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
-    @chown($staging, $site->getUser()); @chgrp($staging, $site->getUser());
+    // Table folders may belong to container users, so root moves and deletes
+    // them, but only by name from a working folder pinned to the datastore (or
+    // to the staging folder inside it, whose '..' is the datastore).
+    $datastore = $paths['directory'];
+    $stagingName = '.panelavo-lancedb-stage-' . bin2hex(random_bytes(6));
+    $staging = $datastore . '/' . $stagingName;
+    $identity = siteIdentity($site);
+    $move = static fn(string $directory, string $from, string $to): bool => runPinnedAsRoot($site, $directory, ['/usr/bin/mv', '-T', '--', $from, $to])['code'] === 0;
+    $remove = static fn(string $name): bool => runPinnedAsRoot($site, $datastore, ['/usr/bin/rm', '-rf', '--', $name])['code'] === 0;
+    if (runPinnedAsRoot($site, $datastore, ['/usr/bin/mkdir', '-m', '0700', '--', $stagingName])['code'] !== 0
+        || runPinnedAsRoot($site, $datastore, ['/usr/bin/chown', '-h', '--', $identity['uid'] . ':' . $identity['gid'], $stagingName])['code'] !== 0) {
+        $remove($stagingName);
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED']);
+    }
     $entries = array_map(static fn(string $name): string => $name . '.lance', $selected);
     $extract = runSiteCommand($site, array_merge([
         '/usr/bin/tar', 'xzf', $snapshot['archive'], '--no-same-owner', '--no-same-permissions', '-C', $staging, '--',
     ], $entries), 900, false, [], $staging);
-    if ($extract['code'] !== 0) { deleteTree($staging); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The validated snapshot could not be staged.']); }
+    if ($extract['code'] !== 0) { $remove($stagingName); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The validated snapshot could not be staged.']); }
     foreach ($selected as $name) if (empty(lanceTableSummary($staging, $name)['valid'])) {
-        deleteTree($staging); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'A staged LanceDB table failed structural validation: ' . $name]);
+        $remove($stagingName); respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'A staged LanceDB table failed structural validation: ' . $name]);
     }
-    prepareLanceRestoreOwnership($site, $paths['directory'], $staging, $selected);
-    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
-    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { deleteTree($staging); respond(['ok' => false, 'code' => 'OPERATION_BUSY']); }
+    prepareLanceRestoreOwnership($site, $datastore, $staging, $selected);
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { $remove($stagingName); respond(['ok' => false, 'code' => 'OPERATION_BUSY']); }
     $rollback = [];
+    $undo = static function () use (&$rollback, $move, $remove, $datastore): void {
+        foreach (array_reverse($rollback) as $entry) {
+            $remove($entry['table']);
+            if ($entry['hadPrior']) $move($datastore, $entry['prior'], $entry['table']);
+        }
+    };
     try {
         $stopped = executeOperationSteps($site, $compose['stop']);
-        if (!stepsSucceeded($stopped)) { deleteTree($staging); respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The rootless Compose project could not be quiesced safely.']); }
+        if (!stepsSucceeded($stopped)) { $remove($stagingName); respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The rootless Compose project could not be quiesced safely.']); }
         $swapOk = true;
         foreach ($selected as $name) {
-            $target = $paths['directory'] . '/' . $name . '.lance';
-            $prior = $paths['directory'] . '/.panelavo-prior-' . $snapshotId . '-' . $name . '.lance';
-            if (file_exists($prior) || is_link($prior)) { $swapOk = false; break; }
+            $table = $name . '.lance';
+            $prior = '.panelavo-prior-' . $snapshotId . '-' . $table;
+            $target = $datastore . '/' . $table;
+            if (file_exists($datastore . '/' . $prior) || is_link($datastore . '/' . $prior)) { $swapOk = false; break; }
             $hadPrior = is_dir($target) && !is_link($target);
             if ((file_exists($target) || is_link($target)) && !$hadPrior) { $swapOk = false; break; }
-            if ($hadPrior && !@rename($target, $prior)) { $swapOk = false; break; }
-            if (!@rename($staging . '/' . $name . '.lance', $target)) {
-                if ($hadPrior) @rename($prior, $target);
+            if ($hadPrior && !$move($datastore, $table, $prior)) { $swapOk = false; break; }
+            if (!$move($staging, $table, '../' . $table)) {
+                if ($hadPrior) $move($datastore, $prior, $table);
                 $swapOk = false; break;
             }
-            $rollback[] = ['target' => $target, 'prior' => $prior, 'hadPrior' => $hadPrior];
+            $rollback[] = ['table' => $table, 'prior' => $prior, 'hadPrior' => $hadPrior];
         }
         if (!$swapOk) {
-            foreach (array_reverse($rollback) as $entry) {
-                deleteTree($entry['target']);
-                if ($entry['hadPrior']) @rename($entry['prior'], $entry['target']);
-            }
+            $undo();
             executeOperationSteps($site, $compose['start']);
-            deleteTree($staging);
+            $remove($stagingName);
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The table swap could not be completed; the original tables were restored.']);
         }
         $started = executeOperationSteps($site, $compose['start']);
@@ -6830,19 +10454,16 @@ function restoreLanceSnapshot(Site $site, User $user, array $paths, array $opera
             && count(array_filter($dataChecks, static fn(array $check): bool => empty($check['passed']))) === 0;
         if (!$validated) {
             executeOperationSteps($site, $compose['stop']);
-            foreach (array_reverse($rollback) as $entry) {
-                deleteTree($entry['target']);
-                if ($entry['hadPrior']) @rename($entry['prior'], $entry['target']);
-            }
+            $undo();
             $rollbackStart = executeOperationSteps($site, $compose['start']);
             $rollbackReady = stepsSucceeded($rollbackStart) ? lanceReadyCheck($site, $readyPath) : ['code' => 1];
-            deleteTree($staging);
+            $remove($stagingName);
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => $rollbackReady['code'] === 0
                 ? 'The restored tables failed readiness or data validation, so Panelavo restored the previous tables.'
                 : 'The restored tables failed validation and the previous tables were put back, but the website did not recover its readiness gate.']);
         }
-        foreach ($rollback as $entry) if ($entry['hadPrior']) deleteTree($entry['prior']);
-        deleteTree($staging);
+        foreach ($rollback as $entry) if ($entry['hadPrior']) $remove($entry['prior']);
+        $remove($stagingName);
         return ['snapshotId' => $snapshotId, 'restoredTables' => $selected, 'ready' => true, 'checks' => $dataChecks, 'stop' => $stopped, 'start' => $started];
     } finally {
         flock($lock, LOCK_UN); fclose($lock);
@@ -6873,6 +10494,186 @@ function runDatastoreSelfTest(): never
     $assert(selectLanceTables($tables, ['*'], ['common_*']) === ['donors_Dhaka_O_', 'imported_donors'], 'exclude rules must remove matching tables');
     $assert(selectLanceTables($tables, ['donors_*', 'imported_*'], ['*_Dhaka_*']) === ['imported_donors'], 'include and exclude rules must compose deterministically');
     echo "LanceDB datastore self-test passed.\n";
+    exit(0);
+}
+
+function runBackupSelfTest(): never
+{
+    $assert = static function (bool $condition, string $message): void {
+        if (!$condition) throw new RuntimeException($message);
+    };
+    $temporary = sys_get_temp_dir() . '/panelavo-backup-self-test-' . bin2hex(random_bytes(4));
+    if (!mkdir($temporary, 0700)) throw new RuntimeException('Backup self-test staging could not be created.');
+    $temporary = (string) realpath($temporary);
+    // Runs the site-user helper directly, as the current user.
+    $helper = static function (string $base, string $action, array $args = [], string $stdin = ''): array {
+        $process = proc_open(
+            array_merge([PHP_BINARY, '-n', '-r', BACKUP_SCRIPT, '--', $base, $action], $args),
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        if (!is_resource($process)) throw new RuntimeException('The backup helper did not start.');
+        fwrite($pipes[0], $stdin);
+        fclose($pipes[0]);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $code = proc_close($process);
+        if ($stderr !== '') throw new RuntimeException('The backup helper wrote to stderr: ' . $stderr);
+        return ['code' => $code, 'stdout' => $stdout];
+    };
+    try {
+        mkdir($temporary . '/backups/payload/databases', 0700, true);
+        $base = (string) realpath($temporary . '/backups');
+        file_put_contents($base . '/payload/files.tar.gz', 'verified-files');
+        file_put_contents($base . '/payload/databases/app.sql.gz', 'verified-database');
+        $manifest = [
+            'formatVersion' => 2,
+            'id' => 'payload',
+            'root' => 'htdocs/app',
+            'note' => 'Scheduled backup 2026-10-18',
+            'completed' => true,
+            'files' => [
+                'archive' => 'files.tar.gz',
+                'bytes' => filesize($base . '/payload/files.tar.gz'),
+                'sha256' => hash_file('sha256', $base . '/payload/files.tar.gz'),
+            ],
+            'databases' => [[
+                'name' => 'app',
+                'file' => 'databases/app.sql.gz',
+                'bytes' => filesize($base . '/payload/databases/app.sql.gz'),
+                'sha256' => hash_file('sha256', $base . '/payload/databases/app.sql.gz'),
+            ]],
+        ];
+        file_put_contents($base . '/payload/manifest.json', json_encode($manifest));
+        $scan = static function () use ($helper, $base): array {
+            $result = $helper($base, 'scan');
+            $entries = json_decode($result['stdout'], true);
+            if ($result['code'] !== 0 || !is_array($entries)) throw new RuntimeException('The backup helper could not scan.');
+            return $entries;
+        };
+        $verify = static function (string $snapshot, array $manifest) use ($helper, $base): array {
+            $expected = expectedBackupPayloads($manifest);
+            $result = $helper($base, 'verify', array_merge([$snapshot], array_column($expected, 'path')));
+            return checkBackupPayloads($expected, (array) json_decode($result['stdout'], true), $base . '/' . $snapshot);
+        };
+        $snapshots = $scan();
+        $assert(count($snapshots) === 1 && $snapshots[0]['name'] === 'payload' && $snapshots[0]['hasManifest'] === true && ($snapshots[0]['manifest']['id'] ?? null) === 'payload', 'the scan must list the snapshot with its manifest');
+        $assert(count($verify('payload', $manifest)) === 2, 'valid backup payloads must pass integrity validation');
+        $assert(
+            reusableScheduledBackup($snapshots, 'Scheduled backup 2026-10-18', 'htdocs/app', ['app'], $verify) === 'payload',
+            'a scheduler retry after snapshot creation must reuse the verified slot snapshot',
+        );
+        file_put_contents($base . '/payload/files.tar.gz', 'corrupt-files');
+        $corruptRejected = false;
+        try { $verify('payload', $manifest); }
+        catch (RuntimeException $error) { $corruptRejected = str_contains($error->getMessage(), 'payload'); }
+        $assert($corruptRejected, 'a corrupt payload must be rejected before restore');
+        $assert(
+            reusableScheduledBackup($snapshots, 'Scheduled backup 2026-10-18', 'htdocs/app', ['app'], $verify) === null,
+            'a scheduler retry must not reuse a corrupt slot snapshot',
+        );
+        file_put_contents($base . '/payload/files.tar.gz', 'verified-files');
+        unlink($base . '/payload/databases/app.sql.gz');
+        $missingRejected = false;
+        try { $verify('payload', $manifest); }
+        catch (RuntimeException $error) { $missingRejected = str_contains($error->getMessage(), 'missing'); }
+        $assert($missingRejected, 'a missing expected payload must be rejected before restore');
+
+        // The helper's own file work: create, stream in and out, record, move, delete.
+        $assert($helper($base, 'mkdir', ['.partial-x', 'databases'])['code'] === 0 && is_dir($base . '/.partial-x/databases'), 'the helper must create a snapshot folder');
+        $assert($helper($base, 'mkdir', ['.partial-x'])['code'] === 3, 'the helper must not reuse an existing folder');
+        $received = $helper($base, 'receive', ['.partial-x', 'databases/app.sql.gz'], 'dump-bytes');
+        $assert($received['code'] === 0 && $received['stdout'] === '10' && file_get_contents($base . '/.partial-x/databases/app.sql.gz') === 'dump-bytes', 'a streamed dump must be written whole');
+        $assert($helper($base, 'receive', ['.partial-x', 'databases/app.sql.gz'], 'again')['code'] === 3, 'a dump must never replace an existing file');
+        $assert($helper($base, 'receive', ['.partial-x', 'files.tar.gz'], 'x')['code'] === 3, 'only database dumps are streamed in');
+        $assert($helper($base, 'send', ['.partial-x', 'databases/app.sql.gz']) === ['code' => 0, 'stdout' => 'dump-bytes'], 'a dump must stream out unchanged');
+        $assert($helper($base, 'send', ['.partial-x', '../payload/manifest.json'])['code'] === 2, 'only payload paths may stream out');
+        $assert($helper($base, 'write', ['.partial-x', 'manifest.json'], '{"id":"x"}')['code'] === 0 && file_get_contents($base . '/.partial-x/manifest.json') === '{"id":"x"}', 'a record must be written');
+        $assert($helper($base, 'write', ['.partial-x', 'other.json'], '{}')['code'] === 2, 'only known records may be written');
+        $assert($helper($base, 'rename', ['.partial-x', 'payload'])['code'] === 3, 'activation must not replace a snapshot');
+        $assert($helper($base, 'rename', ['.partial-x', 'activated'])['code'] === 0 && is_dir($base . '/activated'), 'a snapshot must activate by rename');
+        $assert($helper($base, 'remove', ['activated'])['code'] === 0 && !file_exists($base . '/activated'), 'a snapshot must be removable');
+        $assert($helper($base, 'remove', ['../payload'])['code'] === 2, 'removal must stay in the backups folder');
+        $assert(backupsToPrune([
+            ['name' => '20260101-000000', 'hasManifest' => true],
+            ['name' => '20260103-000000', 'hasManifest' => true],
+            ['name' => '20260102-000000', 'hasManifest' => true, 'journal' => ['state' => 'recovery-failed']],
+            ['name' => '20260104-000000', 'hasManifest' => true],
+            ['name' => '.partial-20260105-000000-a1b2c3d4', 'hasManifest' => true],
+        ], 1) === ['20260103-000000', '20260101-000000'], 'pruning must keep the newest and any unresolved recovery snapshot');
+        if (@symlink($base . '/payload', $base . '/linked')) {
+            mkdir($temporary . '/outside', 0700);
+            file_put_contents($temporary . '/outside/app.sql.gz', 'outside');
+            rename($base . '/payload/databases', $base . '/payload/real-databases');
+            symlink($temporary . '/outside', $base . '/payload/databases');
+            $assert(!in_array('linked', array_column($scan(), 'name'), true), 'the scan must skip linked folders');
+            $assert($helper($base, 'send', ['payload', 'databases/app.sql.gz'])['code'] === 2, 'a dump must not stream out through a linked folder');
+            $assert(json_decode($helper($base, 'verify', ['payload', 'databases/app.sql.gz'])['stdout'], true) === ['databases/app.sql.gz' => null], 'a payload behind a link must read as missing');
+            $assert($helper($base, 'remove', ['linked'])['code'] === 0 && is_dir($base . '/payload'), 'removing a linked folder must remove only the link');
+        }
+        if (is_executable('/usr/bin/tar')) {
+            mkdir($temporary . '/htdocs/app', 0755, true);
+            file_put_contents($temporary . '/htdocs/app/kept.txt', 'before');
+            exec('/usr/bin/tar czf ' . escapeshellarg($base . '/payload/files.tar.gz') . ' -C ' . escapeshellarg($temporary . '/htdocs/app') . ' .');
+            file_put_contents($temporary . '/htdocs/app/kept.txt', 'changed');
+            file_put_contents($temporary . '/htdocs/app/added.txt', 'added');
+            $tree = $helper($base, 'restore-tree', [$temporary . '/htdocs/app', $base . '/payload/files.tar.gz', '1']);
+            $assert($tree['code'] === 0 && file_get_contents($temporary . '/htdocs/app/kept.txt') === 'before' && !file_exists($temporary . '/htdocs/app/added.txt'), 'recovery must put back the exact prior tree');
+            $assert(glob($temporary . '/htdocs/.panelavo-*') === [], 'recovery must leave no staging folders');
+            $assert($helper($base, 'restore-tree', [$temporary . '/htdocs/app', '', '0'])['code'] === 0 && !file_exists($temporary . '/htdocs/app'), 'recovery must remove a root the restore created');
+        }
+
+        $liveFile = $temporary . '/live-file';
+        $dbOne = $temporary . '/db-one';
+        $dbTwo = $temporary . '/db-two';
+        $journalPath = $temporary . '/restore-journal.json';
+        file_put_contents($liveFile, 'before'); file_put_contents($dbOne, 'before-one'); file_put_contents($dbTwo, 'before-two');
+        $latestJournal = [];
+        $record = static function (string $state, array $completed, ?string $failure, array $errors, array $attempted) use ($journalPath, &$latestJournal): void {
+            $latestJournal = ['state' => $state, 'completedStages' => $completed, 'attemptedStages' => $attempted, 'failure' => $failure, 'recoveryErrors' => $errors];
+            file_put_contents($journalPath, json_encode($latestJournal, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        };
+        $fileOutcome = executeRestoreStages(
+            ['files' => static function () use ($liveFile): void { file_put_contents($liveFile, 'partially-extracted'); throw new RuntimeException('injected extraction failure'); }],
+            ['files' => static fn() => file_put_contents($liveFile, 'before')],
+            $record,
+        );
+        $assert(!$fileOutcome['ok'] && file_get_contents($liveFile) === 'before', 'a partial extraction failure must restore the prior file state');
+        $assert(is_array(json_decode((string) file_get_contents($journalPath), true)) && $latestJournal['state'] === 'recovered', 'the recovery journal must remain readable after file recovery');
+
+        $databaseOutcome = executeRestoreStages(
+            [
+                'database:one' => static fn() => file_put_contents($dbOne, 'restored-one'),
+                'database:two' => static function () use ($dbTwo): void { file_put_contents($dbTwo, 'partial-two'); throw new RuntimeException('injected second import failure'); },
+            ],
+            [
+                'database:one' => static fn() => file_put_contents($dbOne, 'before-one'),
+                'database:two' => static fn() => file_put_contents($dbTwo, 'before-two'),
+            ],
+            $record,
+        );
+        $assert(!$databaseOutcome['ok'] && file_get_contents($dbOne) === 'before-one' && file_get_contents($dbTwo) === 'before-two', 'a later database failure must recover every selected database');
+        $decoded = json_decode((string) file_get_contents($journalPath), true);
+        $assert(is_array($decoded) && ($decoded['state'] ?? '') === 'recovered' && ($decoded['completedStages'] ?? []) === ['database:one'], 'the journal must record completed stages and final recovery state');
+        $assert(($decoded['attemptedStages'] ?? []) === ['database:one', 'database:two'], 'the journal must record a stage before it can mutate live state');
+        mkdir($base . '/.partial-20261018-010203-a1b2c3d4', 0700, true);
+        mkdir($base . '/.partial-20261018-010204-b1c2d3e4', 0700, true);
+        mkdir($base . '/.partial-invalid', 0700, true);
+        touch($base . '/.partial-20261018-010203-a1b2c3d4', time() - 3 * 60 * 60);
+        $assert(stalePartialBackups($scan()) === ['.partial-20261018-010203-a1b2c3d4'], 'only an exact stale partial snapshot may be cleaned; recent and unrecognized folders stay');
+        mkdir($base . '/recovery-one', 0700, true);
+        file_put_contents($base . '/recovery-one/restore-journal.json', json_encode([
+            'recoveryBackupId' => 'recovery-one',
+            'state' => 'recovery-failed',
+        ]));
+        $unresolved = unresolvedRestoreJournalIn($scan(), $base);
+        $assert(($unresolved['recoveryBackupId'] ?? null) === 'recovery-one' && ($unresolved['state'] ?? null) === 'recovery-failed', 'an unresolved recovery journal must block a later restore');
+        echo "Backup integrity and recovery self-test passed.\n";
+    } finally {
+        deleteTree($temporary);
+    }
     exit(0);
 }
 
@@ -6944,23 +10745,270 @@ function runComposePortSelfTest(): never
 
 function runFreshSiteScaffoldSelfTest(): never
 {
+    if (DIRECTORY_SEPARATOR !== '/') {
+        echo "Fresh-site scaffold self-test skipped: the site-user helper takes Unix paths.\n";
+        exit(0);
+    }
     $assert = static function (bool $condition, string $message): void {
         if (!$condition) throw new RuntimeException($message);
     };
     $temporary = sys_get_temp_dir() . '/panelavo-scaffold-self-test-' . bin2hex(random_bytes(4));
     mkdir($temporary, 0700);
-    mkdir($temporary . '/.well-known', 0700);
-    file_put_contents($temporary . '/index.php', '<?php echo "ready";');
-    $initial = freshSiteScaffoldInventory($temporary);
-    $assert(is_array($initial) && count($initial) === 1, 'one generated file should be fingerprinted');
-    $assert(($initial[0]['name'] ?? '') === 'index.php', 'ACME state must be excluded from the fingerprint');
-    file_put_contents($temporary . '/index.php', '<?php echo "changed";');
-    $changed = freshSiteScaffoldInventory($temporary);
-    $assert(($initial[0]['sha256'] ?? '') !== ($changed[0]['sha256'] ?? ''), 'an edited placeholder must not match its creation fingerprint');
-    mkdir($temporary . '/custom', 0700);
-    $assert(freshSiteScaffoldInventory($temporary) === null, 'directories must never be treated as removable scaffolding');
-    deleteTree($temporary);
-    echo "Fresh-site scaffold self-test passed.\n";
+    $temporary = (string) realpath($temporary);
+    // Runs the site-user helper directly, as the current user.
+    $helper = static function (array $args, string $stdin = ''): array {
+        $process = proc_open(
+            array_merge([PHP_BINARY, '-n', '-r', GIT_FILES_SCRIPT, '--'], $args),
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        if (!is_resource($process)) throw new RuntimeException('The Git files helper did not start.');
+        fwrite($pipes[0], $stdin);
+        fclose($pipes[0]);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $code = proc_close($process);
+        if ($stderr !== '') throw new RuntimeException('The Git files helper wrote to stderr: ' . $stderr);
+        return ['code' => $code, 'stdout' => $stdout];
+    };
+    $inspect = static fn(string $directory, array $ignored = []): array => (array) json_decode($helper(array_merge(['inspect', $directory], $ignored))['stdout'], true);
+    $makeClone = static function (string $root, string $name): void {
+        mkdir($root . '/' . $name . '/.git/info', 0700, true);
+        file_put_contents($root . '/' . $name . '/.git/info/exclude', "# git\n");
+        file_put_contents($root . '/' . $name . '/app.txt', 'cloned');
+    };
+    try {
+        $root = $temporary . '/root';
+        mkdir($root . '/.well-known', 0700, true);
+        file_put_contents($root . '/index.php', '<?php echo "ready";');
+        $initial = $inspect($root)['inventory'] ?? null;
+        $assert(is_array($initial) && count($initial) === 1, 'one generated file should be fingerprinted');
+        $assert(($initial[0]['name'] ?? '') === 'index.php', 'ACME state must be excluded from the fingerprint');
+        $assert(($inspect($root)['wellKnown'] ?? '') === 'directory', 'the ACME folder must be reported');
+        file_put_contents($root . '/index.php', '<?php echo "changed";');
+        $changed = $inspect($root)['inventory'] ?? null;
+        $assert(($initial[0]['sha256'] ?? '') !== ($changed[0]['sha256'] ?? ''), 'an edited placeholder must not match its creation fingerprint');
+        mkdir($root . '/custom', 0700);
+        $assert(array_key_exists('inventory', $inspect($root)) && $inspect($root)['inventory'] === null, 'directories must never be treated as removable scaffolding');
+        $assert($inspect($temporary . '/missing') === ['exists' => false], 'a missing folder must be reported as missing');
+        rmdir($root . '/custom');
+
+        // A scaffold is set aside, replaced by the clone and removed.
+        $clone = '.panelavo-clone-' . str_repeat('a', 16);
+        $makeClone($root, $clone);
+        $scaffold = $inspect($root, [$clone])['inventory'] ?? [];
+        $promoted = $helper(['promote', $root, $clone, 'scaffold'], (string) json_encode(['files' => $scaffold, 'backups' => '']));
+        $assert($promoted['code'] === 0 && json_decode($promoted['stdout'], true) === ['backup' => null], 'a scaffold promotion must succeed');
+        $assert(file_get_contents($root . '/app.txt') === 'cloned' && is_dir($root . '/.git') && !file_exists($root . '/index.php') && !file_exists($root . '/' . $clone), 'the clone must replace the scaffold');
+        $assert(str_contains((string) file_get_contents($root . '/.git/info/exclude'), "/.well-known/\n"), 'the ACME folder must be excluded from the clone');
+        $assert($helper(['exclude', $root])['code'] === 0 && substr_count((string) file_get_contents($root . '/.git/info/exclude'), '/.well-known/') === 1, 'the ACME exclusion must be added once');
+        $assert(glob($root . '/.panelavo-*') === [], 'promotion must leave no staging folders');
+
+        // Preserved files are copied into the backups folder first.
+        $second = $temporary . '/second';
+        $backups = $temporary . '/backups';
+        mkdir($second, 0700);
+        mkdir($backups, 0700);
+        file_put_contents($second . '/manifest.json', "website manifest\n");
+        file_put_contents($second . '/deploy.sh', "#!/bin/sh\nexit 0\n");
+        chmod($second . '/deploy.sh', 0750);
+        $inventory = $inspect($second)['inventory'] ?? null;
+        $assert(is_array($inventory) && count($inventory) === 2, 'ordinary top-level files must be eligible for explicit preservation');
+        $clone = '.panelavo-clone-' . str_repeat('b', 16);
+        $makeClone($second, $clone);
+        $promoted = $helper(['promote', $second, $clone, 'preserve'], (string) json_encode(['files' => $inventory, 'backups' => $backups]));
+        $backup = (string) (json_decode($promoted['stdout'], true)['backup'] ?? '');
+        $assert($promoted['code'] === 0 && str_starts_with($backup, $backups . '/preserved-git/'), 'a preserving promotion must report its backup');
+        $assert(file_get_contents($backup . '/files/manifest.json') === "website manifest\n" && is_file($backup . '/manifest.json'), 'the originals must be kept below files/ beside the backup manifest');
+        $assert(!file_exists($second . '/manifest.json') && file_get_contents($second . '/app.txt') === 'cloned', 'the preserved files must make way for the clone');
+        if (DIRECTORY_SEPARATOR === '/') $assert((fileperms($backup . '/files/deploy.sh') & 0777) === 0750, 'the preserved copy must keep its mode');
+
+        // Conflicts and edits made during the clone change nothing.
+        $third = $temporary . '/third';
+        mkdir($third, 0700);
+        file_put_contents($third . '/app.txt', 'mine');
+        $clone = '.panelavo-clone-' . str_repeat('c', 16);
+        $makeClone($third, $clone);
+        $assert($helper(['promote', $third, $clone, 'none'], '{"files":[],"backups":""}')['code'] === 22, 'a clone that conflicts with existing files must be refused');
+        $assert(file_get_contents($third . '/app.txt') === 'mine' && !file_exists($third . '/' . $clone), 'a refused clone must change nothing and be removed');
+        $fourth = $temporary . '/fourth';
+        mkdir($fourth, 0700);
+        file_put_contents($fourth . '/index.html', 'placeholder');
+        $expected = $inspect($fourth)['inventory'] ?? [];
+        file_put_contents($fourth . '/index.html', 'edited');
+        $clone = '.panelavo-clone-' . str_repeat('d', 16);
+        $makeClone($fourth, $clone);
+        $assert($helper(['promote', $fourth, $clone, 'scaffold'], (string) json_encode(['files' => $expected, 'backups' => '']))['code'] === 23, 'files edited during the clone must cancel the promotion');
+        $assert(file_get_contents($fourth . '/index.html') === 'edited' && !file_exists($fourth . '/app.txt'), 'a cancelled promotion must change nothing');
+        $assert($helper(['promote', $fourth, '../x', 'none'], '{}')['code'] === 2, 'only a Panelavo clone folder may be promoted');
+        if (@symlink($second, $temporary . '/linked')) {
+            $assert($helper(['remove', $temporary . '/linked'])['code'] === 0 && is_dir($second . '/.git'), 'removing a link must not follow it');
+        }
+    } finally {
+        deleteTree($temporary);
+    }
+    echo "Fresh-site scaffold and clone promotion self-test passed.\n";
+    exit(0);
+}
+
+function gitFixtureCommand(string $user, array $args, string $cwd, string $binary = '/usr/bin/git'): array
+{
+    $command = [$binary];
+    if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+        $command = ['/usr/bin/sudo', '-n', '-u', $user, '--', $binary];
+    }
+    $process = proc_open(array_merge($command, $args), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $cwd);
+    if (!is_resource($process)) throw new RuntimeException('Git fixture command could not start.');
+    fclose($pipes[0]); $stdout = stream_get_contents($pipes[1]); fclose($pipes[1]); $stderr = stream_get_contents($pipes[2]); fclose($pipes[2]);
+    return ['code' => proc_close($process), 'stdout' => (string) $stdout, 'stderr' => (string) $stderr];
+}
+
+function runGitBrokerSelfTest(string $user): never
+{
+    if (preg_match('/^[a-z_][a-z0-9_-]{0,31}$/', $user) !== 1) throw new RuntimeException('Pass a valid site user to --self-test-git.');
+    $account = function_exists('posix_getpwnam') ? posix_getpwnam($user) : false;
+    if (!is_array($account)) throw new RuntimeException('The requested site user does not exist.');
+    $assert = static function (bool $condition, string $message): void {
+        if (!$condition) throw new RuntimeException($message);
+    };
+    $temporary = sys_get_temp_dir() . '/panelavo-git-self-test-' . bin2hex(random_bytes(4));
+    mkdir($temporary, 0700);
+    chown($temporary, $user); chgrp($temporary, $user);
+    $run = static function (array $args, ?string $cwd = null, bool $allowFailure = false) use ($user, $temporary): array {
+        $result = gitFixtureCommand($user, $args, $cwd ?? $temporary);
+        if (!$allowFailure && $result['code'] !== 0) throw new RuntimeException(trim($result['stderr'] ?: $result['stdout']));
+        return $result;
+    };
+    try {
+        mkdir($temporary . '/repo', 0700); chown($temporary . '/repo', $user); chgrp($temporary . '/repo', $user);
+        $run(['init', '-b', 'main'], $temporary . '/repo');
+        $run(['config', 'user.name', 'Panelavo fixture'], $temporary . '/repo');
+        $run(['config', 'user.email', $user . '@localhost'], $temporary . '/repo');
+        file_put_contents($temporary . '/repo/app.txt', "base\n"); chown($temporary . '/repo/app.txt', $user); chgrp($temporary . '/repo/app.txt', $user);
+        $run(['add', 'app.txt'], $temporary . '/repo'); $run(['commit', '-m', 'base'], $temporary . '/repo');
+        $run(['checkout', '-b', 'feature'], $temporary . '/repo');
+        file_put_contents($temporary . '/repo/app.txt', "feature\n");
+        $run(['commit', '-am', "feature\tchange"], $temporary . '/repo');
+        $run(['checkout', 'main'], $temporary . '/repo');
+        file_put_contents($temporary . '/repo/app.txt', "main\n");
+        $run(['commit', '-am', 'main change'], $temporary . '/repo');
+        $merge = $run(['merge', '--no-edit', 'feature'], $temporary . '/repo', true);
+        $assert($merge['code'] !== 0, 'the fixture must create a real merge conflict');
+        $marker = trim($run(['rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD'], $temporary . '/repo')['stdout']);
+        $assert(is_file($marker), 'the active merge marker must be discovered through git-path');
+        $conflicts = explode("\0", rtrim($run(['diff', '--name-only', '--diff-filter=U', '-z'], $temporary . '/repo')['stdout'], "\0"));
+        $assert($conflicts === ['app.txt'], 'the real unmerged path must be reported');
+        $run(['merge', '--abort'], $temporary . '/repo');
+        $assert(!file_exists($marker), 'merge abort must clear the validated marker');
+        $assert(classifyGitOperation(['MERGE_HEAD' => true, 'rebase-merge' => true]) === 'rebase', 'rebase markers must take priority over merge internals');
+        $assert(classifyGitOperation([], "pick deadbeef next\n") === 'cherry-pick', 'sequencer pick state must remain visible between cherry-pick steps');
+        $assert(classifyGitOperation([], "revert deadbeef next\n") === 'revert', 'sequencer revert state must remain visible between revert steps');
+        $exclude = $temporary . '/repo/.git/info/exclude';
+        file_put_contents($exclude, "# preserve existing exclusion\n/private.tmp\n");
+        $excludeAsUser = static fn(): int => gitFixtureCommand($user, ['-n', '-r', GIT_FILES_SCRIPT, '--', 'exclude', $temporary . '/repo'], $temporary, PHP_BINARY)['code'];
+        $assert($excludeAsUser() === 0 && $excludeAsUser() === 0, 'the ACME exclusion must be added as the site user');
+        $excludeContent = (string) file_get_contents($exclude);
+        $assert(str_contains($excludeContent, '/private.tmp') && substr_count($excludeContent, '/.well-known/') === 1, 'the ACME exclusion must preserve existing rules and remain idempotent');
+        mkdir($temporary . '/repo/.well-known/acme-challenge', 0700, true);
+        file_put_contents($temporary . '/repo/.well-known/acme-challenge/token', 'challenge');
+        mkdir($temporary . '/repo/nested/.well-known', 0700, true);
+        file_put_contents($temporary . '/repo/nested/.well-known/visible', 'ordinary application file');
+        foreach ([
+            $temporary . '/repo/.well-known', $temporary . '/repo/.well-known/acme-challenge', $temporary . '/repo/.well-known/acme-challenge/token',
+            $temporary . '/repo/nested', $temporary . '/repo/nested/.well-known', $temporary . '/repo/nested/.well-known/visible',
+        ] as $path) { chown($path, $user); chgrp($path, $user); }
+        $status = $run(['-c', 'core.excludesFile=/dev/null', 'status', '--porcelain=v1', '--untracked-files=all'], $temporary . '/repo')['stdout'];
+        $assert(!str_contains($status, '.well-known/acme-challenge/token'), 'the root ACME challenge must not dirty the clone');
+        $nestedIgnore = $run(['-c', 'core.excludesFile=/dev/null', 'check-ignore', '-v', 'nested/.well-known/visible'], $temporary . '/repo', true);
+        $assert($nestedIgnore['code'] !== 0 && str_contains($status, 'nested/.well-known/visible'), 'the root-anchored rule must not hide nested application files');
+        rename($exclude, $exclude . '.real');
+        symlink($exclude . '.real', $exclude);
+        $assert($excludeAsUser() === 3, 'a linked private exclusion file must be rejected');
+        unlink($exclude); rename($exclude . '.real', $exclude);
+        deleteTree($temporary . '/repo/.well-known'); deleteTree($temporary . '/repo/nested');
+        $run(['init', '--bare', 'origin.git']);
+        $run(['remote', 'add', 'origin', $temporary . '/origin.git'], $temporary . '/repo');
+        $run(['push', '--all', 'origin'], $temporary . '/repo');
+        $run(['fetch', 'origin'], $temporary . '/repo');
+        $remoteRaw = $run(['for-each-ref', '--format=%(refname:short)%00%(symref)', 'refs/remotes'], $temporary . '/repo')['stdout'];
+        $remoteBranches = parseGitRemoteBranches($remoteRaw);
+        $assert(in_array('origin/main', $remoteBranches, true) && in_array('origin/feature', $remoteBranches, true), 'exact fetched remote refs must be returned');
+        $assert(classifyGitBranchSelection('origin/main', ['origin/main'], $remoteBranches) === 'ambiguous', 'a colliding local and remote short ref must be rejected as ambiguous');
+        $assert(classifyGitBranchSelection('origin/feature', ['main', 'feature'], $remoteBranches) === 'remote', 'an exact fetched remote ref must remain selectable');
+        $raw = $run(['log', '--all', '--topo-order', '-50', '-z', '--date=iso-strict', '--pretty=format:%H%x00%h%x00%P%x00%an%x00%aI%x00%s'], $temporary . '/repo')['stdout'];
+        $head = trim($run(['rev-parse', 'HEAD'], $temporary . '/repo')['stdout']);
+        $graph = parseGitGraph($raw, [$head => ['main']]);
+        $assert(count($graph) === 3 && count($graph[0]['parents']) === 1, 'structured graph parsing must preserve commits and parents');
+        $headRows = array_values(array_filter($graph, static fn(array $commit): bool => $commit['hash'] === $head));
+        $assert(($headRows[0]['refs'] ?? []) === ['main'], 'structured graph parsing must attach exact refs');
+        $assert(count(array_filter($graph, static fn(array $commit): bool => str_contains($commit['subject'], "\t"))) === 1, 'structured graph parsing must preserve delimiter-like subject text');
+
+        echo "Git broker self-test passed as {$user}.\n";
+    } finally {
+        deleteTree($temporary);
+    }
+    exit(0);
+}
+
+function runSiteLogsSelfTest(): never
+{
+    $assert = static function (bool $condition, string $message): void {
+        if (!$condition) throw new RuntimeException($message);
+    };
+    $home = sys_get_temp_dir() . '/panelavo-logs-self-test-' . bin2hex(random_bytes(4));
+    try {
+        mkdir($home . '/logs/nginx', 0700, true);
+        mkdir($home . '/.pm2/logs', 0700, true);
+        $lines = '';
+        for ($line = 1; $line <= 400; $line++) $lines .= sprintf("line %03d \u{e9}\n", $line);
+        file_put_contents($home . '/logs/nginx/access.log', $lines);
+        file_put_contents($home . '/logs/nginx/access.log-2026-12-01', "old\n");
+        file_put_contents($home . '/logs/.gitignore', "*\n");
+        file_put_contents($home . '/.pm2/logs/app-out.log', "ready\n");
+        $linked = @symlink($home . '/logs/nginx/access.log', $home . '/logs/linked.log');
+        $run = static fn(string $mode, array $request = []): array => runSiteLogsScript(null, $home, $mode, $request);
+        $read = static function (array $request) use ($run, $assert): array {
+            $result = $run('read', $request);
+            $assert(is_array($result['data']), 'a valid read must succeed: ' . json_encode($request));
+            return $result['data'];
+        };
+
+        $names = array_column($run('list')['data']['files'] ?? [], 'name');
+        $assert($names === ['nginx/access.log', 'nginx/access.log-2026-12-01', '.pm2/app-out.log'], 'the listing must hold ~/logs files, one folder deep, then PM2 logs, without links or dot-names: ' . json_encode($names));
+
+        $tail = $read(['name' => 'nginx/access.log', 'limit' => 100]);
+        $assert($tail['start'] === 4704 && $tail['end'] === 4800 && $tail['truncated'] === true, 'a tail read must start at the next whole line');
+        $assert(str_starts_with($tail['content'], 'line 393 ') && str_ends_with($tail['content'], "line 400 \u{e9}\n"), 'a tail read must hold the newest lines');
+        $older = $read(['name' => 'nginx/access.log', 'offset' => 4604, 'limit' => 100, 'inode' => $tail['inode']]);
+        $assert($older['start'] === 4608 && $older['end'] === 4704 && str_starts_with($older['content'], 'line 385 '), 'an earlier read must start at a line and end where the newer part starts');
+
+        file_put_contents($home . '/logs/nginx/access.log', "line 401 \u{e9}\npartial \xC3", FILE_APPEND);
+        $next = $read(['name' => 'nginx/access.log', 'offset' => 4800, 'follow' => true, 'inode' => $tail['inode']]);
+        $assert($next['start'] === 4800 && $next['content'] === "line 401 \u{e9}\npartial " && $next['end'] === 4820 && !$next['skipped'], 'a follow read must continue at the offset and stop before a split character');
+        file_put_contents($home . '/logs/nginx/access.log', "\xA9 done\n", FILE_APPEND);
+        $rest = $read(['name' => 'nginx/access.log', 'offset' => $next['end'], 'follow' => true]);
+        $assert($rest['content'] === "\u{e9} done\n", 'the next follow read must complete the split character');
+
+        $behind = $read(['name' => 'nginx/access.log', 'offset' => 0, 'follow' => true, 'limit' => 50]);
+        $assert($behind['skipped'] === true && $behind['start'] === 4788 && $behind['end'] === 4828 && str_starts_with($behind['content'], 'line 400 '), 'a follow read far behind must jump to the newest whole lines');
+        $assert($read(['name' => 'nginx/access.log', 'offset' => 999999])['reset'] === true, 'an offset past the end must reset to the newest part');
+        $assert($read(['name' => 'nginx/access.log', 'offset' => 0, 'inode' => $tail['inode'] + 1])['reset'] === true, 'another inode must reset to the newest part');
+
+        foreach (['../logs/nginx/access.log', '.pm2/../logs/x', 'nginx/../x', 'a/b/c', '.gitignore', '.pm2/x/y', 'missing.log', 'nginx'] as $bad) {
+            $assert($run('read', ['name' => $bad])['code'] === 2, 'the read must refuse ' . $bad);
+        }
+        if ($linked) $assert($run('read', ['name' => 'linked.log'])['code'] === 2, 'a linked log must be refused');
+
+        $assert(($run('clear', ['name' => '.pm2/app-out.log'])['data']['cleared'] ?? false) === true, 'a PM2 log must clear');
+        clearstatcache();
+        $assert(filesize($home . '/.pm2/logs/app-out.log') === 0, 'clearing must truncate the log');
+        $assert($run('remove', ['name' => 'nginx/access.log'])['code'] === 2, 'an unknown mode must be refused');
+    } finally {
+        deleteTree($home);
+    }
+    echo "Site logs self-test passed.\n";
     exit(0);
 }
 
@@ -6995,7 +11043,7 @@ function runEnvSelfTest(): never
     mkdir($temporary, 0700);
     file_put_contents($temporary . '/.env', "PORT=3000\n");
     file_put_contents($temporary . '/.env.production', "PORT=4000\n");
-    $hints = directPortSourceHints($temporary, 3000, ['scripts' => ['start' => 'node server.js --port 4000']], null);
+    $hints = directPortSourceHints(projectFiles($temporary, true), 3000, ['scripts' => ['start' => 'node server.js --port 4000']], null);
     $assert(in_array('.env PORT', $hints, true), 'the primary dotenv source should be detected');
     $assert(in_array('.env.production PORT', $hints, true), 'a conflicting dotenv authority should be detected regardless of its value');
     $assert(in_array('package.json script', $hints, true), 'a hard-coded package script port should be detected regardless of its value');
@@ -7022,6 +11070,141 @@ function runRootlessSelfTest(): never
     $assert(rootlessStorageDriverReady('overlayfs'), 'Docker 29 overlayfs must be accepted as native rootless storage');
     $assert(rootlessStorageDriverReady('fuse-overlayfs'), 'fuse-overlayfs must be accepted as the fallback storage driver');
     $assert(!rootlessStorageDriverReady('vfs'), 'unsupported storage drivers must remain blocked');
+    $projectConfig = ['services' => ['manager' => [], 'worker' => []],
+        'volumes' => ['manager-data' => ['name' => 'generated_manager-data']], 'networks' => ['default' => ['name' => 'generated_default']]];
+    $emptyInventory = ['status' => 'ok', 'containers' => [], 'volumes' => [], 'networks' => []];
+    $newProject = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $emptyInventory);
+    $assert(($newProject['status'] ?? '') === 'new' && ($newProject['name'] ?? '') === 'panelavo-site-example-test', 'an empty site-user daemon must keep the deterministic new-project name');
+    $gatewayInventory = $emptyInventory;
+    $gatewayInventory['containers'][] = ['project' => 'chatgpt', 'service' => 'manager', 'workingDirectory' => '/srv/site',
+        'configFiles' => ['/srv/site/compose.yaml'], 'bindSources' => ['/srv/site/manager-data']];
+    $gatewayInventory['volumes'][] = ['project' => 'chatgpt', 'logicalName' => 'manager-data'];
+    $gateway = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $gatewayInventory);
+    $assert(($gateway['status'] ?? '') === 'existing' && ($gateway['name'] ?? '') === 'chatgpt', 'a Gateway-style legacy project must retain its exact Compose identity');
+    $assert(($gateway['name'] ?? '') . '_manager-data' === 'chatgpt_manager-data', 'the adopted project name must preserve its generated named-volume namespace');
+    $assert(composeConfigCommand('compose.yaml', (string) $gateway['name']) === ['docker', 'compose', '-f', 'compose.yaml', '-p', 'chatgpt', 'config', '--format', 'json'],
+        'the adopted project must be passed explicitly so Compose name fields and COMPOSE_PROJECT_NAME cannot override it');
+    $ephemeralInventory = $emptyInventory;
+    $ephemeralInventory['containers'][] = ['project' => 'legacy-project', 'service' => 'renamed-service', 'workingDirectory' => '/run/user/1009/panelavo-compose',
+        'configFiles' => ['/run/user/1009/panelavo-compose/' . hash('sha256', 'site.example.test') . '-abcdef123456.json'], 'bindSources' => []];
+    $ephemeral = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $ephemeralInventory);
+    $assert(($ephemeral['status'] ?? '') === 'existing' && ($ephemeral['name'] ?? '') === 'legacy-project', 'an exact Panelavo ephemeral runtime config must preserve the existing identity even after service changes');
+    $foreignInventory = $emptyInventory;
+    $foreignInventory['containers'][] = ['project' => 'foreign', 'service' => 'manager', 'workingDirectory' => '/srv/foreign',
+        'configFiles' => ['/srv/foreign/compose.yaml'], 'bindSources' => ['/srv/foreign/data']];
+    $foreignInventory['volumes'][] = ['project' => 'foreign', 'logicalName' => 'manager-data'];
+    $foreignInventory['networks'][] = ['project' => 'foreign', 'logicalName' => 'default'];
+    $foreign = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $foreignInventory);
+    $assert(($foreign['status'] ?? '') === 'new', 'a foreign application in the same private daemon must not be adopted by basename or service name');
+    $foreignSharedBindInventory = $foreignInventory;
+    $foreignSharedBindInventory['containers'][0]['bindSources'] = ['/srv/site/compose.yaml'];
+    $foreignSharedBind = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $foreignSharedBindInventory);
+    $assert(($foreignSharedBind['status'] ?? '') === 'new' && ($foreignSharedBind['name'] ?? '') === 'panelavo-site-example-test',
+        'a bind inside this root must not override a foreign Compose source and working directory');
+    $bindOnlyInventory = $emptyInventory;
+    $bindOnlyInventory['containers'][] = ['project' => 'shared-project', 'service' => 'manager', 'workingDirectory' => '',
+        'configFiles' => [], 'bindSources' => ['/srv/site/compose.yaml']];
+    $bindOnly = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $bindOnlyInventory);
+    $assert(($bindOnly['status'] ?? '') === 'ambiguous' && ($bindOnly['name'] ?? null) === null,
+        'bind-only evidence must block a fork without selecting that project');
+    $foreignCollisionInventory = $foreignInventory;
+    $foreignCollisionInventory['containers'][0]['project'] = 'panelavo-site-example-test';
+    $foreignCollisionInventory['volumes'][0]['project'] = 'panelavo-site-example-test';
+    $foreignCollisionInventory['networks'][0]['project'] = 'panelavo-site-example-test';
+    $foreignCollision = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $foreignCollisionInventory);
+    $assert(($foreignCollision['status'] ?? '') === 'ambiguous', 'the deterministic name must not be reused when a foreign application already owns it');
+    $duplicateInventory = $gatewayInventory;
+    $duplicateInventory['containers'][] = ['project' => 'other-project', 'service' => 'worker', 'workingDirectory' => '/srv/site',
+        'configFiles' => ['/srv/site/compose.yaml'], 'bindSources' => []];
+    $duplicate = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $duplicateInventory);
+    $assert(($duplicate['status'] ?? '') === 'ambiguous' && ($duplicate['name'] ?? null) === null, 'multiple site-linked projects must fail closed');
+    $sharedInventory = $gatewayInventory;
+    $sharedInventory['containers'][] = ['project' => 'chatgpt', 'service' => 'foreign', 'workingDirectory' => '/srv/foreign',
+        'configFiles' => ['/srv/foreign/compose.yaml'], 'bindSources' => []];
+    $shared = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $sharedInventory);
+    $assert(($shared['status'] ?? '') === 'ambiguous' && ($shared['name'] ?? null) === null, 'a project label shared with a foreign application path must fail closed');
+    $remnantInventory = $emptyInventory;
+    $remnantInventory['volumes'][] = ['project' => 'chatgpt', 'logicalName' => 'manager-data'];
+    $remnantInventory['networks'][] = ['project' => 'chatgpt', 'logicalName' => 'default'];
+    $remnant = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $remnantInventory);
+    $assert(($remnant['status'] ?? '') === 'ambiguous' && ($remnant['name'] ?? null) === null, 'matching named-resource remnants must block a silent empty-data fork');
+    $generatedRemnantInventory = $remnantInventory;
+    $generatedRemnantInventory['volumes'][0]['project'] = 'panelavo-site-example-test';
+    $generatedRemnantInventory['networks'][0]['project'] = 'panelavo-site-example-test';
+    $generatedRemnant = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $generatedRemnantInventory);
+    $assert(($generatedRemnant['status'] ?? '') === 'existing' && ($generatedRemnant['name'] ?? '') === 'panelavo-site-example-test', 'matching remnants already in the deterministic namespace must be reused safely');
+    $invalidInventory = $gatewayInventory; $invalidInventory['containers'][0]['project'] = '../invalid';
+    $invalid = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $invalidInventory);
+    $assert(($invalid['status'] ?? '') === 'unavailable' && ($invalid['name'] ?? null) === null, 'invalid site-linked project labels must fail closed');
+    foreach (['ChatGPT', ' chatgpt '] as $malformedProject) {
+        $malformedInventory = $gatewayInventory; $malformedInventory['containers'][0]['project'] = $malformedProject;
+        $malformed = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $malformedInventory);
+        $assert(($malformed['status'] ?? '') === 'unavailable' && ($malformed['name'] ?? null) === null,
+            'uppercase or whitespace-padded project labels must not be normalized into an adoptable identity');
+        $malformedRemnantInventory = $remnantInventory; $malformedRemnantInventory['volumes'][0]['project'] = $malformedProject;
+        $malformedRemnant = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $malformedRemnantInventory);
+        $assert(($malformedRemnant['status'] ?? '') === 'unavailable' && ($malformedRemnant['name'] ?? null) === null,
+            'malformed named-resource project labels must fail closed without normalization');
+    }
+    $unavailable = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig,
+        ['status' => 'unavailable', 'detail' => 'bounded inventory']);
+    $assert(($unavailable['status'] ?? '') === 'unavailable' && ($unavailable['name'] ?? null) === null, 'an unavailable or over-limit daemon inventory must fail closed');
+    $identity = ['user' => 'site-25000', 'uid' => 1009, 'gid' => 1010];
+    $runtime = '/run/user/1009';
+    $socket = $runtime . '/docker.sock';
+    $directoryStat = ['mode' => 0040700, 'uid' => 1009, 'gid' => 1010];
+    $socketStat = ['mode' => 0140660, 'uid' => 1009, 'gid' => 1010];
+    $assert(rootlessSocketStatReady($identity, $directoryStat, $socketStat, $runtime, $socket), 'the exact private site-user socket must pass filesystem checks');
+    $assert(!rootlessSocketStatReady(['user' => 'root', 'uid' => 0, 'gid' => 0], $directoryStat, $socketStat, '/run/user/0', '/run/user/0/docker.sock'), 'UID 0 must never qualify as a rootless site socket');
+    $assert(!rootlessSocketStatReady($identity, $directoryStat, ['mode' => 0140660, 'uid' => 1011, 'gid' => 1010], $runtime, $socket), 'a foreign-owned socket must be rejected');
+    $assert(rootlessSocketStatReady($identity, $directoryStat, ['mode' => 0141660, 'uid' => 1009, 'gid' => 625275], $runtime, $socket), 'a mapped rootless socket group is safe behind the exact site-owned 0700 parent');
+    $assert(!rootlessSocketStatReady($identity, ['mode' => 0040750, 'uid' => 1009, 'gid' => 625275], ['mode' => 0141660, 'uid' => 1009, 'gid' => 625275], $runtime, $socket), 'a mapped group must not gain traversal through the runtime directory');
+    $assert(!rootlessSocketStatReady($identity, $directoryStat, ['mode' => 0140666, 'uid' => 1009, 'gid' => 1010], $runtime, $socket), 'a world-accessible socket must be rejected');
+    $assert(!rootlessSocketStatReady($identity, ['mode' => 0040755, 'uid' => 1009, 'gid' => 1010], $socketStat, $runtime, $socket), 'a non-private runtime directory must be rejected');
+    $assert(!rootlessSocketStatReady($identity, $directoryStat, ['mode' => 0100660, 'uid' => 1009, 'gid' => 1010], $runtime, $socket), 'a regular file must not stand in for the Docker socket');
+    $assert(!rootlessSocketStatReady($identity, $directoryStat, $socketStat, '/run/user/1009-alias', $socket), 'an aliased runtime path must be rejected');
+    $assert(!rootlessSocketStatReady($identity, $directoryStat, $socketStat, $runtime, '/run/user/1009/docker-link'), 'an aliased socket path must be rejected');
+
+    $managerMount = ['type' => 'bind', 'source' => $socket, 'target' => '/var/run/docker.sock'];
+    $workerMount = ['type' => 'bind', 'source' => $socket, 'target' => '/var/run/docker.sock'];
+    $compose = ['services' => [
+        'worker' => ['restart' => 'unless-stopped', 'volumes' => [$workerMount]],
+        'manager' => ['restart' => 'unless-stopped', 'volumes' => [$managerMount]],
+    ]];
+    $mounts = rootlessSocketMounts($compose, $socket);
+    $assert(array_column($mounts, 'service') === ['manager', 'worker'], 'socket mounts must have a stable service order');
+    $reorderedMounts = rootlessSocketMounts(['services' => array_reverse($compose['services'], true)], $socket);
+    $assert($reorderedMounts === $mounts, 'socket mount ordering must not change the authorization request');
+    $binding = rootlessSocketBinding($identity, '25000', 'Site.Example.Test', '/srv/site', '/srv/site/compose.yaml', $mounts);
+    $digest = rootlessSocketDigest($binding);
+    $assert($digest === rootlessSocketDigest(rootlessSocketBinding($identity, '25000', 'site.example.test', '/srv/site', '/srv/site/compose.yaml', $reorderedMounts)), 'equivalent socket requests must have a stable digest');
+    foreach ([
+        rootlessSocketBinding(['user' => 'site-25000', 'uid' => 1011, 'gid' => 1010], '25000', 'site.example.test', '/srv/site', '/srv/site/compose.yaml', $mounts),
+        rootlessSocketBinding($identity, '25001', 'site.example.test', '/srv/site', '/srv/site/compose.yaml', $mounts),
+        rootlessSocketBinding($identity, '25000', 'other.example.test', '/srv/site', '/srv/site/compose.yaml', $mounts),
+        rootlessSocketBinding($identity, '25000', 'site.example.test', '/srv/other', '/srv/site/compose.yaml', $mounts),
+        rootlessSocketBinding($identity, '25000', 'site.example.test', '/srv/site', '/srv/site/other.yaml', $mounts),
+        rootlessSocketBinding($identity, '25000', 'site.example.test', '/srv/site', '/srv/site/compose.yaml', [['service' => 'other', 'source' => $socket, 'target' => '/var/run/docker.sock']]),
+        rootlessSocketBinding($identity, '25000', 'site.example.test', '/srv/site', '/srv/site/compose.yaml', [['service' => 'manager', 'source' => $socket, 'target' => '/run/docker.sock']]),
+    ] as $changedBinding) {
+        $assert($digest !== rootlessSocketDigest($changedBinding), 'identity, site, root, file, service, and target changes must invalidate the socket request');
+    }
+
+    $approved = ['authorized' => true, 'socket' => $socket, 'services' => ['manager', 'worker']];
+    $assert(composeSafetyScan($compose, '/srv/site', $approved)['safe'], 'the exact approved site-owned socket mounts must pass the host-safety scan');
+    foreach ([
+        ['services' => ['manager' => ['volumes' => [['type' => 'bind', 'source' => '/var/run/docker.sock', 'target' => '/var/run/docker.sock']]]]],
+        ['services' => ['manager' => ['volumes' => [['type' => 'bind', 'source' => '/run/user/1011/docker.sock', 'target' => '/var/run/docker.sock']]]]],
+        ['services' => ['manager' => ['volumes' => [['type' => 'bind', 'source' => '/run/user/1009/../1009/docker.sock', 'target' => '/var/run/docker.sock']]]]],
+        ['services' => ['manager' => ['volumes' => [['type' => 'bind', 'source' => $socket, 'target' => '/run/docker.sock']]]]],
+        ['services' => ['manager' => ['volumes' => [$managerMount, ['type' => 'bind', 'source' => '/etc', 'target' => '/host-etc']]]]],
+        ['services' => ['manager' => ['privileged' => true, 'volumes' => [$managerMount]]]],
+        ['services' => ['manager' => ['build' => ['context' => '/outside'], 'volumes' => [$managerMount]]]],
+        ['services' => ['manager' => ['volumes' => [$managerMount]]], 'configs' => ['host' => ['file' => '/etc/hosts']]],
+        ['services' => ['manager' => ['volumes' => [$managerMount]]], 'volumes' => ['escape' => ['driver_opts' => ['device' => '/etc']]]],
+    ] as $unsafeCompose) {
+        $assert(!composeSafetyScan($unsafeCompose, '/srv/site', $approved)['safe'], 'rootful, foreign, aliased, retargeted, or additionally unsafe Compose access must remain blocked');
+    }
     $temporary = sys_get_temp_dir() . '/panelavo-rootless-self-test-' . bin2hex(random_bytes(4));
     mkdir($temporary, 0700);
     file_put_contents($temporary . '/data', 'ok');
@@ -7048,6 +11231,18 @@ function runEndpointSelfTest(): never
     if (!isSafeEndpointAddress('[::1]:22001', 22001)) throw new RuntimeException('IPv6 loopback rejected.');
     foreach (['0.0.0.0:22001', '*:22001', '127.0.0.1:22002'] as $unsafe) {
         if (isSafeEndpointAddress($unsafe, 22001)) throw new RuntimeException('Unsafe endpoint address accepted.');
+    }
+    $owned = ['owned' => true, 'loopback' => true, 'reachable' => true, 'detail' => 'Healthy owned listener.'];
+    if (requestedPortConflict(24000, 34000, [24000, 34000], $owned) !== null) {
+        throw new RuntimeException('A healthy site-owned loopback target was rejected.');
+    }
+    $foreign = ['owned' => false, 'loopback' => true, 'reachable' => true, 'detail' => 'Foreign listener.'];
+    if (requestedPortConflict(24000, 34000, [24000, 34000], $foreign) !== 'Foreign listener.') {
+        throw new RuntimeException('A foreign reserved listener was accepted.');
+    }
+    if (requestedPortConflict(24000, 34000, [34000], null) !== null
+        || requestedPortConflict(34000, 34000, [34000], null) !== null) {
+        throw new RuntimeException('An available or unchanged port was rejected.');
     }
     echo "Project endpoint self-test passed.\n";
     exit(0);
@@ -8099,7 +12294,7 @@ function vpnStatus(): array
 
 function vpnManage(array $operation): array
 {
-    $lock = @fopen('/var/lock/panelavo-vpn.lock', 'c');
+    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-vpn.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) throw new VpnOperationException('OPERATION_BUSY', 'Another VPN change is already running.');
     try {
         $action = (string) ($operation['action'] ?? '');
@@ -8249,6 +12444,248 @@ function brokerDirectWrapperDenied(): bool
     return $result['code'] !== 0;
 }
 
+/**
+ * The installed bridge and its folder, checked as the sudo wrapper checks them:
+ * root-owned, not writable by group or others, no links. Returns an identity
+ * that changes when a new bridge is installed, or null when either is invalid.
+ */
+function brokerInstallationIdentity(string $bridge): ?string
+{
+    clearstatcache();
+    $folder = @lstat(dirname($bridge));
+    $file = @lstat($bridge);
+    if (!is_array($folder) || !is_array($file)
+        || ($folder['mode'] & 0170000) !== 0040000 || (int) $folder['uid'] !== 0 || (int) $folder['gid'] !== 0
+        || !in_array($folder['mode'] & 07777, [0755, 0555], true)
+        || ($file['mode'] & 0170000) !== 0100000 || (int) $file['uid'] !== 0 || (int) $file['gid'] !== 0
+        || !in_array($file['mode'] & 07777, [0644, 0444], true)) return null;
+    return implode(':', [$file['dev'], $file['ino'], $file['size'], $file['mtime'], $file['ctime']]);
+}
+
+/**
+ * Long-lived broker (panelavo-broker.service). Boots CloudPanel once, then
+ * forks one worker per connection, so every request starts from the same
+ * freshly booted state and nothing carries over between requests. Only root
+ * and the panel user can open its socket: the callers the sudo rule admits.
+ * It stops (and systemd starts it again) when the bridge or CloudPanel changes.
+ * Returns only in a worker, with the raw request and the booted kernel, for
+ * the normal broker path; the parent never returns.
+ */
+function runBrokerDaemon(): array
+{
+    if (!function_exists('pcntl_fork') || !function_exists('posix_geteuid') || posix_geteuid() !== 0
+        || getenv('PANELAVO_BROKER') !== '1' || __FILE__ !== PANELAVO_BROKER_INSTALLED_PATH) exit(77);
+    $identity = brokerInstallationIdentity(PANELAVO_BROKER_INSTALLED_PATH);
+    $user = (string) getenv('PANELAVO_PANEL_USER');
+    $account = preg_match('/^[a-z_][a-z0-9_-]{0,31}$/', $user) === 1 ? posix_getpwnam($user) : false;
+    if ($identity === null || !is_array($account) || (int) $account['uid'] < 1) exit(78);
+    // The sudo wrapper passes its caller's identity; here it is the panel user.
+    putenv('PANELAVO_CALLER_UID=' . (int) $account['uid']);
+    putenv('PANELAVO_CALLER_GID=' . (int) $account['gid']);
+    require CLOUDPANEL_ROOT . '/vendor/autoload.php';
+    (new Dotenv())->bootEnv(CLOUDPANEL_ROOT . '/.env');
+    $kernel = new Kernel($_SERVER['APP_ENV'] ?? 'prod', false);
+    $kernel->boot();
+    $doctrine = $kernel->getContainer()->get('doctrine');
+    try {
+        $doctrine->getManager()->getMetadataFactory()->getAllMetadata();
+    } catch (Throwable) {
+        // Workers then load entity metadata on demand.
+    }
+    // Workers open their own database connections: never share one across fork().
+    foreach ($doctrine->getConnections() as $connection) $connection->close();
+    $setfacl = findSiteTool('/root', 'setfacl', true);
+    $server = $setfacl === null ? null
+        : brokerDaemonListen(PANELAVO_BROKER_SOCKET, [$setfacl, '-m', 'u:' . (int) $account['uid'] . ':rw']);
+    if ($server === null) exit(71);
+    // Restart after a CloudPanel update too, so workers never mix the loaded
+    // code with newly installed files.
+    $cloudPanel = static function (): string {
+        $stat = @stat(CLOUDPANEL_ROOT . '/vendor/composer/installed.json');
+        return is_array($stat) ? implode(':', [$stat['ino'], $stat['size'], $stat['mtime']]) : '-';
+    };
+    $cloudPanelVersion = $cloudPanel();
+    return brokerDaemonServe($server, PANELAVO_BROKER_SOCKET, PANELAVO_BROKER_WORKERS,
+        static fn(): bool => brokerInstallationIdentity(PANELAVO_BROKER_INSTALLED_PATH) === $identity
+            && $cloudPanel() === $cloudPanelVersion, $kernel);
+}
+
+/**
+ * Listens on a socket created private to its owner (mode 0600) in a folder
+ * that owner holds and nobody else can write, then runs $grant (an ACL
+ * command) on it.
+ */
+function brokerDaemonListen(string $socket, ?array $grant)
+{
+    $folder = @lstat(dirname($socket));
+    if (!is_array($folder) || ($folder['mode'] & 0170000) !== 0040000 || (int) $folder['uid'] !== posix_geteuid()
+        || ($folder['mode'] & 0022) !== 0) return null;
+    if (file_exists($socket) || is_link($socket)) @unlink($socket);
+    $previous = umask(0177);
+    $server = @stream_socket_server('unix://' . $socket, $errorCode, $errorMessage);
+    umask($previous);
+    if ($server === false) return null;
+    if ($grant !== null && resourceCommand(array_merge($grant, [$socket]), 5)['code'] !== 0) {
+        fclose($server);
+        @unlink($socket);
+        return null;
+    }
+    return $server;
+}
+
+/**
+ * Accepts connections and forks a worker for each, at most $limit at a time.
+ * Returns in a worker: [request, kernel]. The parent stops on SIGTERM, SIGINT
+ * or SIGHUP, or once $current() reports a new installation, then removes its
+ * socket and exits; running workers finish their requests.
+ */
+function brokerDaemonServe($server, string $socket, int $limit, callable $current, $kernel): array
+{
+    $stop = false;
+    foreach ([SIGTERM, SIGINT, SIGHUP] as $signal) {
+        pcntl_signal($signal, static function () use (&$stop): void { $stop = true; });
+    }
+    $listening = @stat($socket);
+    $workers = [];
+    while (true) {
+        pcntl_signal_dispatch();
+        while (($pid = pcntl_waitpid(-1, $status, WNOHANG)) > 0) unset($workers[$pid]);
+        if ($stop || !$current()) break;
+        if (count($workers) >= $limit) {
+            usleep(20000);
+            continue;
+        }
+        $connection = @stream_socket_accept($server, 1.0);
+        if ($connection === false) continue;
+        $pid = pcntl_fork();
+        if ($pid === 0) return brokerDaemonWorker($server, $connection, $kernel);
+        fclose($connection);
+        if ($pid > 0) $workers[$pid] = true;
+    }
+    fclose($server);
+    $now = @stat($socket);
+    if (is_array($listening) && is_array($now) && $now['ino'] === $listening['ino']) @unlink($socket);
+    exit(0);
+}
+
+/** A forked worker: reads its request and sends everything it prints to the connection. */
+function brokerDaemonWorker($server, $connection, $kernel): array
+{
+    fclose($server);
+    foreach ([SIGTERM, SIGINT, SIGHUP] as $signal) pcntl_signal($signal, SIG_DFL);
+    // A worker holds a slot until it exits: end one that runs too long.
+    pcntl_alarm(PANELAVO_BROKER_WORKER_SECONDS);
+    // Workers must not share the parent's random state.
+    mt_srand(random_int(0, PHP_INT_MAX));
+    stream_set_timeout($connection, PANELAVO_BROKER_READ_SECONDS);
+    $request = '';
+    while (strlen($request) <= PANELAVO_BROKER_MAX_INPUT_BYTES && !feof($connection)) {
+        $chunk = fread($connection, 1048576);
+        if (!is_string($chunk) || ($chunk === '' && (stream_get_meta_data($connection)['timed_out'] ?? false))) break;
+        $request .= $chunk;
+    }
+    define('PANELAVO_BROKER_WORKER', true);
+    ob_start(static function (string $buffer) use ($connection): string {
+        while ($buffer !== '') {
+            $written = @fwrite($connection, $buffer);
+            if (!is_int($written) || $written < 1) break;
+            $buffer = substr($buffer, $written);
+        }
+        return '';
+    }, 65536);
+    return [$request, $kernel];
+}
+
+/** Runs the long-lived broker loop on a private temporary socket. */
+function runBrokerDaemonSelfTest(): never
+{
+    if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
+        echo "Long-lived broker self-test skipped: pcntl and posix are not available.\n";
+        exit(0);
+    }
+    pcntl_alarm(60);
+    $folder = sys_get_temp_dir() . '/panelavo-broker-test-' . bin2hex(random_bytes(6));
+    $socket = $folder . '/broker.sock';
+    $flag = $folder . '/installed';
+    // A daemon left behind exits within a second once this process is gone.
+    $fail = static function (string $step) use ($folder, $socket, $flag): never {
+        @unlink($socket);
+        @unlink($flag);
+        @rmdir($folder);
+        fwrite(STDERR, 'Long-lived broker self-test failed: ' . $step . PHP_EOL);
+        exit(1);
+    };
+    if (!@mkdir($folder, 0700)) $fail('temporary folder');
+    $start = static function () use ($socket, $flag, $fail): int {
+        $server = brokerDaemonListen($socket, null);
+        if ($server === null || (fileperms($socket) & 0777) !== 0600) $fail('listen');
+        $tester = getmypid();
+        $daemon = pcntl_fork();
+        if ($daemon === -1) $fail('fork');
+        if ($daemon === 0) {
+            [$request] = brokerDaemonServe($server, $socket, 2,
+                static fn(): bool => !file_exists($flag) && posix_getppid() === $tester, null);
+            // A worker: answer as the broker path would.
+            $input = json_decode((string) $request, true);
+            if (!is_array($input)) respond(['ok' => false, 'code' => 'INVALID_REQUEST'], 2);
+            usleep((int) ($input['sleepMs'] ?? 0) * 1000);
+            respond(['ok' => true, 'data' => ['echo' => $input['echo'] ?? null, 'pid' => getmypid()]], (int) ($input['status'] ?? 0));
+        }
+        fclose($server);
+        return $daemon;
+    };
+    $send = static function (string $payload) use ($socket, $fail) {
+        $client = @stream_socket_client('unix://' . $socket, $errorCode, $errorMessage, 5);
+        if ($client === false) $fail('connect');
+        stream_set_timeout($client, 20);
+        fwrite($client, $payload);
+        stream_socket_shutdown($client, STREAM_SHUT_WR);
+        return $client;
+    };
+    $reply = static function ($client) use ($fail): array {
+        $output = (string) stream_get_contents($client);
+        fclose($client);
+        if (preg_match('/\A(\{.*\})\nPANELAVO_EXIT (\d+)\n\z/s', $output, $match) !== 1) $fail('reply framing');
+        return [json_decode($match[1], true), (int) $match[2]];
+    };
+    $daemon = $start();
+    [$value, $status] = $reply($send('{"echo":"hello"}'));
+    if ($status !== 0 || ($value['data']['echo'] ?? null) !== 'hello') $fail('plain request');
+    [$value, $status] = $reply($send('{"status":2}'));
+    if ($status !== 2 || ($value['ok'] ?? null) !== true) $fail('exit status');
+    [$value, $status] = $reply($send('not json'));
+    if ($status !== 2 || ($value['code'] ?? null) !== 'INVALID_REQUEST') $fail('invalid request');
+    $large = str_repeat('panelavo', 40000);
+    [$value, $status] = $reply($send((string) json_encode(['echo' => $large])));
+    if ($status !== 0 || ($value['data']['echo'] ?? null) !== $large) $fail('large reply');
+    // Three slow requests on two workers: the third waits for a free worker.
+    $began = microtime(true);
+    $clients = [];
+    for ($index = 0; $index < 3; $index++) $clients[] = $send('{"sleepMs":300}');
+    $pids = [];
+    foreach ($clients as $client) {
+        [$value, $status] = $reply($client);
+        if ($status !== 0) $fail('concurrent request');
+        $pids[] = $value['data']['pid'] ?? 0;
+    }
+    if (count(array_unique($pids)) !== 3 || microtime(true) - $began < 0.55) $fail('worker limit');
+    // A new installation stops the daemon, which removes its socket.
+    touch($flag);
+    pcntl_waitpid($daemon, $exit);
+    if (!pcntl_wifexited($exit) || pcntl_wexitstatus($exit) !== 0 || file_exists($socket)) $fail('stop on a new installation');
+    unlink($flag);
+    $daemon = $start();
+    // One answered request shows the daemon is serving, with its handlers set.
+    [$value] = $reply($send('{"echo":"ready"}'));
+    if (($value['data']['echo'] ?? null) !== 'ready') $fail('restart');
+    posix_kill($daemon, SIGTERM);
+    pcntl_waitpid($daemon, $exit);
+    if (!pcntl_wifexited($exit) || pcntl_wexitstatus($exit) !== 0 || file_exists($socket)) $fail('stop on SIGTERM');
+    rmdir($folder);
+    echo "Long-lived broker self-test passed.\n";
+    exit(0);
+}
+
 // Fixed root-only systemd lifecycle hook. Never accepts a command or host path.
 if (($argv[1] ?? '') === '--vpn-docker-firewall') {
     if (!function_exists('posix_geteuid') || posix_geteuid() !== 0 || count($argv) !== 3
@@ -8260,11 +12697,19 @@ if (($argv[1] ?? '') === '--vpn-docker-firewall') {
 }
 if (($argv[1] ?? '') === '--self-test-ports') runComposePortSelfTest();
 if (($argv[1] ?? '') === '--self-test-scaffold') runFreshSiteScaffoldSelfTest();
+if (($argv[1] ?? '') === '--self-test-git') runGitBrokerSelfTest((string) ($argv[2] ?? ''));
 if (($argv[1] ?? '') === '--self-test-env') runEnvSelfTest();
+if (($argv[1] ?? '') === '--self-test-logs') runSiteLogsSelfTest();
+if (($argv[1] ?? '') === '--self-test-cron') runCronSelfTest();
+if (($argv[1] ?? '') === '--self-test-dump-signing') runDumpSigningSelfTest();
 if (($argv[1] ?? '') === '--self-test-rootless') runRootlessSelfTest();
 if (($argv[1] ?? '') === '--self-test-datastore') runDatastoreSelfTest();
+if (($argv[1] ?? '') === '--self-test-backups') runBackupSelfTest();
 if (($argv[1] ?? '') === '--self-test-endpoints') runEndpointSelfTest();
 if (($argv[1] ?? '') === '--self-test-vpn') runVpnSelfTest();
+if (($argv[1] ?? '') === '--self-test-account-ssh') runAccountSshSelfTest();
+if (($argv[1] ?? '') === '--self-test-operations') runDurableOperationSelfTest();
+if (($argv[1] ?? '') === '--self-test-daemon') runBrokerDaemonSelfTest();
 if (($argv[1] ?? '') === '--self-test-php-port') {
     foreach ([[[19001, 19000], 19002], [[20000, 20001], 20002], [[], null], [[65535], null], [['20000'], null]] as [$ports, $expected]) {
         if (nextPhpCreationPort($ports) !== $expected) throw new RuntimeException('PHP port allocation self-test failed.');
@@ -8273,8 +12718,11 @@ if (($argv[1] ?? '') === '--self-test-php-port') {
     exit(0);
 }
 
+// The long-lived broker returns here only in a forked worker, with its request.
+[$brokerWorkerRequest, $brokerWorkerKernel] = ($argv[1] ?? '') === '--daemon' ? runBrokerDaemon() : [null, null];
+
 try {
-    $encodedInput = stream_get_contents(STDIN, PANELAVO_BROKER_MAX_INPUT_BYTES + 1);
+    $encodedInput = $brokerWorkerRequest ?? stream_get_contents(STDIN, PANELAVO_BROKER_MAX_INPUT_BYTES + 1);
     if (!is_string($encodedInput) || strlen($encodedInput) > PANELAVO_BROKER_MAX_INPUT_BYTES) {
         respond(['ok' => false, 'code' => 'INVALID_REQUEST'], 2);
     }
@@ -8292,21 +12740,28 @@ try {
             'broker' => 'panelavo',
             'protocolVersion' => PANELAVO_BROKER_PROTOCOL_VERSION,
             'privileged' => true,
+            'longLived' => defined('PANELAVO_BROKER_WORKER'),
             'directClpctlDenied' => brokerDirectWrapperDenied(),
             'cloudPanelAvailable' => is_readable(CLOUDPANEL_ROOT . '/vendor/autoload.php')
                 && is_executable('/usr/bin/clpctl'),
             'databaseGatewayReady' => databaseGatewayReady($state) && databaseGatewayServiceReady(),
+            'cloudSshAvailable' => is_dir(dirname(PANELAVO_CLOUD_SSH_KEYS))
+                && is_executable(PANELAVO_CLOUD_SSH_GATE)
+                && is_file('/etc/ssh/ssh_host_ed25519_key.pub'),
         ]]);
     }
 } catch (Throwable) {
     respond(['ok' => false, 'code' => 'INVALID_REQUEST'], 2);
 }
 
-require CLOUDPANEL_ROOT . '/vendor/autoload.php';
-(new Dotenv())->bootEnv(CLOUDPANEL_ROOT . '/.env');
+if ($brokerWorkerKernel === null) {
+    require CLOUDPANEL_ROOT . '/vendor/autoload.php';
+    (new Dotenv())->bootEnv(CLOUDPANEL_ROOT . '/.env');
+}
 
 try {
-    $kernel = new Kernel($_SERVER['APP_ENV'] ?? 'prod', false);
+    // A long-lived broker worker reuses the kernel booted before fork().
+    $kernel = $brokerWorkerKernel ?? new Kernel($_SERVER['APP_ENV'] ?? 'prod', false);
     $kernel->boot();
     $manager = $kernel->getContainer()->get('doctrine')->getManager();
     if (($input['action'] ?? '') === 'backup-staging') {
@@ -8317,7 +12772,7 @@ try {
         $site = $manager->getRepository(Site::class)->findOneBy(['domainName' => $domain]);
         if (!$site instanceof Site) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
         ensureSiteProjectAccess($site);
-        $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+        $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
         if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
         $id = (string) ($input['id'] ?? '');
         if (($input['action'] ?? '') === 'stage-backup') {
@@ -8332,16 +12787,31 @@ try {
         if (!$site instanceof Site) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
         $retention = $input['retention'] ?? null;
         if (!is_int($retention) || $retention < 1 || $retention > 100) invalidBrokerRequest();
+        $slot = (string) ($input['slot'] ?? '');
+        if (preg_match('/^\d{4}-\d{2}-\d{2}(?:-w[0-6])?$/', $slot) !== 1) invalidBrokerRequest();
         ensureSiteProjectAccess($site);
-        $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+        $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
         if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
+        $note = 'Scheduled backup ' . $slot;
+        $existing = reusableScheduledBackup(
+            backupSnapshots($site),
+            $note,
+            'htdocs/' . configuredSiteRootDirectory($site),
+            siteDatabaseNames($site),
+            static fn(string $snapshot, array $manifest): array => validateBackupPayloads($site, $snapshot, $manifest),
+        );
+        if ($existing !== null) respond(['ok' => true, 'data' => [
+            'backupId' => $existing,
+            'reused' => true,
+        ]]);
         $section = createBackup($site, [
             'files' => true,
             'retention' => $retention,
-            'note' => 'Scheduled backup',
+            'note' => $note,
         ]);
         respond(['ok' => true, 'data' => [
-            'backupId' => $section['items'][0]['id'] ?? null,
+            'backupId' => $section['createdBackupId'] ?? null,
+            'reused' => false,
         ]]);
     }
     if (($input['action'] ?? '') === 'database-gateway-reconcile') {
@@ -8373,7 +12843,18 @@ try {
         respond(['ok' => false, 'code' => 'INVALID_CREDENTIALS']);
     }
 
+    $durableActions = ['manage-section', 'site-release', 'site-recovery', 'site-datastore'];
+    if (in_array((string) ($input['action'] ?? ''), $durableActions, true) && array_key_exists('operationId', $input)) {
+        $durableSite = requireSiteWriter($manager, $user, brokerDomainValue($input['domain'] ?? null), !empty($input['panelAdmin']));
+        startDurableOperation($durableSite, $user, strtolower((string) $input['operationId']), durableOperationDigest($input));
+    }
+
     switch ($input['action'] ?? '') {
+        case 'operation-status':
+            $site = requireSiteWriter($manager, $user, brokerDomainValue($input['domain'] ?? null), !empty($input['panelAdmin']));
+            if (array_key_exists('expectedSiteId', $input) && !hash_equals((string) $site->getId(), (string) $input['expectedSiteId'])) invalidBrokerRequest();
+            respond(['ok' => true, 'data' => durableOperationStatus($site, $user, strtolower((string) ($input['operationId'] ?? '')))]);
+
         case 'login':
             if (!password_verify((string) ($input['password'] ?? ''), $user->getPassword())) {
                 respond(['ok' => false, 'code' => 'INVALID_CREDENTIALS']);
@@ -8459,18 +12940,23 @@ try {
             $siteDomains = [];
             foreach ($sites as $domain) $siteDomains[] = brokerDomainValue($domain);
             if ($role === 'user' && !$siteDomains) invalidBrokerRequest();
-            finishClpctl(runClpctl([
+            // Command lines are readable by every local user, so clpctl gets a
+            // random throwaway password and the real one is stored afterwards.
+            $addResult = runClpctl([
                 'user:add',
                 '--userName=' . $targetUsername,
                 '--email=' . $email,
                 '--firstName=' . $firstName,
                 '--lastName=' . $lastName,
-                '--password=' . $password,
+                '--password=' . strongRandomPassword(),
                 '--role=' . $role,
                 '--sites=' . implode(',', array_values(array_unique($siteDomains))),
                 '--timezone=' . $timezone,
                 '--status=1',
-            ]));
+            ]);
+            if ($addResult['code'] !== 0) finishClpctl($addResult);
+            setPanelUserPassword($manager, $targetUsername, $password);
+            finishClpctl($addResult);
 
         case 'clpctl-user-reset-password':
             $targetUsername = strtolower(brokerString($input, 'targetUsername', 2, 64, '/^[A-Za-z0-9._-]+$/'));
@@ -8479,11 +12965,8 @@ try {
                 && !($selfService && strtolower((string) $user->getUserName()) === $targetUsername)) {
                 respond(['ok' => false, 'code' => 'FORBIDDEN']);
             }
-            finishClpctl(runClpctl([
-                'user:reset:password',
-                '--userName=' . $targetUsername,
-                '--password=' . brokerPassword($input['password'] ?? null),
-            ]));
+            setPanelUserPassword($manager, $targetUsername, brokerPassword($input['password'] ?? null));
+            respond(['ok' => true]);
 
         case 'clpctl-user-delete':
             if ($user->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);
@@ -8510,7 +12993,7 @@ try {
             if (!in_array($user->getRole(), [User::ROLE_ADMIN, User::ROLE_SITE_MANAGER], true) && !$panelAdmin) {
                 respond(['ok' => false, 'code' => 'FORBIDDEN']);
             }
-            $creationLock = fopen('/var/lock/panelavo-site-create.lock', 'c');
+            $creationLock = fopen(panelavoRuntimeDir() . '/panelavo-site-create.lock', 'c');
             if (!$creationLock || !flock($creationLock, LOCK_EX | LOCK_NB)) {
                 respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
             }
@@ -8552,8 +13035,11 @@ try {
                 'site:add:' . $type,
                 '--domainName=' . $domain,
                 '--siteUser=' . $siteUser,
-                '--siteUserPassword=' . brokerPassword($siteInput['siteUserPassword'] ?? null),
+                // A throwaway on the command line; the real password is set
+                // with chpasswd on standard input once the user exists.
+                '--siteUserPassword=' . strongRandomPassword(),
             ];
+            $siteUserPassword = brokerPassword($siteInput['siteUserPassword'] ?? null);
             if ($type === 'php') {
                 $template = $siteInput['vhostTemplate'] ?? null;
                 if (!is_string($template) || preg_match('/^[A-Za-z0-9 ._-]{1,100}$/', $template) !== 1) invalidBrokerRequest();
@@ -8584,8 +13070,11 @@ try {
             if (!$createdSite instanceof Site) {
                 respond(['ok' => false, 'code' => 'CLPCTL_FAILED', 'message' => 'The created website record could not be loaded.']);
             }
-            if ($createdSite->getType() === Site::TYPE_PHP) captureFreshSiteScaffold($createdSite);
-            respond(['ok' => true, 'site' => publicSite($createdSite)]);
+            $passwordSet = setUnixPassword((string) $createdSite->getUser(), $siteUserPassword);
+            captureFreshSiteScaffold($createdSite);
+            respond(['ok' => true, 'site' => publicSite($createdSite)] + ($passwordSet ? [] : [
+                'warning' => 'The website was created, but its site user password could not be set. Set a new one from SSH/FTP.',
+            ]));
 
         case 'clpctl-site-delete':
             $domain = brokerDomainValue($input['domain'] ?? null);
@@ -8609,13 +13098,32 @@ try {
             requireSiteWriter($manager, $user, $domain, ($input['panelAdmin'] ?? false) === true);
             $databaseName = brokerString($input, 'databaseName', 2, 50, '/^[A-Za-z][A-Za-z0-9-]+$/');
             $databaseUsername = brokerString($input, 'databaseUsername', 2, 50, '/^[A-Za-z][A-Za-z0-9-]+$/');
-            finishClpctl(runClpctl([
+            $databasePassword = brokerPassword($input['password'] ?? null);
+            $throwaway = strongRandomPassword();
+            $dbResult = runClpctl([
                 'db:add',
                 '--domainName=' . $domain,
                 '--databaseName=' . $databaseName,
                 '--databaseUserName=' . $databaseUsername,
-                '--databaseUserPassword=' . brokerPassword($input['password'] ?? null),
-            ]));
+                '--databaseUserPassword=' . $throwaway,
+            ]);
+            if ($dbResult['code'] !== 0) finishClpctl($dbResult);
+            // The real password never appears on a command line.
+            $manager->clear();
+            $createdDatabase = databaseGatewayDatabase(requireSiteWriter($manager, $user, $domain, ($input['panelAdmin'] ?? false) === true), $databaseName);
+            $databaseAccount = null;
+            foreach ($createdDatabase ? $createdDatabase->getUsers()->toArray() : [] as $candidate) {
+                if ((string) $candidate->getUserName() === $databaseUsername) $databaseAccount = $candidate;
+            }
+            if (!$createdDatabase || !$databaseAccount) {
+                respond(['ok' => false, 'code' => 'CLPCTL_FAILED', 'message' => 'The database was created, but its user could not be loaded to set the password. Rotate the password from Databases.']);
+            }
+            try {
+                setDatabaseUserPassword($manager, $createdDatabase, $databaseAccount, $databasePassword, $throwaway);
+            } catch (Throwable $error) {
+                respond(['ok' => false, 'code' => 'CLPCTL_FAILED', 'message' => 'The database was created, but its password could not be set: ' . $error->getMessage() . ' Rotate the password from Databases.']);
+            }
+            finishClpctl($dbResult);
 
         case 'clpctl-db-delete':
             $domain = brokerDomainValue($input['domain'] ?? null);
@@ -8627,6 +13135,19 @@ try {
             $endpoint = $database ? ($gatewayState['endpoints'][(string) $database->getId()] ?? null) : null;
             if ($database && is_array($endpoint)) revokeDatabaseGatewayEndpoint($manager, $database, $endpoint, $gatewayState);
             finishClpctl(runClpctl(['db:delete', '--databaseName=' . $databaseName, '--force']));
+
+        case 'database-tools':
+            $site = requireSiteWriter($manager, $user, brokerDomainValue($input['domain'] ?? null), ($input['panelAdmin'] ?? false) === true);
+            $operation = $input['operation'] ?? null;
+            if (!is_array($operation) || count($operation) > 6) invalidBrokerRequest();
+            try {
+                $toolAction = (string) ($operation['action'] ?? '');
+                if ($toolAction === 'rotate-password') respond(['ok' => true, 'data' => rotateDatabaseUserPassword($manager, $site, $operation)]);
+                if ($toolAction === 'import') respond(['ok' => true, 'data' => importDatabaseDump($site, $operation)]);
+            } catch (RuntimeException $error) {
+                respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => $error->getMessage()]);
+            }
+            invalidBrokerRequest();
 
         case 'database-gateway':
             $domain = brokerDomainValue($input['domain'] ?? null);
@@ -8678,30 +13199,29 @@ try {
             }
             $signonDir = $managerHome . '/.pma-signon';
             if (is_link($signonDir)) respond(['ok' => false, 'code' => 'BROKER_INTEGRITY_FAILED'], 1);
-            if (!is_dir($signonDir)) {
-                if (!mkdir($signonDir, 0700)) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The sign-on directory could not be created.']);
-                chown($signonDir, $managerUser);
-                chgrp($signonDir, $managerUser);
-            }
-            foreach (glob($signonDir . '/*.json') ?: [] as $stale) {
-                if (is_link($stale)) continue;
-                $staleData = json_decode((string) @file_get_contents($stale), true);
-                if (!is_array($staleData) || (int) ($staleData['expires'] ?? 0) < time()) @unlink($stale);
-            }
             $signonToken = bin2hex(random_bytes(32));
-            $tokenFile = $signonDir . '/' . $signonToken . '.json';
             $tokenPayload = json_encode([
                 'user' => (string) $databaseUser->getUserName(),
                 'password' => $databasePassword,
                 'db' => $databaseName,
                 'expires' => time() + 60,
             ]);
-            if (@file_put_contents($tokenFile, $tokenPayload) === false) {
+            // The manager site's user creates its sign-on folder, clears expired
+            // tokens and writes the new one (passed on stdin), so root never
+            // touches that home.
+            $signonScript = 'umask(077); [$d, $f] = [$argv[1], $argv[1] . "/" . $argv[2] . ".json"];'
+                . 'if (is_link($d) || (!is_dir($d) && !@mkdir($d, 0700))) exit(1);'
+                . 'foreach (glob($d . "/*.json") ?: [] as $s) { if (is_link($s)) continue;'
+                . ' $x = json_decode((string) @file_get_contents($s), true);'
+                . ' if (!is_array($x) || (int) ($x["expires"] ?? 0) < time()) @unlink($s); }'
+                . '$o = @fopen($f, "x"); if (!$o) exit(1);'
+                . '$ok = stream_copy_to_stream(STDIN, $o) !== false; fclose($o);'
+                . 'if (!$ok || !@chmod($f, 0600)) { @unlink($f); exit(1); }';
+            $managerRealHome = realSiteDirectory($managerSite);
+            if (!is_string($tokenPayload) || !$managerRealHome
+                || runSiteCommand($managerSite, [PHP_BINARY, '-n', '-r', $signonScript, '--', $signonDir, $signonToken], 30, false, [], $managerRealHome, $tokenPayload)['code'] !== 0) {
                 respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The sign-on token could not be written.']);
             }
-            chmod($tokenFile, 0600);
-            chown($tokenFile, $managerUser);
-            chgrp($tokenFile, $managerUser);
             respond(['ok' => true, 'data' => ['token' => $signonToken, 'db' => $databaseName]]);
 
         case 'clpctl-cert-install':
@@ -8772,6 +13292,12 @@ try {
             if (!is_array($operation) || count($operation) > 6) invalidBrokerRequest();
             respond(['ok' => true, 'data' => vpnManage($operation)]);
 
+        case 'account-ssh':
+            if ($user->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);
+            $operation = $input['operation'] ?? null;
+            if (!is_array($operation) || count($operation) > 8) invalidBrokerRequest();
+            respond(['ok' => true, 'data' => mutateAccountSshKey($user, $operation)]);
+
         case 'site':
             $site = authorizedSite(
                 $manager,
@@ -8783,59 +13309,15 @@ try {
 
         case 'site-section':
             $site = authorizedSite($manager, $user, (string) ($input['domain'] ?? ''));
-            ensureSiteProjectAccess($site);
-            $section = (string) ($input['section'] ?? '');
-            $data = match ($section) {
-                'vhost' => ['content' => @file_get_contents('/etc/nginx/sites-enabled/' . $site->getDomainName() . '.conf') ?: ''],
-                'databases' => databaseGatewaySection($site),
-                // Certificate::TYPE_SELF_SIGNED = 1, TYPE_LETS_ENCRYPT = 2,
-                // TYPE_IMPORTED = 3 — exported as semantic strings so no
-                // consumer ever has to guess the numeric mapping again.
-                'certificates' => ['items' => array_map(fn($cert) => [
-                    'id' => (string) $cert->getId(),
-                    'type' => match ((int) $cert->getType()) {
-                        1 => 'self-signed',
-                        2 => 'lets-encrypt',
-                        3 => 'imported',
-                        default => (string) $cert->getType(),
-                    },
-                    'domains' => $cert->getDomains(),
-                    'expiresAt' => $cert->getExpiresAt()?->format(DATE_ATOM),
-                    'default' => $cert->getDefaultCertificate(),
-                ], $site->getCertificates()->toArray())],
-                'security' => [
-                    'blockedIps' => array_map(fn($item) => $item->getIp(), $site->getBlockedIps()->toArray()),
-                    'blockedBots' => array_map(fn($item) => $item->getName(), $site->getBlockedBots()->toArray()),
-                    'basicAuth' => $site->getBasicAuth() ? [
-                        'active' => $site->getBasicAuth()->getIsActive(),
-                        'username' => $site->getBasicAuth()->getUserName(),
-                    ] : null,
-                    'cloudflareOnly' => $site->allowTrafficFromCloudflareOnly(),
-                ],
-                'users' => [
-                    'primary' => $site->getUser(),
-                    'ssh' => array_map(fn($item) => $item->getUserName(), $site->getSshUsers()->toArray()),
-                    'ftp' => array_map(fn($item) => ['username' => $item->getUserName(), 'home' => $item->getHomeDirectory()], $site->getFtpUsers()->toArray()),
-                    'keyPair' => siteKeyPair($site),
-                ],
-                'file-manager' => fileManagerListing($site, null),
-                'git' => gitSection($site),
-                'actions' => actionsSection($site, $user),
-                'env' => envSection($site),
-                'backups' => backupsSection($site),
-                'terminal' => [
-                    'user' => $site->getUser(),
-                    'home' => '/home/' . $site->getUser(),
-                    'root' => siteRootPath($site),
-                ],
-                'cron-jobs' => ['sitePath' => siteRootPath($site), 'items' => array_map(fn($item) => ['id' => (string) $item->getId(), 'schedule' => $item->getSchedule(), 'command' => $item->getCommand(), 'expression' => $item->getCrontabExpression()], $site->getCronJobs()->toArray())],
-                'logs' => (function () use ($site) {
-                    $base = '/home/' . $site->getUser() . '/logs';
-                    $files = array_merge(glob($base . '/*') ?: [], glob($base . '/*/*') ?: []);
-                    return ['path' => $base, 'items' => array_values(array_map(fn($file) => substr($file, strlen($base) + 1), array_filter($files, 'is_file')))];
-                })(),
-                default => ['site' => publicSite($site)],
-            };
+            $sections = requestedSiteSections($input);
+            if (array_intersect($sections, SITE_SECTIONS_READING_PROJECT_TREE) !== []) ensureSiteProjectAccess($site);
+            if (!array_key_exists('sections', $input)) {
+                respond(['ok' => true, 'data' => siteSectionData($site, $user, $sections[0])]);
+            }
+            // One broker launch serves several sections; any failing section
+            // fails the whole request, as parallel single reads did.
+            $data = [];
+            foreach ($sections as $section) $data[$section] = siteSectionData($site, $user, $section);
             respond(['ok' => true, 'data' => $data]);
 
         case 'manage-section':
@@ -8848,14 +13330,26 @@ try {
             $operation = $input['operation'] ?? [];
             $action = (string) ($operation['action'] ?? '');
             $model = $updater = null;
-            if (!in_array($section, ['file-manager', 'logs', 'git', 'actions', 'env', 'terminal', 'backups'], true) && !($section === 'users' && $action === 'generate-keypair')) {
+            if (!in_array($section, ['file-manager', 'logs', 'git', 'actions', 'env', 'terminal', 'backups', 'cloud-ssh'], true) && !($section === 'users' && $action === 'generate-keypair')) {
                 [$model, $updater] = siteModel($site);
             }
 
-            if ($section === 'git') {
+            if ($section === 'cloud-ssh') {
+                respond(['ok' => true, 'data' => mutateCloudSshKey($site, $user, $operation)]);
+            } elseif ($section === 'git') {
                 $ref = (string) ($operation['branch'] ?? '');
                 if ($ref !== '') validateDeploymentBranch($site, $ref);
                 if ($action !== 'diff') $gitLock = deploymentSiteLock($site);
+                $repositoryExists = is_dir(siteRootPath($site) . '/.git') || is_file(siteRootPath($site) . '/.git');
+                $activeGitState = $repositoryExists ? gitOperationState($site) : ['operation' => null, 'conflictedFiles' => []];
+                if ($activeGitState['operation'] !== null
+                    && !in_array($action, ['fetch', 'diff', 'resolve-conflict', 'continue', 'abort'], true)) {
+                    respond([
+                        'ok' => false,
+                        'code' => 'GIT_CONFLICT',
+                        'message' => 'Finish or abort the active ' . $activeGitState['operation'] . ' before making another Git change.',
+                    ]);
+                }
                 if ($action === 'clone') {
                     $url = trim((string) ($operation['url'] ?? '')); if (!preg_match('#^(https://|git@)[^\s]+$#', $url)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                     // Clone into Panelavo's configured application root,
@@ -8863,19 +13357,35 @@ try {
                     // The CloudPanel serving root may be a child such as public/.
                     $rootPath = siteRootPath($site);
                     if (!is_dir($rootPath)) {
-                        if (!mkdir($rootPath, 0755, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                        chown($rootPath, $site->getUser()); chgrp($rootPath, $site->getUser());
+                        // Created as the site user: root never makes folders in a site home.
+                        $home = realSiteDirectory($site);
+                        $made = $home ? runSiteCommand($site, ['/usr/bin/mkdir', '-p', '-m', '0755', '--', $rootPath], 60, false, [], $home) : null;
+                        if (!$made || $made['code'] !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                     }
                     $root = realpath($rootPath);
-                    $entries = $root ? array_values(array_diff(scandir($root) ?: [], ['.', '..'])) : [];
-                    $contentEntries = array_values(array_diff($entries, ['.well-known']));
-                    if (!$root
-                        || (in_array('.well-known', $entries, true)
-                            && (is_link($root . '/.well-known') || !is_dir($root . '/.well-known')))) {
+                    $state = $root ? siteRootInspection($site, $root) : null;
+                    if (!$root || !$state || !$state['exists']
+                        || !in_array($state['wellKnown'] ?? 'other', ['missing', 'directory'], true)) {
                         respond(['ok' => false, 'code' => 'DIRECTORY_NOT_EMPTY']);
                     }
-                    $scaffold = $contentEntries ? loadFreshSiteScaffold($site, $root) : null;
-                    if ($contentEntries && !$scaffold) respond(['ok' => false, 'code' => 'DIRECTORY_NOT_EMPTY']);
+                    $contentEntries = array_values(array_diff((array) ($state['entries'] ?? []), ['.well-known']));
+                    if (array_key_exists('preserveExisting', $operation) && !is_bool($operation['preserveExisting'])) invalidBrokerRequest();
+                    $preserveExisting = ($operation['preserveExisting'] ?? false) === true;
+                    $readiness = gitCloneReadinessOf($site, $root, $state);
+                    $inventory = is_array($state['inventory'] ?? null) ? $state['inventory'] : null;
+                    $scaffold = $readiness['status'] === 'scaffold' ? loadFreshSiteScaffold($site, $root, $inventory) : null;
+                    $preservedInventory = $readiness['status'] === 'files' ? $inventory : null;
+                    if ($readiness['status'] === 'blocked'
+                        || ($readiness['status'] === 'files' && !$preserveExisting)
+                        || ($contentEntries && !$scaffold && !$preservedInventory)) {
+                        respond([
+                            'ok' => false,
+                            'code' => 'DIRECTORY_NOT_EMPTY',
+                            'message' => $readiness['status'] === 'files'
+                                ? 'Review the listed files and choose Preserve existing files before cloning.'
+                                : (string) $readiness['detail'],
+                        ]);
+                    }
 
                     // Always clone into a temporary child first. The original
                     // scaffold and ACME directory stay untouched until Git has
@@ -8886,97 +13396,40 @@ try {
                         'clone', $ref ? '--branch' : null, $ref ?: null, $url, $temporary,
                     ])), true);
                     if ($clone['code'] !== 0) {
-                        if (is_dir($temporaryPath)) deleteTree($temporaryPath);
+                        runGitFiles($site, 'remove', [$temporaryPath]);
                         respond(['ok' => false, 'code' => 'GIT_FAILED', 'message' => redactDeploymentText(trim($clone['stderr'] ?: $clone['stdout']))]);
                     }
 
-                    $clonedEntries = array_values(array_diff(scandir($temporaryPath) ?: [], ['.', '..']));
-                    if (!in_array('.git', $clonedEntries, true)) {
-                        deleteTree($temporaryPath);
-                        respond(['ok' => false, 'code' => 'GIT_FAILED']);
-                    }
-                    $scaffoldNames = $scaffold
-                        ? array_map(static fn(array $file): string => (string) ($file['name'] ?? ''), $scaffold['files'])
-                        : [];
-                    foreach ($clonedEntries as $name) {
-                        if ((file_exists($root . '/' . $name) || is_link($root . '/' . $name))
-                            && !in_array($name, $scaffoldNames, true)) {
-                            deleteTree($temporaryPath);
-                            respond(['ok' => false, 'code' => 'GIT_FAILED', 'message' => 'The repository conflicts with preserved website files.']);
-                        }
-                    }
-
-                    $scaffoldBackup = null;
-                    $stagedScaffold = [];
-                    if ($scaffold) {
-                        // Recheck the exact hashes after the network operation;
-                        // an edited or newly added file cancels the promotion.
-                        $scaffold = loadFreshSiteScaffold($site, $root, [$temporary]);
-                        if (!$scaffold) {
-                            deleteTree($temporaryPath);
-                            respond(['ok' => false, 'code' => 'DIRECTORY_NOT_EMPTY']);
-                        }
-                        $scaffoldBackup = $root . '/.panelavo-scaffold-' . bin2hex(random_bytes(8));
-                        if (!mkdir($scaffoldBackup, 0700)) {
-                            deleteTree($temporaryPath);
-                            respond(['ok' => false, 'code' => 'GIT_FAILED']);
-                        }
-                        foreach ($scaffold['files'] as $file) {
-                            $name = (string) ($file['name'] ?? '');
-                            if ($name === '' || !@rename($root . '/' . $name, $scaffoldBackup . '/' . $name)) {
-                                $restored = true;
-                                foreach (array_reverse($stagedScaffold) as $staged) {
-                                    if (!@rename($scaffoldBackup . '/' . $staged, $root . '/' . $staged)) $restored = false;
-                                }
-                                deleteTree($temporaryPath);
-                                if ($restored) deleteTree($scaffoldBackup);
-                                respond([
-                                    'ok' => false,
-                                    'code' => $restored ? 'GIT_FAILED' : 'SITE_UPDATE_FAILED',
-                                    'message' => $restored
-                                        ? 'The original website files could not be staged and were restored.'
-                                        : 'The original website files remain in protected staging because automatic restoration could not complete.',
-                                ]);
-                            }
-                            $stagedScaffold[] = $name;
-                        }
-                    }
-
-                    $promoted = [];
-                    $promotionOk = true;
-                    foreach ($clonedEntries as $name) {
-                        if (!@rename($temporaryPath . '/' . $name, $root . '/' . $name)) {
-                            $promotionOk = false;
-                            break;
-                        }
-                        $promoted[] = $name;
-                    }
-                    if (!$promotionOk) {
-                        $restored = true;
-                        foreach (array_reverse($promoted) as $name) {
-                            if (!@rename($root . '/' . $name, $temporaryPath . '/' . $name)) $restored = false;
-                        }
-                        foreach (array_reverse($stagedScaffold) as $name) {
-                            if (!@rename($scaffoldBackup . '/' . $name, $root . '/' . $name)) $restored = false;
-                        }
-                        if ($restored) {
-                            if (is_dir($temporaryPath)) deleteTree($temporaryPath);
-                            if ($scaffoldBackup && is_dir($scaffoldBackup)) deleteTree($scaffoldBackup);
-                        }
-                        respond([
-                            'ok' => false,
-                            'code' => $restored ? 'GIT_FAILED' : 'SITE_UPDATE_FAILED',
-                            'message' => $restored
-                                ? 'The repository checkout could not be promoted; the original files were restored.'
-                                : 'Repository promotion failed and protected staging was retained because automatic restoration could not complete.',
-                        ]);
-                    }
-                    @rmdir($temporaryPath);
-                    if ($scaffoldBackup) {
-                        deleteTree($scaffoldBackup);
-                        @unlink((string) $scaffold['path']);
+                    // The site user checks the checkout, sets the original files
+                    // aside (a scaffold) or copies them into a private backup
+                    // (preserved files) and moves the clone into place. Any
+                    // failure puts the original files back.
+                    $style = $scaffold ? 'scaffold' : ($preservedInventory ? 'preserve' : 'none');
+                    $promotion = runGitFiles($site, 'promote', [$root, $temporary, $style], (string) json_encode([
+                        'files' => $scaffold ? $scaffold['files'] : ($preservedInventory ?? []),
+                        'backups' => $style === 'preserve' ? backupsBase($site) : '',
+                    ], JSON_UNESCAPED_SLASHES));
+                    if ($promotion['code'] !== 0) respond(gitPromotionFailure($promotion['code']));
+                    $promoted = json_decode($promotion['stdout'], true);
+                    $preservedBackup = is_array($promoted) && is_string($promoted['backup'] ?? null) ? $promoted['backup'] : null;
+                    if ($scaffold) @unlink((string) $scaffold['path']);
+                    if ($preservedBackup) {
+                        $notice = 'Repository cloned. The previous files remain in the private backups/preserved-git folder.';
+                        $retainedBackup = [
+                            'created' => true,
+                            'path' => $preservedBackup,
+                            'detail' => 'The original top-level files are retained under files/ with recovery metadata in manifest.json.',
+                        ];
                     }
                 } elseif ($action === 'init') runGit($site, ['init']);
+                elseif ($action === 'create-branch') {
+                    if ($ref === '' || runGit($site, ['rev-parse', '--verify', 'HEAD'], true)['code'] !== 0) invalidBrokerRequest();
+                    if (runGit($site, ['show-ref', '--verify', '--quiet', 'refs/heads/' . $ref], true)['code'] === 0
+                        || in_array($ref, gitRemoteBranches($site), true)) {
+                        respond(['ok' => false, 'code' => 'GIT_CONFLICT', 'message' => 'That branch name already exists locally or as an exact remote branch.']);
+                    }
+                    runGit($site, ['branch', $ref, 'HEAD']);
+                }
                 elseif ($action === 'set-remote') {
                     $url = trim((string) ($operation['url'] ?? '')); if (!preg_match('#^(https://|git@)[^\s]+$#', $url)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                     runGit($site, ['remote', 'remove', 'origin'], true); runGit($site, ['remote', 'add', 'origin', $url]);
@@ -8985,15 +13438,83 @@ try {
                     $source = updateDeploymentSource($site, $ref, null);
                     if (!empty($operation['deployOperations'])) {
                         $state = operationsState($site, $user);
-                        $hookSteps = resolveCustomDeployment($state, $operation['deployOperations']);
-                        if (!empty($state['hasCompose'])) $hookSteps[] = resolveOperationStep($state, 'compose-wait', []);
+                        $hookSteps = resolveCustomDeployment($site, $state, $operation['deployOperations']);
+                        if (!empty($state['hasCompose'])) $hookSteps[] = resolveOperationStep($site, $state, 'compose-wait', []);
                         $hookSteps[] = deploymentHealthStep($site, $state, '/');
                         $deployment = deploymentRun($site, $hookSteps);
                         if ($deployment['exitCode'] !== 0) $notice = 'Files were updated, but deployment failed. Review the failed step before retrying.';
                     }
                 }
-                elseif ($action === 'push') runGit($site, $ref ? ['push', '-u', 'origin', $ref] : ['push']);
-                elseif ($action === 'checkout') runGit($site, ['checkout', $ref]);
+                elseif ($action === 'push') {
+                    if ($ref) gitKnownBranch($site, $ref, false);
+                    runGit($site, $ref ? ['push', '-u', 'origin', 'refs/heads/' . $ref] : ['push']);
+                }
+                elseif ($action === 'checkout') {
+                    if ($ref === '') invalidBrokerRequest();
+                    $selected = gitKnownBranch($site, $ref);
+                    if (!$selected['remote']) runGit($site, ['checkout', $ref]);
+                    else {
+                        $parts = explode('/', $ref, 2);
+                        $local = $parts[1] ?? '';
+                        validateDeploymentBranch($site, $local);
+                        if (runGit($site, ['show-ref', '--verify', '--quiet', 'refs/heads/' . $local], true)['code'] === 0) {
+                            respond(['ok' => false, 'code' => 'GIT_CONFLICT', 'message' => 'A local branch with that tracking name already exists.']);
+                        }
+                        runGit($site, ['checkout', '--track', '-b', $local, $ref]);
+                    }
+                }
+                elseif ($action === 'set-upstream') {
+                    if ($ref === '' || !in_array($ref, gitRemoteBranches($site), true)) invalidBrokerRequest();
+                    $current = trim(runGit($site, ['branch', '--show-current'], true)['stdout']);
+                    if ($current === '') respond(['ok' => false, 'code' => 'GIT_CONFLICT', 'message' => 'Check out a local branch before setting its upstream.']);
+                    runGit($site, ['branch', '--set-upstream-to=' . $ref, $current]);
+                }
+                elseif ($action === 'merge') {
+                    if ($ref === '') invalidBrokerRequest();
+                    if (gitChanges($site)) respond(['ok' => false, 'code' => 'GIT_CONFLICT', 'message' => 'Commit or move local changes before merging.']);
+                    $selected = gitKnownBranch($site, $ref);
+                    $merge = runGit($site, array_merge(gitIdentityOptions($site), ['merge', '--no-edit', $selected['name']]), true);
+                    if ($merge['code'] !== 0) {
+                        $mergeState = gitOperationState($site);
+                        if ($mergeState['operation'] === 'merge' && $mergeState['conflictedFiles']) {
+                            $notice = 'The merge stopped on conflicts. Resolve every listed file, then continue or abort the merge.';
+                        } else {
+                            respond(['ok' => false, 'code' => 'GIT_FAILED', 'message' => redactDeploymentText(trim($merge['stderr'] ?: $merge['stdout']))]);
+                        }
+                    }
+                }
+                elseif ($action === 'resolve-conflict') {
+                    $choice = (string) ($operation['choice'] ?? '');
+                    if (!in_array($choice, ['ours', 'theirs', 'working'], true)) invalidBrokerRequest();
+                    $state = gitOperationState($site);
+                    if ($state['operation'] === null || (($choice === 'ours' || $choice === 'theirs') && $state['operation'] !== 'merge')) invalidBrokerRequest();
+                    $path = gitConflictPath($site, (string) ($operation['path'] ?? ''));
+                    if ($choice !== 'working') runGit($site, ['checkout', '--' . $choice, '--', $path]);
+                    runGit($site, ['add', '--', $path]);
+                }
+                elseif ($action === 'continue') {
+                    $state = gitOperationState($site);
+                    if ($state['operation'] === null || $state['conflictedFiles']) respond(['ok' => false, 'code' => 'GIT_CONFLICT', 'message' => 'Resolve every conflicted file before continuing.']);
+                    $identity = gitIdentityOptions($site);
+                    $args = match ($state['operation']) {
+                        'merge' => ['commit', '--no-edit'],
+                        'rebase' => ['-c', 'core.editor=true', 'rebase', '--continue'],
+                        'cherry-pick' => ['cherry-pick', '--continue'],
+                        'revert' => ['revert', '--continue'],
+                    };
+                    runGit($site, array_merge($identity, $args));
+                }
+                elseif ($action === 'abort') {
+                    $state = gitOperationState($site);
+                    if ($state['operation'] === null) invalidBrokerRequest();
+                    $args = match ($state['operation']) {
+                        'merge' => ['merge', '--abort'],
+                        'rebase' => ['rebase', '--abort'],
+                        'cherry-pick' => ['cherry-pick', '--abort'],
+                        'revert' => ['revert', '--abort'],
+                    };
+                    runGit($site, $args);
+                }
                 elseif ($action === 'commit') { $message = trim((string) ($operation['message'] ?? '')); if ($message === '' || strlen($message) > 500) respond(['ok' => false, 'code' => 'INVALID_REQUEST']); runGit($site, ['add', '--all']); runGit($site, ['commit', '-m', $message]); }
                 elseif ($action === 'diff') {
                     $change = gitChangedPath($site, (string) ($operation['path'] ?? ''));
@@ -9016,22 +13537,22 @@ try {
                 }
                 else respond(['ok' => false, 'code' => 'INVALID_ACTION']);
                 $gitData = gitSection($site, null, $notice ?? null);
+                if (isset($retainedBackup)) $gitData['backup'] = $retainedBackup;
                 if (isset($source)) $gitData['source'] = $source;
                 if (isset($deployment)) $gitData['deployment'] = $deployment;
                 respond(['ok' => true, 'data' => $gitData]);
             } elseif ($section === 'users' && $action === 'generate-keypair') {
-                $home = '/home/' . $site->getUser();
-                $ssh = $home . '/.ssh';
-                $key = $ssh . '/id_ed25519';
-                if (!is_dir($ssh) && !mkdir($ssh, 0700, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                if (!is_file($key)) {
-                    $process = proc_open(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', $site->getUser() . '@' . $site->getDomainName(), '-f', $key], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-                    if (!is_resource($process)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    fclose($pipes[0]); stream_get_contents($pipes[1]); fclose($pipes[1]); stream_get_contents($pipes[2]); fclose($pipes[2]);
-                    if (proc_close($process) !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                }
-                chmod($ssh, 0700); chmod($key, 0600); chmod($key . '.pub', 0644);
-                chown($ssh, $site->getUser()); chgrp($ssh, $site->getUser()); chown($key, $site->getUser()); chgrp($key, $site->getUser()); chown($key . '.pub', $site->getUser()); chgrp($key . '.pub', $site->getUser());
+                // Created by the site user, so nothing runs as root on a path
+                // inside their home.
+                $home = realSiteDirectory($site);
+                if (!$home) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+                $generated = runSiteCommand($site, [
+                    '/bin/sh', '-c',
+                    'umask 077 && mkdir -p -- "$1" && { [ -f "$2" ] || /usr/bin/ssh-keygen -q -t ed25519 -N "" -C "$3" -f "$2"; }'
+                        . ' && chmod 700 -- "$1" && chmod 600 -- "$2" && { [ ! -e "$2.pub" ] || chmod 644 -- "$2.pub"; }',
+                    'sh', $home . '/.ssh', $home . '/.ssh/id_ed25519', $site->getUser() . '@' . $site->getDomainName(),
+                ], 60, false, [], $home);
+                if ($generated['code'] !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 respond(['ok' => true, 'data' => ['keyPair' => siteKeyPair($site)]]);
             } elseif ($section === 'vhost' && $action === 'save') {
                 $content = (string) ($operation['content'] ?? '');
@@ -9052,12 +13573,18 @@ try {
                 if (!in_array($block, ['none', 'error', 'redirect'], true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 $redirectTo = strtolower((string) ($operation['redirectTo'] ?? ''));
                 if ($block === 'redirect' && (!preg_match($domainPattern, $redirectTo) || $redirectTo === $site->getDomainName())) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $wwwRedirects = $operation['wwwRedirects'] ?? [];
-                if (!is_array($wwwRedirects) || count($wwwRedirects) > 5) invalidBrokerRequest();
-                foreach ($wwwRedirects as $source) {
-                    if (!is_string($source) || !preg_match($domainPattern, $source) || str_starts_with($source, 'www.') || !in_array($source, $aliases, true) || !in_array('www.' . $source, $aliases, true)) invalidBrokerRequest();
+                $wwwCanonical = $operation['wwwCanonical'] ?? null;
+                if ($wwwCanonical === null) {
+                    $wwwRedirects = $operation['wwwRedirects'] ?? [];
+                    if (!is_array($wwwRedirects) || count($wwwRedirects) > 5) invalidBrokerRequest();
+                    $wwwCanonical = [];
+                    foreach ($wwwRedirects as $source) $wwwCanonical[(string) $source] = 'www';
                 }
-                $content = applyDomainConfig((string) $site->getVhostTemplate(), $aliases, $block, $site->getDomainName(), $redirectTo, array_values(array_unique($wwwRedirects)));
+                if (!is_array($wwwCanonical) || count($wwwCanonical) > 5) invalidBrokerRequest();
+                foreach ($wwwCanonical as $source => $mode) {
+                    if (!is_string($source) || !is_string($mode) || !in_array($mode, ['apex', 'www', 'both'], true) || !preg_match($domainPattern, $source) || str_starts_with($source, 'www.') || !in_array($source, $aliases, true) || !in_array('www.' . $source, $aliases, true)) invalidBrokerRequest();
+                }
+                $content = applyDomainConfig((string) $site->getVhostTemplate(), $aliases, $block, $site->getDomainName(), $redirectTo, $wwwCanonical);
                 $site->setVhostTemplate($content);
                 $model->setVhostTemplate($content);
                 $updater->updateNginxVhostWithRollback();
@@ -9102,14 +13629,27 @@ try {
                 $class = $action === 'delete-ssh' ? SshUser::class : FtpUser::class;
                 $entity = $manager->getRepository($class)->findOneBy(['site' => $site, 'userName' => (string) $operation['username']]);
                 if ($entity) { $updater->deleteUser($entity->getUserName()); $manager->remove($entity); }
-            } elseif ($section === 'cron-jobs' && $action === 'add') {
-                $parts = preg_split('/\s+/', trim((string) $operation['schedule']));
-                if (count($parts) !== 5) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $commands = array_values(array_filter(array_map('trim', preg_split('/\R/', (string) ($operation['command'] ?? '')) ?: [])));
-                if (!$commands || count($commands) > 20 || strlen(implode(' && ', $commands)) > 10000) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $entity = new CronJob(); $entity->setSite($site);
-                $entity->setMinute($parts[0]); $entity->setHour($parts[1]); $entity->setDay($parts[2]); $entity->setMonth($parts[3]); $entity->setWeekday($parts[4]);
-                $entity->setCommand(implode(' && ', $commands)); $site->addCronJob($entity); $manager->persist($entity); $updater->updateUserCrontab();
+            } elseif ($section === 'cron-jobs' && in_array($action, ['add', 'edit'], true)) {
+                [$fields, $command] = cronJobInput($operation) ?? respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+                $entity = $action === 'add' ? new CronJob() : siteCronJob($manager, $site, $operation['id'] ?? null);
+                // Editing a paused job keeps it paused.
+                if ($action === 'edit' && cronCommandState((string) $entity->getCommand())[0] && !cronCommandState($command)[0]) $command = '# ' . $command;
+                $entity->setMinute($fields[0]); $entity->setHour($fields[1]); $entity->setDay($fields[2]); $entity->setMonth($fields[3]); $entity->setWeekday($fields[4]);
+                $entity->setCommand($command);
+                if ($action === 'add') { $entity->setSite($site); $site->addCronJob($entity); $manager->persist($entity); }
+                $updater->updateUserCrontab();
+            } elseif ($section === 'cron-jobs' && in_array($action, ['pause', 'resume'], true)) {
+                $entity = siteCronJob($manager, $site, $operation['id'] ?? null);
+                [$paused, $command] = cronCommandState((string) $entity->getCommand());
+                if ($paused !== ($action === 'pause')) {
+                    $entity->setCommand($action === 'pause' ? '# ' . $command : $command);
+                    $updater->updateUserCrontab();
+                }
+            } elseif ($section === 'cron-jobs' && $action === 'run') {
+                $entity = siteCronJob($manager, $site, $operation['id'] ?? null);
+                respond(['ok' => true, 'data' => runCronJobNow($site, cronCommandState((string) $entity->getCommand())[1])]);
+            } elseif ($section === 'cron-jobs' && $action === 'history') {
+                respond(['ok' => true, 'data' => ['runs' => cronJobRuns($site)]]);
             } elseif ($section === 'cron-jobs' && $action === 'delete') {
                 $entity = $manager->getRepository(CronJob::class)->find((int) $operation['id']);
                 if ($entity && $entity->getSite()->getId() === $site->getId()) { $site->removeCronJob($entity); $manager->remove($entity); $updater->updateUserCrontab(); }
@@ -9162,12 +13702,16 @@ try {
                     // site like the contained port-source repair. Every other fix
                     // changes shared APT/systemd host state and stays Super
                     // Admin-only, serialized host-wide.
-                    $selfService = in_array($fix, ['initialize-rootless-runtime', 'align-application-port'], true);
+                    $socketFix = in_array($fix, ['authorize-rootless-socket', 'revoke-rootless-socket'], true);
+                    $selfService = $socketFix || in_array($fix, ['initialize-rootless-runtime', 'align-application-port'], true);
                     if (!$selfService && $user->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);
                     $lockPath = $selfService
-                        ? '/var/lock/panelavo-operations-' . $site->getUser() . '.lock'
-                        : '/var/lock/panelavo-host-fix.lock';
-                    $runner = static function () use ($site, $fix, &$results): void { executeFix($site, $fix, $results); };
+                        ? panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock'
+                        : panelavoRuntimeDir() . '/panelavo-host-fix.lock';
+                    $runner = static function () use ($site, $user, $fix, $socketFix, $operation, &$results): void {
+                        if ($socketFix) changeRootlessSocketAccess($site, $user, $fix, (string) ($operation['socketRequest'] ?? ''), $results);
+                        else executeFix($site, $fix, $results);
+                    };
                     $lock = @fopen($lockPath, 'c');
                     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
                     $startedAt = gmdate(DATE_ATOM);
@@ -9193,7 +13737,7 @@ try {
                 $migrationCommands = ['prepare-rootless-migration', 'cutover-rootless-migration', 'recover-rootless-migration'];
                 if ($action === 'run' && in_array((string) ($operation['command'] ?? ''), $migrationCommands, true)) {
                     if ($user->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);
-                    $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+                    $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
                     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
                     $startedAt = gmdate(DATE_ATOM);
                     try {
@@ -9221,12 +13765,12 @@ try {
                 $plan = null;
                 if ($action === 'run') {
                     $command = (string) ($operation['command'] ?? '');
-                    $steps = [resolveOperationStep($state, $command, $operation)];
+                    $steps = [resolveOperationStep($site, $state, $command, $operation)];
                     if (!empty($state['expectedPort']) && in_array($command, ['compose-up', 'compose-deploy', 'compose-restart'], true)) {
-                        $steps[] = resolveOperationStep($state, 'compose-wait', []);
-                        $steps[] = resolveOperationStep($state, 'compose-port-verify', []);
+                        $steps[] = resolveOperationStep($site, $state, 'compose-wait', []);
+                        $steps[] = resolveOperationStep($site, $state, 'compose-port-verify', []);
                     } elseif (!empty($state['expectedPort']) && in_array($command, ['pm2-start', 'pm2-restart', 'pm2-restart-one'], true)) {
-                        $steps[] = resolveOperationStep($state, 'runtime-port-verify', []);
+                        $steps[] = resolveOperationStep($site, $state, 'runtime-port-verify', []);
                     }
                 } else {
                     $plan = (string) ($operation['plan'] ?? '');
@@ -9270,19 +13814,21 @@ try {
                 if (!in_array($file, PANELAVO_ENV_FILES, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 $entries = validateEnvEntries($operation['entries'] ?? null);
                 $root = siteRootPath($site);
+                // The site user creates and writes their own files.
                 if (!is_dir($root)) {
-                    if (!mkdir($root, 0755, true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    chown($root, $site->getUser());
-                    chgrp($root, $site->getUser());
+                    $made = runSiteCommand($site, ['/usr/bin/mkdir', '-p', '-m', '0755', '--', $root], 30, false, [], realSiteDirectory($site, 'htdocs'));
+                    if ($made['code'] !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 }
                 $path = $root . '/' . $file;
                 if (is_link($path) || (file_exists($path) && !is_file($path))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $existing = is_file($path) && filesize($path) <= 262144 ? (string) @file_get_contents($path) : '';
+                $existing = readFilesAsSiteUser($site, [$path])[0];
+                // Never rewrite a file that could not be read whole.
+                if ($existing === false) respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => $file . ' is too large or unreadable to update.']);
+                $existing = (string) $existing;
                 if ($action === 'upsert') $entries = array_replace(parseEnvContent($existing), $entries);
-                if (@file_put_contents($path, renderEnvFile($existing, $entries)) === false) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                @chmod($path, 0640);
-                chown($path, $site->getUser());
-                chgrp($path, $site->getUser());
+                if (!writeFileAsSiteUser($site, $path, renderEnvFile($existing, $entries), 0640)) {
+                    respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => $file . ' could not be written as the site user.']);
+                }
                 // Only the primary .env mirrors into the site user's login
                 // environment; secondary dotenv files stay file-only.
                 if ($file === '.env' && ($operation['syncProfile'] ?? true)) writeSiteProfileEnv($site, $entries);
@@ -9296,143 +13842,70 @@ try {
                 // to keep two heavy jobs from overlapping on one site. respond()
                 // exits, so the advisory lock is released when the bridge process
                 // ends — a crashed run can never wedge the site.
-                $lock = @fopen('/var/lock/panelavo-operations-' . $site->getUser() . '.lock', 'c');
+                $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
                 if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
                 if ($action === 'create') respond(['ok' => true, 'data' => createBackup($site, $operation)]);
-                if ($action === 'delete') { deleteTree(safeBackupDir($site, (string) ($operation['id'] ?? ''))); respond(['ok' => true, 'data' => backupsSection($site)]); }
-                if ($action === 'restore') { restoreBackup($site, $operation); respond(['ok' => true, 'data' => backupsSection($site)]); }
+                if ($action === 'delete') {
+                    $snapshot = backupSnapshot($site, (string) ($operation['id'] ?? ''));
+                    if (restoreJournalUnresolved($snapshot['journal'] ?? null)) {
+                        respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'This recovery snapshot has an unresolved restore journal and cannot be deleted.']);
+                    }
+                    if (!removeBackupFolder($site, $snapshot['name'])) {
+                        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The backup could not be fully deleted with the site user\'s permissions.']);
+                    }
+                    respond(['ok' => true, 'data' => backupsSection($site)]);
+                }
+                if ($action === 'restore') respond(['ok' => true, 'data' => restoreBackup($site, $operation)]);
+                if ($action === 'recover') respond(['ok' => true, 'data' => recoverBackupRestore($site, $operation)]);
                 respond(['ok' => false, 'code' => 'INVALID_ACTION']);
             } elseif ($section === 'file-manager') {
-                $base = fileManagerBase($site);
                 $relative = trim((string) ($operation['path'] ?? ''), '/');
-                if ($action === 'list') respond(['ok' => true, 'data' => fileManagerListing($site, $relative)]);
+                $text = static fn(string $key, string $default = ''): string => is_scalar($operation[$key] ?? null) ? (string) $operation[$key] : $default;
+                if ($action === 'list') respond(['ok' => true, 'data' => runFileManager($site, 'list', [$relative])]);
                 if ($action === 'read') {
-                    $path = safeFileManagerPath($base, $relative);
-                    if (!is_file($path) || filesize($path) > 5 * 1024 * 1024) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    $content = file_get_contents($path);
-                    if (($operation['encoding'] ?? '') === 'base64') $content = base64_encode($content ?: '');
-                    respond(['ok' => true, 'data' => ['content' => $content ?: '']]);
+                    $content = runFileManager($site, 'read', [$relative, FILE_MANAGER_READ_LIMIT]);
+                    if ($text('encoding') === 'base64') $content = base64_encode($content);
+                    respond(['ok' => true, 'data' => ['content' => $content]]);
                 }
                 if ($action === 'paste') {
-                    $directory = safeFileManagerPath($base, $relative);
-                    $sourceRelative = trim((string) ($operation['source'] ?? ''), '/');
-                    $source = safeFileManagerPath($base, $sourceRelative);
-                    $destination = safeFileManagerPath($base, ($relative ? $relative . '/' : '') . basename($source), false);
-                    if (!is_dir($directory) || file_exists($destination) || $source === $destination || str_starts_with($destination . '/', $source . '/')) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    if (($operation['mode'] ?? '') === 'cut') { if (!rename($source, $destination)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']); }
-                    else copyTree($source, $destination);
-                    respond(['ok' => true, 'data' => fileManagerListing($site, $relative)]);
+                    $mode = $text('mode') === 'cut' ? 'cut' : 'copy';
+                    respond(['ok' => true, 'data' => runFileManager($site, 'paste', [$relative, trim($text('source'), '/'), $mode])]);
                 }
-                $directory = safeFileManagerPath($base, $relative);
-                $name = (string) ($operation['name'] ?? '');
-                if (!is_dir($directory) || $name === '' || basename($name) !== $name || in_array($name, ['.', '..'], true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $path = safeFileManagerPath($base, ($relative ? $relative . '/' : '') . $name, false);
-                if ($action === 'new-file' && !file_exists($path)) file_put_contents($path, '');
-                elseif ($action === 'new-folder' && !file_exists($path)) mkdir($path, 0770);
-                elseif ($action === 'upload' && !is_dir($path)) {
-                    $encoded = (string) ($operation['content'] ?? '');
+                $name = $text('name');
+                $stdin = null;
+                $extra = [];
+                if ($action === 'upload') {
+                    $encoded = $text('content');
                     if (strlen($encoded) > 89478488) respond(['ok' => false, 'code' => 'UPLOAD_TOO_LARGE']);
-                    $decoded = base64_decode($encoded, true);
-                    if ($decoded === false || strlen($decoded) > 64 * 1024 * 1024) respond(['ok' => false, 'code' => 'UPLOAD_TOO_LARGE']);
-                    file_put_contents($path, $decoded);
+                    $stdin = base64_decode($encoded, true);
+                    if ($stdin === false || strlen($stdin) > 64 * 1024 * 1024) respond(['ok' => false, 'code' => 'UPLOAD_TOO_LARGE']);
+                } elseif ($action === 'save-file') {
+                    $stdin = $text('content');
+                } elseif ($action === 'rename') {
+                    $extra = [$text('newName')];
+                } elseif ($action === 'chmod') {
+                    $extra = [$text('mode')];
+                } elseif ($action === 'compress') {
+                    $extra = [$text('archiveName', $name . '.zip')];
+                } elseif ($action === 'extract') {
+                    $extra = [trim($text('extractTo', $relative))];
+                } elseif (!in_array($action, ['new-file', 'new-folder', 'duplicate', 'delete'], true)) {
+                    respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 }
-                elseif ($action === 'save-file' && is_file($path)) file_put_contents($path, (string) ($operation['content'] ?? ''));
-                elseif ($action === 'rename' && file_exists($path)) {
-                    $newName = (string) ($operation['newName'] ?? '');
-                    if ($newName === '' || basename($newName) !== $newName) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    $destination = safeFileManagerPath($base, ($relative ? $relative . '/' : '') . $newName, false);
-                    if (file_exists($destination) || !rename($path, $destination)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                } elseif ($action === 'duplicate' && file_exists($path)) {
-                    $copyName = pathinfo($name, PATHINFO_FILENAME) . '-copy' . (pathinfo($name, PATHINFO_EXTENSION) ? '.' . pathinfo($name, PATHINFO_EXTENSION) : '');
-                    $destination = safeFileManagerPath($base, ($relative ? $relative . '/' : '') . $copyName, false);
-                    if (file_exists($destination) || is_dir($path) || !copy($path, $destination)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                } elseif ($action === 'chmod' && file_exists($path)) {
-                    $mode = (string) ($operation['mode'] ?? '');
-                    if (!preg_match('/^[0-7]{3,4}$/', $mode) || !chmod($path, octdec($mode))) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                } elseif ($action === 'compress' && file_exists($path)) {
-                    $archiveName = (string) ($operation['archiveName'] ?? ($name . '.zip'));
-                    if (!preg_match('/^.+\.(zip|7z|rar|tar\.gz|tgz)$/i', $archiveName) || basename($archiveName) !== $archiveName) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    $destination = safeFileManagerPath($base, ($relative ? $relative . '/' : '') . $archiveName, false);
-                    if (file_exists($destination)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    
-                    $ext = preg_match('/\.(tar\.gz|tgz)$/i', $archiveName) ? 'tar.gz' : strtolower(pathinfo($archiveName, PATHINFO_EXTENSION));
-                    $command = [];
-                    if ($ext === 'zip') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/zip', '-r', '-q', $destination, $name];
-                    } elseif ($ext === '7z') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/7z', 'a', $destination, $name];
-                    } elseif ($ext === 'rar') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/rar', 'a', $destination, $name];
-                    } elseif ($ext === 'tar.gz') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/tar', 'czf', $destination, '--', $name];
+                respond(['ok' => true, 'data' => runFileManager($site, $action, array_merge([$relative, $name], $extra), $stdin)]);
+            } elseif ($section === 'logs' && in_array($action, ['read', 'clear'], true)) {
+                if (!is_string($operation['name'] ?? null)) invalidBrokerRequest();
+                $request = ['name' => trim($operation['name'], '/')];
+                if ($action === 'read') {
+                    foreach (['offset' => 0, 'limit' => 1, 'inode' => 0] as $key => $minimum) {
+                        $value = $operation[$key] ?? null;
+                        if ($value === null) continue;
+                        if (!is_int($value) || $value < $minimum) invalidBrokerRequest();
+                        $request[$key] = $value;
                     }
-                    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, dirname($path), ['HOME' => '/home/' . $site->getUser(), 'PATH' => '/usr/local/bin:/usr/bin:/bin']);
-                    if (!is_resource($process)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    fclose($pipes[0]); stream_get_contents($pipes[1]); fclose($pipes[1]); stream_get_contents($pipes[2]); fclose($pipes[2]);
-                    if (proc_close($process) !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-
-                } elseif ($action === 'extract' && is_file($path)) {
-                    $ext = preg_match('/\.(tar\.gz|tgz)$/i', $name) ? 'tar.gz' : strtolower(pathinfo($name, PATHINFO_EXTENSION));
-                    if (!preg_match('/^(zip|7z|rar|tar\.gz)$/i', $ext)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    
-                    // The destination folder is created (site-user-owned) when
-                    // it does not exist yet.
-                    $extractTo = trim((string) ($operation['extractTo'] ?? $relative));
-                    $targetDirectory = ensureFileManagerDirectory($site, $base, $extractTo);
-
-                    $command = [];
-                    if ($ext === 'zip') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/unzip', '-q', '-o', $path, '-d', $targetDirectory];
-                    } elseif ($ext === '7z') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/7z', 'x', '-y', '-o' . $targetDirectory, $path];
-                    } elseif ($ext === 'rar') {
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/unrar', 'x', '-y', $path, $targetDirectory . '/'];
-                    } elseif ($ext === 'tar.gz') {
-                        // Inspect tar paths and entry types before extraction.
-                        // Absolute/parent paths and links are rejected so an
-                        // uploaded archive cannot escape the selected folder.
-                        $names = runSiteCommand($site, ['/usr/bin/tar', 'tzf', $path], 300);
-                        $listing = runSiteCommand($site, ['/usr/bin/tar', 'tvzf', $path], 300);
-                        if ($names['code'] !== 0 || $listing['code'] !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                        foreach (preg_split('/\R/', trim($names['stdout'])) ?: [] as $entry) {
-                            if ($entry === '') continue;
-                            $normalized = str_replace('\\', '/', $entry);
-                            if (str_starts_with($normalized, '/') || str_contains($normalized, "\0")) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                            foreach (explode('/', trim($normalized, '/')) as $part) {
-                                if ($part === '..') respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                            }
-                        }
-                        foreach (preg_split('/\R/', trim($listing['stdout'])) ?: [] as $entry) {
-                            if ($entry !== '' && !in_array($entry[0], ['-', 'd'], true)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                        }
-                        $command = ['/usr/bin/sudo', '-u', $site->getUser(), '/usr/bin/tar', 'xzf', $path, '--no-same-owner', '--no-same-permissions', '-C', $targetDirectory];
-                    }
-                    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, dirname($path), ['HOME' => '/home/' . $site->getUser(), 'PATH' => '/usr/local/bin:/usr/bin:/bin']);
-                    if (!is_resource($process)) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                    fclose($pipes[0]); stream_get_contents($pipes[1]); fclose($pipes[1]); stream_get_contents($pipes[2]); fclose($pipes[2]);
-                    if (proc_close($process) !== 0) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                } elseif ($action === 'delete' && file_exists($path)) deleteTree($path);
-                else respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                if (file_exists($path)) { chown($path, $site->getUser()); chgrp($path, $site->getUser()); }
-                respond(['ok' => true, 'data' => fileManagerListing($site, $relative)]);
-            } elseif ($section === 'logs' && $action === 'clear') {
-                $base = realpath('/home/' . $site->getUser() . '/logs');
-                $name = ltrim((string) ($operation['name'] ?? ''), '/');
-                $path = $base . '/' . $name;
-                $real = realpath($path);
-                if (!$base || !$name || !$real || !is_file($real) || !str_starts_with($real, $base . '/')) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                file_put_contents($path, '');
-            } elseif ($section === 'logs' && $action === 'read') {
-                $base = realpath('/home/' . $site->getUser() . '/logs');
-                $name = ltrim((string) ($operation['name'] ?? ''), '/');
-                $real = $base ? realpath($base . '/' . $name) : false;
-                if (!$base || !$name || !$real || !is_file($real) || !str_starts_with($real, $base . '/')) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                $size = filesize($real) ?: 0;
-                $handle = fopen($real, 'rb');
-                if (!$handle) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
-                if ($size > 500000) fseek($handle, -500000, SEEK_END);
-                $content = stream_get_contents($handle); fclose($handle);
-                respond(['ok' => true, 'data' => ['name' => $name, 'content' => $content ?: '', 'truncated' => $size > 500000]]);
+                    $request['follow'] = ($operation['follow'] ?? false) === true;
+                }
+                respond(['ok' => true, 'data' => siteLogs($site, $action, $request)]);
             } else respond(['ok' => false, 'code' => 'INVALID_ACTION']);
             $manager->flush();
             respond(['ok' => true]);
@@ -9490,40 +13963,61 @@ try {
             $settings = $input['settings'] ?? [];
             if (!is_array($settings)) invalidBrokerRequest();
             $requestedPort = requestedSitePort($settings);
-            $verifiedEndpointPort = false;
+            $currentPort = expectedSitePort($site);
+            $reservedPorts = hostReservedPorts($manager);
+            $portProbeSite = $site;
+            $portProbeOperation = null;
             if ($requestedPort !== null && isset($input['endpointParentDomain'])) {
                 $parent = authorizedSite(
                     $manager,
                     $user,
                     brokerDomainValue($input['endpointParentDomain']),
                 );
-                $endpointCheck = manageSiteEndpoint($manager, $parent, [
+                $portProbeSite = $parent;
+                $portProbeOperation = [
                     'action' => 'verify',
                     'port' => $requestedPort,
                     'endpointDomain' => strtolower((string) $site->getDomainName()),
-                ]);
-                $probe = $endpointCheck['probe'] ?? null;
-                $verifiedEndpointPort = is_array($probe)
-                    && !empty($probe['owned'])
-                    && !empty($probe['loopback'])
-                    && !empty($probe['reachable']);
+                ];
+            } elseif ($requestedPort !== null
+                && $requestedPort !== $currentPort
+                && in_array($requestedPort, $reservedPorts, true)) {
+                $portProbeOperation = ['action' => 'verify', 'port' => $requestedPort];
             }
-            if ($requestedPort !== null
-                && $requestedPort !== expectedSitePort($site)
-                && in_array($requestedPort, hostReservedPorts($manager), true)
-                && !$verifiedEndpointPort) {
+            $portProbe = $portProbeOperation === null
+                ? null
+                : (manageSiteEndpoint($manager, $portProbeSite, $portProbeOperation)['probe'] ?? null);
+            $portConflict = requestedPortConflict(
+                $requestedPort,
+                $currentPort,
+                $reservedPorts,
+                is_array($portProbe) ? $portProbe : null,
+            );
+            if ($portConflict !== null) {
                 respond([
                     'ok' => false,
                     'code' => 'INVALID_REQUEST',
-                    'message' => 'Application port ' . $requestedPort . ' is already reserved or listening on this server.',
+                    'message' => $portConflict,
                 ]);
             }
+            $verifyPortAfterUpdate = $requestedPort !== null
+                && $requestedPort !== $currentPort
+                && is_array($portProbe)
+                && !empty($portProbe['owned'])
+                && !empty($portProbe['loopback'])
+                && !empty($portProbe['reachable']);
+            $previousNodePort = $site->getNodejsSettings()?->getPort();
+            $previousPythonPort = $site->getPythonSettings()?->getPort();
+            $previousReverseProxyUrl = $site->getReverseProxyUrl();
             $runtimeChanged = false;
             if (array_key_exists('applicationRootDirectory', $input) && !is_dir(siteRootPath($site))) {
                 respond(['ok' => false, 'code' => 'INVALID_REQUEST', 'message' => 'The root directory does not exist.']);
             }
             if (array_key_exists('rootDirectory', $settings)) {
-                $root = trim((string) $settings['rootDirectory'], '/');
+                $root = configuredSiteRootDirectory($site, (string) $settings['rootDirectory']);
+                $base = realSiteDirectory($site, 'htdocs');
+                if (!$base) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+                validatedSiteRootPath($base, $root, 'serving');
                 $site->setRootDirectory($root);
                 $model->setRootDirectory($root);
             }
@@ -9565,6 +14059,47 @@ try {
                 $updater->updateNginxVhostWithRollback();
             }
             $manager->flush();
+            if ($verifyPortAfterUpdate && $portProbeOperation !== null) {
+                $postUpdate = manageSiteEndpoint($manager, $portProbeSite, $portProbeOperation);
+                $postProbe = $postUpdate['probe'] ?? null;
+                $postHealthy = is_array($postProbe)
+                    && !empty($postProbe['owned'])
+                    && !empty($postProbe['loopback'])
+                    && !empty($postProbe['reachable']);
+                if (!$postHealthy) {
+                    try {
+                        $restored = false;
+                        if ($model instanceof NodejsSiteModel && is_numeric($previousNodePort)) {
+                            $site->getNodejsSettings()->setPort((int) $previousNodePort);
+                            $updater->nodejsSettings();
+                            $restored = true;
+                        } elseif ($model instanceof PythonSiteModel && is_numeric($previousPythonPort)) {
+                            $site->getPythonSettings()->setPort((int) $previousPythonPort);
+                            $updater->pythonSettings();
+                            $restored = true;
+                        } elseif ($model instanceof ReverseProxySiteModel && is_string($previousReverseProxyUrl)) {
+                            $site->setReverseProxyUrl($previousReverseProxyUrl);
+                            $model->setReverseProxyUrl($previousReverseProxyUrl);
+                            $updater->updateNginxVhostWithRollback();
+                            $restored = true;
+                        }
+                        if (!$restored) throw new RuntimeException('No previous proxy setting was available.');
+                        $manager->flush();
+                    } catch (Throwable $rollbackError) {
+                        error_log('CloudPanel bridge port rollback: ' . $rollbackError::class . ': ' . $rollbackError->getMessage());
+                        respond([
+                            'ok' => false,
+                            'code' => 'BRIDGE_FAILED',
+                            'message' => 'The selected upstream stopped responding, and Panelavo could not restore the previous proxy setting automatically.',
+                        ], 1);
+                    }
+                    respond([
+                        'ok' => false,
+                        'code' => 'INVALID_REQUEST',
+                        'message' => 'The selected upstream stopped responding while CloudPanel was updated. The previous proxy setting was restored.',
+                    ]);
+                }
+            }
             respond(['ok' => true, 'site' => publicSite($site)]);
 
         default:

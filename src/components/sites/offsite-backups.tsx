@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
 import { useState } from "react";
 import {
   CloudDownload,
@@ -10,6 +11,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { BackupSnapshot } from "./backups-manager";
@@ -37,13 +39,11 @@ export function OffsiteBackups({
   initialData,
   snapshots,
   canWrite,
-  apiBase = "",
 }: {
   domain: string;
   initialData: OffsiteBackupData;
   snapshots: BackupSnapshot[];
   canWrite: boolean;
-  apiBase?: string;
 }) {
   const initial = initialData.destination;
   const [form, setForm] = useState({
@@ -59,22 +59,16 @@ export function OffsiteBackups({
   const [items, setItems] = useState(initialData.items);
   const [configured, setConfigured] = useState(Boolean(initial));
   const [busy, setBusy] = useState<string | null>(null);
+  const [pending, setPending] = useState<{
+    action: "restore" | "delete";
+    id: string;
+  } | null>(null);
 
-  async function request(method: string, body?: Record<string, unknown>) {
-    const response = await fetch(
-      `${apiBase}/api/sites/${encodeURIComponent(domain)}/backups/offsite`,
-      {
-        method,
-        headers: body ? { "content-type": "application/json" } : undefined,
-        body: body ? JSON.stringify(body) : undefined,
-      },
+  function request(method: string, body?: Record<string, unknown>) {
+    return apiFetch<OffsiteBackupData>(
+      `/api/sites/${encodeURIComponent(domain)}/backups/offsite`,
+      { method, body, errorMessage: "The off-site operation failed." },
     );
-    const result = await response.json();
-    if (!result.success)
-      throw new Error(
-        result.error?.message || "The off-site operation failed.",
-      );
-    return result.data as OffsiteBackupData;
   }
 
   async function save() {
@@ -96,16 +90,16 @@ export function OffsiteBackups({
     }
   }
 
-  async function act(action: "upload" | "restore" | "delete", id: string) {
-    if (
-      (action === "restore" || action === "delete") &&
-      !window.confirm(
-        action === "restore"
-          ? "Download this snapshot and restore it over the live site? This is an in-place overlay and cannot be undone."
-          : "Permanently delete this off-site copy?",
-      )
-    )
+  async function act(
+    action: "upload" | "restore" | "delete",
+    id: string,
+    confirmed = false,
+  ) {
+    if ((action === "restore" || action === "delete") && !confirmed) {
+      setPending({ action, id });
       return;
+    }
+    setPending(null);
     setBusy(`${action}:${id}`);
     try {
       const result = await request("POST", { action, id });
@@ -162,8 +156,9 @@ export function OffsiteBackups({
           Copy scheduled backups off-site
         </label>
         <div>
-          <Label>HTTPS endpoint</Label>
+          <Label htmlFor="offsite-endpoint">HTTPS endpoint</Label>
           <Input
+            id="offsite-endpoint"
             value={form.endpoint}
             onChange={input("endpoint")}
             disabled={!canWrite || Boolean(busy)}
@@ -171,40 +166,45 @@ export function OffsiteBackups({
           />
         </div>
         <div>
-          <Label>Region</Label>
+          <Label htmlFor="offsite-region">Region</Label>
           <Input
+            id="offsite-region"
             value={form.region}
             onChange={input("region")}
             disabled={!canWrite || Boolean(busy)}
           />
         </div>
         <div>
-          <Label>Bucket</Label>
+          <Label htmlFor="offsite-bucket">Bucket</Label>
           <Input
+            id="offsite-bucket"
             value={form.bucket}
             onChange={input("bucket")}
             disabled={!canWrite || Boolean(busy)}
           />
         </div>
         <div>
-          <Label>Object prefix</Label>
+          <Label htmlFor="offsite-prefix">Object prefix</Label>
           <Input
+            id="offsite-prefix"
             value={form.prefix}
             onChange={input("prefix")}
             disabled={!canWrite || Boolean(busy)}
           />
         </div>
         <div>
-          <Label>Access key ID</Label>
+          <Label htmlFor="offsite-accessKeyId">Access key ID</Label>
           <Input
+            id="offsite-accessKeyId"
             value={form.accessKeyId}
             onChange={input("accessKeyId")}
             disabled={!canWrite || Boolean(busy)}
           />
         </div>
         <div>
-          <Label>Secret access key</Label>
+          <Label htmlFor="offsite-secretAccessKey">Secret access key</Label>
           <Input
+            id="offsite-secretAccessKey"
             type="password"
             value={form.secretAccessKey}
             onChange={input("secretAccessKey")}
@@ -275,6 +275,7 @@ export function OffsiteBackups({
                       size="sm"
                       variant="outline"
                       disabled={Boolean(busy)}
+                      aria-label={`Delete off-site copy ${item.id}`}
                       onClick={() => void act("delete", item.id)}
                     >
                       <Trash2 className="h-4 w-4 text-red-500" />
@@ -311,6 +312,23 @@ export function OffsiteBackups({
           ) : null}
         </div>
       ) : null}
+      {pending && (
+        <ConfirmDialog
+          title={
+            pending.action === "restore"
+              ? `Restore ${pending.id} from off-site?`
+              : `Delete off-site copy ${pending.id}?`
+          }
+          message={
+            pending.action === "restore"
+              ? "The snapshot is downloaded and restored over the live site. This is an in-place overlay and cannot be undone."
+              : "This permanently deletes the off-site copy. Local snapshots are not affected."
+          }
+          confirmText={pending.action === "restore" ? "Restore" : "Delete"}
+          onCancel={() => setPending(null)}
+          onConfirm={() => void act(pending.action, pending.id, true)}
+        />
+      )}
     </section>
   );
 }

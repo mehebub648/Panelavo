@@ -278,9 +278,11 @@ export function auditContext(options: AuditContextOptions): AuditContext {
       path = undefined;
     }
   }
+  // Nginx overwrites X-Real-IP; the leftmost X-Forwarded-For entry is
+  // whatever the client sent.
   const address =
-    options.request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     options.request?.headers.get("x-real-ip")?.trim() ||
+    options.request?.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() ||
     undefined;
   const userAgent = options.request?.headers.get("user-agent") || undefined;
   const failure = errorDetails(options.error);
@@ -491,20 +493,80 @@ async function ledgerFilesOldestFirst() {
   return rotations;
 }
 
+const TAIL_CHUNK_BYTES = 64 * 1024;
+const NEWLINE = 0x0a;
+
+function parsedEvent(line: Buffer) {
+  const text = line.toString("utf8").trim();
+  if (!text) return null;
+  try {
+    const event = JSON.parse(text) as unknown;
+    return isAuditEvent(event) ? event : null;
+  } catch {
+    // Integrity inspection reports malformed records; appending continues.
+    return null;
+  }
+}
+
+/**
+ * Finds the newest valid event by reading the file backwards in chunks, so an
+ * append costs a small tail read instead of reading the whole ledger file.
+ */
+async function lastEventIn(file: string): Promise<AuditEvent | null> {
+  const handle = await open(file, "r");
+  try {
+    let end = (await handle.stat()).size;
+    // Bytes after `end` that may be the tail of a line which starts earlier.
+    let partial = Buffer.alloc(0);
+    while (end > 0) {
+      const start = Math.max(0, end - TAIL_CHUNK_BYTES);
+      const chunk = Buffer.alloc(end - start);
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, start);
+      let window = Buffer.concat([chunk.subarray(0, bytesRead), partial]);
+      end = start;
+      // Every line after the first newline in the window is complete.
+      let lineEnd = window.length;
+      for (let index = window.length - 1; index >= 0; index -= 1) {
+        if (window[index] !== NEWLINE) continue;
+        const event = parsedEvent(window.subarray(index + 1, lineEnd));
+        if (event) return event;
+        lineEnd = index;
+      }
+      window = window.subarray(0, lineEnd);
+      if (start === 0) return parsedEvent(window);
+      partial = Buffer.from(window);
+    }
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** True when the file exists, is non-empty and does not end with a newline. */
+async function endsMidLine(file: string) {
+  let handle;
+  try {
+    handle = await open(file, "r");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  try {
+    const { size } = await handle.stat();
+    if (!size) return false;
+    const last = Buffer.alloc(1);
+    await handle.read(last, 0, 1, size - 1);
+    return last[0] !== NEWLINE;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function lastStoredEvent(): Promise<AuditEvent | null> {
   const files = await ledgerFilesOldestFirst();
   for (const file of [...files].reverse()) {
-    const lines = (await readFile(file, "utf8"))
-      .split("\n")
-      .filter((line) => line.trim());
-    for (const line of lines.reverse()) {
-      try {
-        const event = JSON.parse(line) as unknown;
-        if (isAuditEvent(event)) return event;
-      } catch {
-        // Integrity inspection reports malformed records; appending continues.
-      }
-    }
+    const event = await lastEventIn(file);
+    if (event) return event;
   }
   return null;
 }
@@ -541,8 +603,11 @@ async function appendEvent(
     const previousHash = last?.hash || head?.lastHash || ZERO_HASH;
     const unsigned: UnsignedAuditEvent = { ...base, previousHash };
     const event: AuditEvent = { ...unsigned, hash: hashEvent(unsigned) };
-    const line = `${JSON.stringify(event)}\n`;
+    let line = `${JSON.stringify(event)}\n`;
     await rotateIfNeeded(Buffer.byteLength(line));
+    // An interrupted earlier append can leave a partial last line. Start on a
+    // new line so this event is not glued to that fragment and lost.
+    if (await endsMidLine(currentPath())) line = `\n${line}`;
     const handle = await open(currentPath(), "a", 0o600);
     try {
       await handle.writeFile(line, "utf8");
@@ -591,8 +656,9 @@ export async function audit(
   } satisfies Omit<UnsignedAuditEvent, "previousHash">;
   await serialized(async () => {
     try {
-      const event = await appendEvent(base);
-      console.info(JSON.stringify(event));
+      // The ledger is the record. Mirroring every event to standard output
+      // doubled it in unrotated PM2 logs (63 MB on one server).
+      await appendEvent(base);
     } catch (error) {
       console.error("Audit ledger persistence failed:",
         error instanceof Error ? error.message : "unknown error");
@@ -612,17 +678,43 @@ function eventWithoutHash(event: AuditEvent): UnsignedAuditEvent {
   return unsigned;
 }
 
-async function inspectLedger(): Promise<{
+type LedgerSnapshot = {
+  files: { file: string; text: string }[];
+  head: AuditHead | null;
+};
+
+// Parsing and verifying a full ledger (up to 12 x 5 MB) takes seconds of CPU.
+// Only the file reads happen under the audit lock; the rest runs afterwards
+// in slices so audited writes and other requests are not held up meanwhile.
+const AUDIT_YIELD_EVERY = 500;
+const yieldToEventLoop = () =>
+  new Promise<void>((resolve) => setImmediate(resolve));
+
+/** Reads every retained ledger file and the head as one consistent view. */
+async function snapshotLedger(): Promise<LedgerSnapshot> {
+  const files: LedgerSnapshot["files"] = [];
+  for (const file of await ledgerFilesOldestFirst()) {
+    try {
+      files.push({ file, text: await readFile(file, "utf8") });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return { files, head: await readHead() };
+}
+
+async function inspectLedger({ files, head }: LedgerSnapshot): Promise<{
   events: AuditEvent[];
   integrity: AuditIntegrity;
 }> {
   const events: AuditEvent[] = [];
   const issues: string[] = [];
-  const files = await ledgerFilesOldestFirst();
   let previous: AuditEvent | undefined;
-  for (const file of files) {
-    const lines = (await readFile(file, "utf8")).split("\n");
+  let processed = 0;
+  for (const { file, text } of files) {
+    const lines = text.split("\n");
     for (let index = 0; index < lines.length; index += 1) {
+      if (++processed % AUDIT_YIELD_EVERY === 0) await yieldToEventLoop();
       const line = lines[index].trim();
       if (!line) continue;
       let parsed: unknown;
@@ -645,7 +737,6 @@ async function inspectLedger(): Promise<{
       previous = parsed;
     }
   }
-  const head = await readHead();
   if (events.length && (!head || head.lastHash !== events.at(-1)?.hash))
     issues.push("The persisted audit head does not match the newest event.");
   if (!events.length && head)
@@ -674,57 +765,57 @@ function time(value?: string) {
 
 /** Reads retained events newest-first with filtering, pagination, and verification. */
 export async function readAuditEvents(query: AuditQuery = {}): Promise<AuditPage> {
-  return serialized(() =>
-    withFileLock(async () => {
-      const { events, integrity } = await inspectLedger();
-      const action = query.action?.trim().toLowerCase();
-      const actor = query.actor?.trim();
-      const target = query.target?.trim();
-      const search = query.search?.trim().toLowerCase();
-      const from = time(query.from);
-      const to = time(query.to);
-      const filtered = events
-        .filter((event) => !action || event.action.toLowerCase().includes(action))
-        .filter((event) => !query.result || event.result === query.result)
-        .filter((event) => contains(event.actor, actor))
-        .filter((event) => contains(event.target, target))
-        .filter((event) => {
-          const timestamp = Date.parse(event.timestamp);
-          return (from === undefined || timestamp >= from) &&
-            (to === undefined || timestamp <= to);
-        })
-        .filter(
-          (event) =>
-            !search ||
-            JSON.stringify({
-              action: event.action,
-              actor: event.actor,
-              target: event.target,
-              details: event.details,
-            })
-              .toLowerCase()
-              .includes(search),
-        )
-        .reverse();
-      const pageSize = Math.min(100, Math.max(1, Math.trunc(query.pageSize ?? 25)));
-      const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-      const page = Math.min(
-        totalPages,
-        Math.max(1, Math.trunc(query.page ?? 1)),
-      );
-      const offset = (page - 1) * pageSize;
-      return {
-        events: filtered.slice(offset, offset + pageSize),
-        pagination: {
-          page,
-          pageSize,
-          total: filtered.length,
-          totalPages,
-        },
-        integrity,
-      };
-    }),
+  const snapshot = await serialized(() => withFileLock(snapshotLedger));
+  const { events, integrity } = await inspectLedger(snapshot);
+  const action = query.action?.trim().toLowerCase();
+  const actor = query.actor?.trim();
+  const target = query.target?.trim();
+  const search = query.search?.trim().toLowerCase();
+  const from = time(query.from);
+  const to = time(query.to);
+  const matches = (event: AuditEvent) => {
+    if (action && !event.action.toLowerCase().includes(action)) return false;
+    if (query.result && event.result !== query.result) return false;
+    if (!contains(event.actor, actor) || !contains(event.target, target))
+      return false;
+    const timestamp = Date.parse(event.timestamp);
+    if (from !== undefined && timestamp < from) return false;
+    if (to !== undefined && timestamp > to) return false;
+    return (
+      !search ||
+      JSON.stringify({
+        action: event.action,
+        actor: event.actor,
+        target: event.target,
+        details: event.details,
+      })
+        .toLowerCase()
+        .includes(search)
+    );
+  };
+  const filtered: AuditEvent[] = [];
+  for (let index = 0; index < events.length; index += 1) {
+    if (matches(events[index])) filtered.push(events[index]);
+    if ((index + 1) % AUDIT_YIELD_EVERY === 0) await yieldToEventLoop();
+  }
+  filtered.reverse();
+  const pageSize = Math.min(100, Math.max(1, Math.trunc(query.pageSize ?? 25)));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const page = Math.min(
+    totalPages,
+    Math.max(1, Math.trunc(query.page ?? 1)),
   );
+  const offset = (page - 1) * pageSize;
+  return {
+    events: filtered.slice(offset, offset + pageSize),
+    pagination: {
+      page,
+      pageSize,
+      total: filtered.length,
+      totalPages,
+    },
+    integrity,
+  };
 }
 
 export function resetAuditQueueForTests() {

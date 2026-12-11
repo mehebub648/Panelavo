@@ -2,6 +2,7 @@ import {
   getPanelKnownDomains,
   getPanelPublicDomain,
 } from "@/server/sites/panel-self";
+import { MCP_SCOPES } from "./scopes";
 
 export type McpPublicUrls = {
   origin: string;
@@ -108,7 +109,7 @@ export function mcpProtectedResourceMetadata(urls: McpPublicUrls) {
   return {
     resource: urls.resource,
     authorization_servers: [urls.issuer],
-    scopes_supported: ["panelavo:access"],
+    scopes_supported: [...MCP_SCOPES],
     bearer_methods_supported: ["header"],
     resource_documentation: `${urls.origin}/ai-access`,
   };
@@ -125,6 +126,6 @@ export function mcpAuthorizationServerMetadata(urls: McpPublicUrls) {
     grant_types_supported: ["authorization_code", "refresh_token"],
     token_endpoint_auth_methods_supported: ["none"],
     code_challenge_methods_supported: ["S256"],
-    scopes_supported: ["panelavo:access"],
+    scopes_supported: [...MCP_SCOPES],
   };
 }

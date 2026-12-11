@@ -1,7 +1,8 @@
+import { withRequestScope } from "@/server/request-scope";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export function GET() {
+function handleGET() {
   const value = process.env.PANELAVO_OPENAI_APPS_CHALLENGE;
   if (process.env.PANELAVO_PLUGIN_ENABLED !== "1" || !value)
     return new Response("Not found", { status: 404 });
@@ -12,3 +13,5 @@ export function GET() {
     },
   });
 }
+
+export const GET = withRequestScope(handleGET);

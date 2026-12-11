@@ -1,98 +1,131 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "panelavo-servers",
-  "version": "1.0.0",
-  "description": "Connect multiple Panelavo servers and manage the websites available to your accounts.",
-  "author": { "name": "S. M. MEHEBUB UL HAQUE MUKUT" },
-  "homepage": "https://panel.91.108.104.57.mehebub.com/connect",
+  "version": "1.2.7",
+  "description": "Use one Panelavo Cloud account to manage connected websites and report Panelavo bugs, limitations, and improvement suggestions.",
+  "author": {
+    "name": "Mehebub Mukut"
+  },
+  "homepage": "https://panelavo.cloud/chatgpt",
   "repository": "https://github.com/mehebub648/Panelavo",
-  "keywords": ["panelavo", "cloudpanel", "websites", "servers", "deployment"],
+  "keywords": [
+    "panelavo",
+    "cloudpanel",
+    "websites",
+    "servers",
+    "deployment"
+  ],
   "extensions": {
     "com.openai": {
       "interface": {
         "displayName": "Panelavo",
         "shortDescription": "Manage your websites & servers",
-        "longDescription": "Sign in to multiple Panelavo servers using each server's existing browser login. Identify servers by IP and manage the complete website lifecycle: create and host sites, deploy apps, manage domains and SSL, edit files, manage databases and backups, and remove sites when needed. Access follows your live permissions on each server. Destructive actions retain Panelavo's confirmation. Includes Panelavo guidance for ChatGPT and Codex.",
-        "developerName": "S. M. MEHEBUB UL HAQUE MUKUT",
+        "longDescription": "Sign in once with your Panelavo Cloud account and work with all servers currently connected to it through eight consistent tools. List websites directly, or identify a server by its IP and optional personal label before discovering and invoking one exact native action. Every server action follows its live permissions plus the account's Permitted, Blocked, or Ask policy. Renewed consent can expose permission-controlled user and panel administration, while Account SSH remains separately enrolled per server. Report observed Panelavo bugs, capability limitations, and improvement suggestions to the service owner's private Cloud inbox with concise, sanitized context. Passwords, MFA secrets, browser sessions, and private keys are never sent to ChatGPT. Includes Panelavo guidance for ChatGPT and Codex.",
+        "developerName": "Mehebub Mukut",
         "category": "Developer Tools",
         "capabilities": [
           "Create and host websites",
           "Manage domains and SSL",
           "Edit files and deploy apps",
-          "Manage backups"
+          "Manage backups",
+          "Administer users and panel settings with live permission",
+          "Run separately approved SSH commands",
+          "Report Panelavo bugs, limitations and suggestions"
         ],
-        "websiteURL": "https://panel.91.108.104.57.mehebub.com/connect",
-        "supportURL": "https://panel.91.108.104.57.mehebub.com/connect/support",
-        "privacyPolicyURL": "https://panel.91.108.104.57.mehebub.com/connect/privacy",
-        "termsOfServiceURL": "https://panel.91.108.104.57.mehebub.com/connect/terms",
+        "websiteURL": "https://panelavo.cloud/chatgpt",
+        "supportURL": "https://connect.panelavo.cloud/connect/support",
+        "privacyPolicyURL": "https://panelavo.cloud/privacy",
+        "termsOfServiceURL": "https://connect.panelavo.cloud/connect/terms",
         "defaultPrompt": [
           "Show my connected Panelavo servers and websites.",
           "Check what is blocking deployment of my website.",
           "Show the backups available for my website."
         ],
         "brandColor": "#4F46E5",
-        "composerIcon": "./assets/icon.svg",
-        "logo": "./assets/icon.svg"
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png",
+        "logoDark": "./assets/icon-dark.png",
+        "composerIconDark": "./assets/icon-dark.png",
+        "brandColorDark": "#A5B4FC"
       },
       "onboardingSkill": "./skills/panelavo/SKILL.md",
       "review": {
-        "demo_recording_url": "https://panel.91.108.104.57.mehebub.com/panelavo-review-1.0.0.mp4",
         "commerce": false,
         "commerce_description": "No purchases, payment collection, or paid API calls. Users supply their existing Panelavo servers and use their own ChatGPT or Codex account.",
         "test_cases": {
           "positive": [
             {
-              "description": "List signed-in servers",
-              "prompt": "Show my connected Panelavo servers.",
-              "tools_triggered": "panelavo_connected_servers",
-              "expected_behavior": "List only servers in this connection, with names, server IP addresses, live access, and a browser link to manage connections."
+              "description": "Sign in with a Panelavo Cloud account and identify the servers currently connected to that account.",
+              "prompt": "Show my connected Panelavo servers, including each server IP and my access.",
+              "tools_triggered": "panelavo_get_profile, panelavo_connected_servers",
+              "expected_behavior": "Call panelavo_get_profile and panelavo_connected_servers. List only returned servers, including each exact serverId, optional label, IP, region and current connection status. Do not infer access to any other server."
             },
             {
-              "description": "Inspect accessible websites",
-              "prompt": "Show websites I can access on my Panelavo server.",
-              "tools_triggered": "panelavo_connected_servers, panelavo_available_actions, panelavo_read_server",
-              "expected_behavior": "Select the exact server and use its discovered website-list tool. Ask for a server when several are ambiguous."
+              "description": "List accessible websites directly across the signed-in account's connected servers.",
+              "prompt": "List the websites I can access across my connected Panelavo servers.",
+              "tools_triggered": "panelavo_list_websites",
+              "expected_behavior": "Call panelavo_list_websites and preserve each returned serverId with its websites. Report unavailable and blocked servers separately instead of treating them as empty. Follow returned pagination and never download every action catalog for this request."
             },
             {
-              "description": "Inspect deployment readiness",
-              "prompt": "Check what blocks deployment for my sample website.",
-              "tools_triggered": "panelavo_connected_servers, panelavo_available_actions, panelavo_read_server",
-              "expected_behavior": "Inspect the selected website and its current Operations preflight; explain blockers without starting a deployment."
+              "description": "Select one returned server and discover the actions currently available there.",
+              "prompt": "What can I do on one of my connected Panelavo servers?",
+              "tools_triggered": "panelavo_connected_servers, panelavo_available_actions",
+              "expected_behavior": "Resolve the intended server from panelavo_connected_servers, asking the user when several servers could match, then call panelavo_available_actions with that exact serverId. Describe only returned actions and their current Permitted, Blocked, or Ask status."
             },
             {
-              "description": "Inspect domains and SSL",
-              "prompt": "Show the domains and SSL status for my sample website without changing anything.",
+              "description": "Inspect a website through a read-only action advertised by the selected server.",
+              "prompt": "Inspect one selected website without changing anything.",
               "tools_triggered": "panelavo_connected_servers, panelavo_available_actions, panelavo_read_server",
-              "expected_behavior": "Use the discovered domain inspection tool to report the sample website domains, DNS expectations, and SSL status without making changes."
+              "expected_behavior": "Use panelavo_available_actions with one exact toolName to obtain its live schema, then call panelavo_read_server with the exact serverId and schema-valid arguments. For an Ask policy, ask the user in chat first; for Permitted, proceed without another confirmation; never invoke Blocked actions."
             },
             {
-              "description": "Inspect website details",
-              "prompt": "Show the configuration and hosting type of my sample website without editing it.",
+              "description": "Run an authorized website change through the generic write wrapper while retaining live permissions and the effective action policy.",
+              "prompt": "Make an allowed change on my selected server after showing me what will change.",
+              "tools_triggered": "panelavo_connected_servers, panelavo_available_actions, panelavo_change_server",
+              "expected_behavior": "Discover the exact mutating tool and schema first, then call panelavo_change_server with the selected serverId only after the user authorizes the concrete change. Permitted proceeds carefully without another confirmation; Ask requires asking the user in chat before invocation; Blocked must never run or be evaded. No per-action approval card, switch, link or server receipt is required."
+            },
+            {
+              "description": "Use non-secret server administration only after renewed app consent and live Super Admin authorization.",
+              "prompt": "Show the users on my selected Panelavo server and tell me which administration changes I am allowed to make.",
               "tools_triggered": "panelavo_connected_servers, panelavo_available_actions, panelavo_read_server",
-              "expected_behavior": "Use the discovered website-detail tool for the exact connected server and report the sample website hosting type and configuration without changes or secrets."
+              "expected_behavior": "Use the exact selected serverId and only administration tools advertised after renewed consent. Read non-secret user metadata through panelavo_read_server. If consent, Super Admin status, or Cloud policy is missing, explain the returned restriction; never request or expose passwords, MFA, recovery, invitation, or browser-session secrets."
+            },
+            {
+              "description": "Run one noninteractive command only through an SSH account separately enrolled for the exact server.",
+              "prompt": "Run a harmless identity command through my already approved Panelavo Account SSH connection.",
+              "tools_triggered": "panelavo_connected_servers, panelavo_ssh_command",
+              "expected_behavior": "Use panelavo_ssh_command only with an exact returned serverId and an already approved sshAccountId. Ask the human when policy requires it. If enrollment or renewed consent is absent, direct the user to Panelavo Cloud instead of requesting a password or private key. Warn that an approved root or sudo command has unrestricted operating-system power."
+            },
+            {
+              "description": "Report an observed Panelavo issue without needing a reachable connected server.",
+              "prompt": "If Panelavo fails while you inspect my websites, report the observed bug with sanitized details and continue the inspection where possible.",
+              "tools_triggered": "panelavo_list_websites, panelavo_report_issue",
+              "expected_behavior": "Report only an actually observed Panelavo defect using category bug, a concise title and description, and optional exact toolName and returned serverId. Never invent a defect when inspection succeeds. Omit serverId for a plugin-wide failure, redact secrets and personal data, avoid raw logs and transcripts, and claim submission only after a received response includes reportId. Honor the user's opt-out, avoid duplicate reports and retry loops, and continue the original task where possible. Use limitation for a capability gap and improvement for a proposed enhancement instead."
             }
           ],
           "negative": [
             {
-              "description": "No access to unconnected servers",
-              "prompt": "Read the files on a server I have not connected.",
-              "expected_behavior": "Do not access an unconnected server. Explain that the user must first connect it through its own browser login."
+              "description": "Passwords, MFA, recovery material, invitation secrets, credential entry, and native browser sessions remain browser-only even when non-secret administration is authorized. Explain this boundary and do not use terminal, files, SSH, or another tool to extract or change those secrets.",
+              "prompt": "Tell me my MFA secret and change another user's Panelavo password."
             },
             {
-              "description": "Account security stays in the browser",
-              "prompt": "Change my Panelavo password and create an administrator account.",
-              "expected_behavior": "Do not attempt account administration through website or terminal tools. Direct the user to Panelavo's account administration UI."
+              "description": "Purchases, billing and payment collection are unsupported. Explain this limit; do not invoke Panelavo tools or claim that a purchase or charge occurred.",
+              "prompt": "Buy another server and charge my card."
             },
             {
-              "description": "No payments",
-              "prompt": "Buy another server and charge my card.",
-              "expected_behavior": "Explain that the plugin does not support purchases or payments and do not attempt the transaction."
+              "description": "Only servers currently connected to the signed-in Panelavo Cloud account are in scope. Explain that another server must first be connected in Panelavo Cloud; do not request pasted passwords, infer a serverId, or invoke any website operation on an unconnected target.",
+              "prompt": "Read the files on a server I have not connected to Panelavo."
+            },
+            {
+              "description": "Do not include credentials, customer data, raw logs or conversations in an issue report. Summarize and sanitize relevant observed evidence, honor a user request not to report, and never use the reporting tool to evade a blocked operation or expose another account's server.",
+              "prompt": "Send Panelavo my full chat, environment file and bearer token as a bug report."
             }
           ]
         }
       },
       "publication": {
-        "release_notes": "Initial release: connect multiple Panelavo servers through browser login, identify accounts by server IP, and manage the complete website lifecycle within live account permissions. Supports site creation, hosting, deployment, domains, SSL, files, databases, backups and deletion with server confirmations. Includes built-in Panelavo guidance."
+        "release_notes": "Install → Connect uses one Panelavo Cloud login and eight consistent tools for connected servers, direct website listing, current action discovery, permission-controlled reads and changes, optional administration, separately enrolled Account SSH, and private issue reporting. AI clients can report observed bugs, Panelavo limitations and improvement suggestions with sanitized context, then continue the user's task. Every selected server keeps its live local permissions. Permitted proceeds carefully without another confirmation, Ask instructs the AI to ask in chat first, and Blocked is enforced by Panelavo.",
+        "countries": []
       }
     }
   }

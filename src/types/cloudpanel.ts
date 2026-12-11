@@ -31,6 +31,7 @@ export interface CloudPanelUser {
 export interface CloudPanelSession {
   cookies: Record<string, string>;
   usernameHint?: string;
+  userId?: string;
   cliAuthenticated?: boolean;
   pendingTwoFactor?: boolean;
   twoFactorPath?: string;
@@ -41,6 +42,7 @@ export interface CloudPanelSession {
 export type SiteSectionExecutionOptions = {
   signal?: AbortSignal;
   onProgress?: (event: import("@/lib/deployment").DeploymentProgress) => Promise<void>;
+  operationId?: string;
 };
 
 export type SiteReleaseOperation =
@@ -126,6 +128,8 @@ export type SiteEndpointOperation =
 export type SiteEndpointResult = {
   ports?: SiteEndpointPort[];
   probe?: SiteEndpointProbe;
+  inspectionAvailable?: boolean;
+  inspectionDetail?: string;
   checkedAt: string;
 };
 
@@ -147,6 +151,11 @@ export interface CloudPanelSite {
   categoryLabel?: string;
   categoryOrder?: number;
   url: string;
+  /**
+   * The certificate Nginx serves, from CloudPanel's records. Missing when the
+   * installed root bridge predates this field.
+   */
+  certificate?: { type: string; expiresAt?: string | null } | null;
   meta?: {
     aliases?: string[];
     // Set on linked-service sites: the parent's system domain and the
@@ -397,6 +406,34 @@ export interface ServerInformation extends ServerInfo {
   ipv6Addresses: string[];
 }
 
+export type AccountSshTarget = {
+  username: string;
+  uid: number;
+  gid: number;
+  home: string;
+  shell: string;
+  hostKey: string;
+  hostKeyFingerprint: string;
+};
+
+export type AccountSshOperation =
+  | { action: "inspect"; targetUnixUser: string }
+  | {
+      action: "authorize";
+      authorizationId: string;
+      targetUnixUser: string;
+      expectedUid: number;
+      expectedActorId: string;
+      publicKey: string;
+    }
+  | {
+      action: "revoke";
+      authorizationId: string;
+      targetUnixUser: string;
+      expectedUid: number;
+      expectedActorId: string;
+    };
+
 export interface ServerMaintenanceState {
   checkedAt: string;
   availableUpdates: number;
@@ -457,6 +494,12 @@ export interface CloudPanelClient {
     domain: string,
     section: string,
   ): Promise<unknown>;
+  /** Up to four distinct sections of one website, keyed by section name. */
+  getSiteSections(
+    session: CloudPanelSession,
+    domain: string,
+    sections: string[],
+  ): Promise<Record<string, unknown>>;
   manageSiteSection(
     session: CloudPanelSession,
     domain: string,
@@ -501,6 +544,10 @@ export interface CloudPanelClient {
     session: CloudPanelSession,
     input: VpnManageInput,
   ): Promise<VpnManageResult>;
+  manageAccountSsh(
+    session: CloudPanelSession,
+    input: AccountSshOperation,
+  ): Promise<AccountSshTarget & { authorizationId?: string }>;
   updateProfile(
     session: CloudPanelSession,
     input: UpdateProfileInput,

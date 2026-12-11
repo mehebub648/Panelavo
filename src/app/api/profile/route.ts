@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/server/request-scope";
 import type { NextRequest } from "next/server";
 import type { UpdateProfileInput } from "@/types/cloudpanel";
 import { requireUser } from "@/server/auth/require-user";
@@ -7,13 +8,14 @@ import { AppError } from "@/server/cloudpanel/errors";
 import { assertWriteRequest, rateLimit } from "@/server/security/request";
 import { fail, ok } from "@/server/http";
 import { revokeAllMcpConnections } from "@/server/mcp/oauth";
-import { revokeFleetAuthorizationForUser } from "@/server/fleet/service";
+import { revokeAllApiTokens } from "@/server/auth/api-tokens";
+import { audit } from "@/server/security/log";
 import {
   getSecuritySettings,
   passwordPolicyError,
 } from "@/server/settings/store";
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     assertWriteRequest(request);
     const session = await requireUser();
@@ -73,10 +75,13 @@ export async function POST(request: NextRequest) {
     if (action === "change-password") {
       await revokeOtherUserSessions(session.user.username, session.id);
       await revokeAllMcpConnections(session.user.id, session.user.username);
-      await revokeFleetAuthorizationForUser(session.user);
+      await revokeAllApiTokens(session.user.id, { includeDeployment: false });
+      audit("authentication.password_changed", "success", { user: session.user.username });
     }
     return ok({ user });
   } catch (error) {
     return fail(error);
   }
 }
+
+export const POST = withRequestScope(handlePOST);

@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 /* eslint-disable @next/next/no-html-link-for-pages -- Raw anchors exercise the document navigation listener. */
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NavigationLoading } from "./navigation-loading";
 const route = vi.hoisted(() => ({
-  pathname: "/servers/node",
+  pathname: "/sites/example.test",
   search: "tab=websites",
 }));
 vi.mock("next/navigation", () => ({
@@ -17,23 +17,27 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe("navigation loading completion", () => {
-  it("clears the overlay immediately when only the remote tab query changes", () => {
+  it("clears the overlay immediately when only the query changes", () => {
     vi.useFakeTimers();
     route.search = "tab=websites";
-    window.history.replaceState({}, "", "/servers/node?tab=websites");
+    window.history.replaceState({}, "", "/sites/example.test?tab=websites");
     const view = render(
       <>
         <NavigationLoading />
-        <a href="/servers/node?tab=settings">Settings</a>
+        <a href="/sites/example.test?tab=settings">Settings</a>
       </>,
     );
     fireEvent.click(screen.getByText("Settings"));
+    // The overlay starts after the click has finished dispatching.
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
     expect(screen.queryByRole("status")).not.toBeNull();
     route.search = "tab=settings";
     view.rerender(
       <>
         <NavigationLoading />
-        <a href="/servers/node?tab=settings">Settings</a>
+        <a href="/sites/example.test?tab=settings">Settings</a>
       </>,
     );
     expect(screen.queryByRole("status")).toBeNull();
@@ -43,7 +47,7 @@ describe("navigation loading completion", () => {
     window.history.replaceState(
       {},
       "",
-      "/servers/node?tab=settings#connected-servers",
+      "/sites/example.test?tab=settings#notifications",
     );
     render(<NavigationLoading />);
     fireEvent.popState(window);

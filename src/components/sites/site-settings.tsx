@@ -23,14 +23,10 @@ export function SiteSettings({
   initialSite,
   user,
   uptime,
-  apiBase = "",
-  routeBase = "/sites",
 }: {
   initialSite: CloudPanelSite;
   user: CloudPanelUser;
   uptime: { config: UptimeConfig; state: UptimeState };
-  apiBase?: string;
-  routeBase?: string;
 }) {
   const router = useRouter();
   const [site, setSite] = useState(initialSite);
@@ -38,9 +34,14 @@ export function SiteSettings({
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const [dirty, setDirty] = useState(false);
+  const [pendingHref, setPendingHref] = useState<string>();
+  const allowLeave = useRef(false);
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
     message: string;
+    confirmationPhrase?: string;
+    confirmText?: string;
     onConfirm: () => void;
   } | null>(null);
 
@@ -63,17 +64,36 @@ export function SiteSettings({
       ? runtimeVersions
       : [currentRuntime, ...runtimeVersions]
     : null;
+  const assignedPort =
+    typeof site.meta?.id === "number" &&
+    Number.isInteger(site.meta.id) &&
+    site.meta.id >= 1024 &&
+    site.meta.id <= 65535
+      ? site.meta.id
+      : null;
+  const hasAssignedUpstream =
+    assignedPort !== null &&
+    !site.meta?.parent &&
+    ["nodejs", "python", "docker", "reverse-proxy"].includes(site.type ?? "");
+  const assignedUpstream =
+    assignedPort === null ? "" : `http://127.0.0.1:${assignedPort}`;
+  const currentUpstream = ["nodejs", "python"].includes(site.type ?? "")
+    ? typeof site.appPort === "number"
+      ? `http://127.0.0.1:${site.appPort}`
+      : "Not available"
+    : site.reverseProxyUrl || "Not available";
+  const usesAssignedUpstream = currentUpstream === assignedUpstream;
 
   useEffect(() => {
     if (!hasRuntime || !user.canCreateSites) return;
-    fetch(`${apiBase}/api/sites/options`, { cache: "no-store" })
+    fetch("/api/sites/options", { cache: "no-store" })
       .then((response) => response.json())
       .then((result) => {
         if (result.success)
           setOptions(result.data.options as SiteCreationOptions);
       })
       .catch(() => undefined);
-  }, [apiBase, hasRuntime, user.canCreateSites]);
+  }, [hasRuntime, user.canCreateSites]);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -86,31 +106,99 @@ export function SiteSettings({
     return () => document.removeEventListener("keydown", shortcut);
   }, []);
 
+  useEffect(() => {
+    if (!dirty) return;
+    function warnBeforeLeaving(event: BeforeUnloadEvent) {
+      if (allowLeave.current) return;
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    function warnBeforeFollowingLink(event: MouseEvent) {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      const target = event.target;
+      const link =
+        target instanceof Element
+          ? target.closest<HTMLAnchorElement>("a[href]")
+          : null;
+      if (!link || link.target === "_blank" || link.hasAttribute("download"))
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPendingHref(link.href);
+    }
+    window.addEventListener("beforeunload", warnBeforeLeaving);
+    document.addEventListener("click", warnBeforeFollowingLink, true);
+    return () => {
+      window.removeEventListener("beforeunload", warnBeforeLeaving);
+      document.removeEventListener("click", warnBeforeFollowingLink, true);
+    };
+  }, [dirty]);
+
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
+    if (busy || confirmAction) return;
     setError("");
     setSaved(false);
     const data = new FormData(event.currentTarget);
-    const body: Record<string, string | number> = {
-      label: String(data.get("label") ?? ""),
-      applicationRootDirectory: String(
-        data.get("applicationRootDirectory") ?? "",
-      ),
-      servingDirectory: String(data.get("servingDirectory") ?? ""),
-    };
+    const body: Record<string, string | number> = {};
+    for (const [field, current] of [
+      ["label", site.label ?? ""],
+      [
+        "applicationRootDirectory",
+        site.applicationRootDirectory ?? site.rootDirectory,
+      ],
+      ["servingDirectory", site.rootDirectory],
+    ] as const) {
+      const next = String(data.get(field) ?? "").trim();
+      if (next !== (current ?? "")) body[field] = next;
+    }
     if (["php", "nodejs", "python"].includes(site.type ?? ""))
-      body.runtimeVersion = String(data.get("runtimeVersion") ?? "");
+      if (String(data.get("runtimeVersion") ?? "") !== currentRuntime)
+        body.runtimeVersion = String(data.get("runtimeVersion") ?? "");
     if (["nodejs", "python"].includes(site.type ?? ""))
-      body.appPort = Number(data.get("appPort"));
+      if (Number(data.get("appPort")) !== site.appPort)
+        body.appPort = Number(data.get("appPort"));
     if (
       (site.type === "reverse-proxy" || site.type === "docker") &&
       !site.meta?.parent
     )
-      body.reverseProxyUrl = String(data.get("reverseProxyUrl") ?? "");
+      if (
+        String(data.get("reverseProxyUrl") ?? "").trim() !==
+        (site.reverseProxyUrl ?? "")
+      )
+        body.reverseProxyUrl = String(data.get("reverseProxyUrl") ?? "").trim();
+    if (!Object.keys(body).length) {
+      setSaved(true);
+      setDirty(false);
+      return;
+    }
+    if (body.appPort !== undefined || body.reverseProxyUrl !== undefined) {
+      const previous =
+        site.reverseProxyUrl ?? `http://127.0.0.1:${site.appPort}`;
+      const next = body.reverseProxyUrl ?? `http://127.0.0.1:${body.appPort}`;
+      setConfirmAction({
+        title: "Change website routing",
+        message: `Change the website upstream from ${previous} to ${next}? This updates where NGINX sends traffic immediately. Start and verify your application at the new address first. This does not change or restart the application.`,
+        onConfirm: () => void submitSettings(body),
+      });
+      return;
+    }
+    await submitSettings(body);
+  }
+
+  async function submitSettings(body: Record<string, string | number>) {
+    setBusy(true);
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(site.domain)}`,
+        `/api/sites/${encodeURIComponent(site.domain)}`,
         {
           method: "PATCH",
           headers: { "content-type": "application/json" },
@@ -122,12 +210,14 @@ export function SiteSettings({
         throw new Error(result.error?.message || "Update failed.");
       setSite(result.data.site);
       setSaved(true);
+      setDirty(false);
       toast.success("Website settings saved");
       router.refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Update failed.");
     } finally {
       setBusy(false);
+      setConfirmAction(null);
     }
   }
 
@@ -137,14 +227,16 @@ export function SiteSettings({
       message:
         site.type === "docker"
           ? `Permanently delete ${site.domain}, stop and remove every container in its dedicated rootless daemon, remove its images, volumes, migration state, and files, then disable the user service and lingering? This action cannot be undone.`
-          : `Permanently delete ${site.domain} and its files? This action cannot be undone.`,
+          : `Permanently delete ${site.domain}, its databases and its files? This action cannot be undone.`,
+      confirmationPhrase: site.domain,
+      confirmText: "Delete website",
       onConfirm: async () => {
         setConfirmAction(null);
         setBusy(true);
         setError("");
         try {
           const response = await fetch(
-            `${apiBase}/api/sites/${encodeURIComponent(site.domain)}`,
+            `/api/sites/${encodeURIComponent(site.domain)}`,
             {
               method: "DELETE",
               headers: { "content-type": "application/json" },
@@ -154,7 +246,7 @@ export function SiteSettings({
           const result = await response.json();
           if (!result.success)
             throw new Error(result.error?.message || "Deletion failed.");
-          router.replace(routeBase);
+          router.replace("/sites");
           router.refresh();
         } catch (reason) {
           setError(
@@ -226,7 +318,7 @@ export function SiteSettings({
       )}
 
       {error && (
-        <div className="animate-in fade-in zoom-in-95 rounded-xl border border-red-200/60 bg-red-50/40 p-4 text-sm text-red-600">
+        <div className="animate-zoom-in rounded-xl border border-red-200/60 bg-red-50/40 p-4 text-sm text-red-600">
           <div className="flex items-center gap-2 font-bold">
             <AlertTriangle className="h-4 w-4" /> Error
           </div>
@@ -237,13 +329,17 @@ export function SiteSettings({
       <form
         ref={formRef}
         onSubmit={save}
+        onChange={() => {
+          setDirty(true);
+          setSaved(false);
+        }}
         className="animate-fade-in overflow-hidden rounded-2xl border border-white/40 bg-white/60 shadow-card backdrop-blur-md transition-all hover:shadow-card-hover"
       >
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200/50 bg-slate-50/40 px-5 py-4 sm:px-6">
           <div>
             <h3 className="font-bold">Website configuration</h3>
             <p className="mt-1 text-sm text-slate-500">
-              Saving reloads NGINX automatically.
+              Save only the settings you change. Traffic changes reload NGINX.
             </p>
           </div>
           {user.canCreateSites && (
@@ -275,7 +371,7 @@ export function SiteSettings({
               htmlFor="applicationRootDirectory"
               className="font-medium text-slate-700"
             >
-              Root directory
+              Project folder
             </Label>
             <Input
               id="applicationRootDirectory"
@@ -289,112 +385,161 @@ export function SiteSettings({
               Environment, and backups.
             </p>
           </div>
-          <div>
-            <Label
-              htmlFor="servingDirectory"
-              className="font-medium text-slate-700"
+          {hasAssignedUpstream && (
+            <div
+              className="border-panel-200 rounded-xl border bg-panel-50/50 p-4 sm:col-span-2"
+              aria-label="Assigned website port"
             >
-              Serving directory
-            </Label>
-            <Input
-              id="servingDirectory"
-              name="servingDirectory"
-              defaultValue={site.rootDirectory}
-              disabled={!user.canCreateSites}
-              className="mt-1.5 bg-white/70 transition-all focus:ring-2 focus:ring-panel-500/50"
-            />
-            <p className="mt-1.5 text-xs text-slate-400">
-              Document root served by NGINX, commonly the project&apos;s public
-              folder for PHP or static websites.
-            </p>
-          </div>
-          {hasRuntime && (
-            <div>
-              <Label
-                htmlFor="runtimeVersion"
-                className="font-medium text-slate-700"
-              >
-                Runtime version
-              </Label>
-              {runtimeChoices ? (
-                <Select
-                  id="runtimeVersion"
-                  name="runtimeVersion"
-                  defaultValue={currentRuntime || runtimeChoices[0]}
-                  disabled={!user.canCreateSites}
-                  className="mt-1.5 bg-white/70"
-                >
-                  {runtimeChoices.map((version) => (
-                    <option key={version} value={version}>
-                      {site.type === "php"
-                        ? "PHP"
-                        : site.type === "nodejs"
-                          ? "Node.js"
-                          : "Python"}{" "}
-                      {version}
-                    </option>
-                  ))}
-                </Select>
-              ) : (
-                <Input
-                  id="runtimeVersion"
-                  name="runtimeVersion"
-                  defaultValue={currentRuntime || site.runtimeVersion}
-                  disabled={!user.canCreateSites}
-                  className="mt-1.5 bg-white/70 transition-all focus:ring-2 focus:ring-panel-500/50"
-                />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-semibold text-slate-800">
+                  Assigned website port
+                </h4>
+                <code className="rounded bg-white px-2 py-1 text-sm font-semibold text-panel-700">
+                  {assignedPort}
+                </code>
+              </div>
+              <p className="mt-2 text-sm text-slate-600">
+                This port matches site id {assignedPort}. Configure the
+                application to listen on <b>127.0.0.1:{assignedPort}</b> so the
+                website id, user, and traffic target stay aligned.
+              </p>
+              {!usesAssignedUpstream && (
+                <p className="mt-2 text-xs text-amber-700">
+                  Existing custom upstream: <b>{currentUpstream}</b>. It stays
+                  active unless you deliberately change it in Advanced settings.
+                </p>
               )}
             </div>
           )}
-          {["nodejs", "python"].includes(site.type ?? "") && (
-            <div>
-              <Label htmlFor="appPort" className="font-medium text-slate-700">
-                Application port
-              </Label>
-              <Input
-                id="appPort"
-                name="appPort"
-                type="number"
-                min={1024}
-                max={65535}
-                defaultValue={site.appPort}
-                disabled={!user.canCreateSites}
-                className="mt-1.5 bg-white/70 transition-all focus:ring-2 focus:ring-panel-500/50"
-              />
-              <p className="mt-1.5 text-xs text-slate-400">
-                This is the private loopback port CloudPanel sends traffic to.
-                Changing it never changes the website id, user, or system
-                domain; the server rejects ports already owned by another
-                service.
-              </p>
-            </div>
-          )}
-          {(site.type === "reverse-proxy" || site.type === "docker") &&
-            !site.meta?.parent && (
+          <details className="rounded-lg border p-4 sm:col-span-2">
+            <summary className="cursor-pointer font-medium">
+              Advanced: public folder and website routing
+            </summary>
+            <p className="mt-2 text-sm text-slate-500">
+              Keep these defaults unless your deployment needs a different
+              public folder or upstream. For PHP and static sites, the public
+              folder is often the project&apos;s public subfolder.
+            </p>
+            <div className="mt-4 grid gap-5 sm:grid-cols-2">
               <div>
                 <Label
-                  htmlFor="reverseProxyUrl"
+                  htmlFor="servingDirectory"
                   className="font-medium text-slate-700"
                 >
-                  {site.type === "docker"
-                    ? "Container URL"
-                    : "Reverse proxy URL"}
+                  Public web folder
                 </Label>
                 <Input
-                  id="reverseProxyUrl"
-                  name="reverseProxyUrl"
-                  defaultValue={site.reverseProxyUrl}
+                  id="servingDirectory"
+                  name="servingDirectory"
+                  defaultValue={site.rootDirectory}
                   disabled={!user.canCreateSites}
                   className="mt-1.5 bg-white/70 transition-all focus:ring-2 focus:ring-panel-500/50"
                 />
-                {site.type === "docker" && (
-                  <p className="mt-1.5 text-xs text-slate-400">
-                    Traffic is proxied to this address — usually the published
-                    port of your container.
-                  </p>
-                )}
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Document root served by NGINX, commonly the project&apos;s
+                  public folder for PHP or static websites.
+                </p>
               </div>
-            )}
+              {hasRuntime && (
+                <div>
+                  <Label
+                    htmlFor="runtimeVersion"
+                    className="font-medium text-slate-700"
+                  >
+                    Runtime version
+                  </Label>
+                  {runtimeChoices ? (
+                    <Select
+                      id="runtimeVersion"
+                      name="runtimeVersion"
+                      defaultValue={currentRuntime || runtimeChoices[0]}
+                      disabled={!user.canCreateSites}
+                      className="mt-1.5 bg-white/70"
+                    >
+                      {runtimeChoices.map((version) => (
+                        <option key={version} value={version}>
+                          {site.type === "php"
+                            ? "PHP"
+                            : site.type === "nodejs"
+                              ? "Node.js"
+                              : "Python"}{" "}
+                          {version}
+                        </option>
+                      ))}
+                    </Select>
+                  ) : (
+                    <Input
+                      id="runtimeVersion"
+                      name="runtimeVersion"
+                      defaultValue={currentRuntime || site.runtimeVersion}
+                      disabled={!user.canCreateSites}
+                      className="mt-1.5 bg-white/70 transition-all focus:ring-2 focus:ring-panel-500/50"
+                    />
+                  )}
+                </div>
+              )}
+              {["nodejs", "python"].includes(site.type ?? "") && (
+                <div>
+                  <Label
+                    htmlFor="appPort"
+                    className="font-medium text-slate-700"
+                  >
+                    Custom website port
+                  </Label>
+                  <Input
+                    id="appPort"
+                    name="appPort"
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    defaultValue={site.appPort}
+                    disabled={!user.canCreateSites}
+                    className="mt-1.5 bg-white/70 transition-all focus:ring-2 focus:ring-panel-500/50"
+                  />
+                  <p className="mt-1.5 text-xs text-slate-400">
+                    Keep the assigned site-id port unless the application cannot
+                    use it. Before changing this fallback, start and verify the
+                    application on the new loopback port. Operations supplies
+                    PORT when it starts the application.
+                  </p>
+                </div>
+              )}
+              {(site.type === "reverse-proxy" || site.type === "docker") &&
+                !site.meta?.parent && (
+                  <div>
+                    <Label
+                      htmlFor="reverseProxyUrl"
+                      className="font-medium text-slate-700"
+                    >
+                      Custom website upstream
+                    </Label>
+                    <Input
+                      id="reverseProxyUrl"
+                      name="reverseProxyUrl"
+                      defaultValue={site.reverseProxyUrl}
+                      disabled={!user.canCreateSites}
+                      className="mt-1.5 bg-white/70 transition-all focus:ring-2 focus:ring-panel-500/50"
+                    />
+                    {site.type === "docker" && (
+                      <p className="mt-1.5 text-xs text-slate-400">
+                        Prefer the assigned site-id port. Use the
+                        container&apos;s published host port on 127.0.0.1, not
+                        its internal port. For example, a 127.0.0.1:
+                        {assignedPort ?? "<site id>"}:80 mapping uses{" "}
+                        {assignedUpstream || "http://127.0.0.1:<site id>"} here.
+                      </p>
+                    )}
+                    {site.type === "reverse-proxy" && (
+                      <p className="mt-1.5 text-xs text-slate-400">
+                        Prefer {assignedUpstream || "the assigned site-id port"}
+                        . Use a different target only when the application
+                        cannot use that port or the upstream lives elsewhere.
+                      </p>
+                    )}
+                  </div>
+                )}
+            </div>
+          </details>
           {saved && (
             <p
               role="status"
@@ -425,7 +570,6 @@ export function SiteSettings({
         domain={site.domain}
         initial={uptime}
         canWrite={user.canCreateSites}
-        apiBase={apiBase}
       />
       {user.canCreateSites && (
         <section className="flex flex-col gap-4 rounded-2xl border border-red-200/60 bg-gradient-to-br from-red-50/50 to-white/50 p-5 shadow-sm backdrop-blur-sm sm:flex-row sm:items-center sm:justify-between sm:p-6">
@@ -455,8 +599,24 @@ export function SiteSettings({
         <ConfirmDialog
           title={confirmAction.title}
           message={confirmAction.message}
+          confirmationPhrase={confirmAction.confirmationPhrase}
+          confirmText={confirmAction.confirmText}
           onConfirm={confirmAction.onConfirm}
           onCancel={() => setConfirmAction(null)}
+          busy={busy}
+        />
+      )}
+      {pendingHref && (
+        <ConfirmDialog
+          title="Discard unsaved website settings?"
+          message="Leaving this page will discard your unsaved website settings."
+          confirmText="Discard and leave"
+          variant="default"
+          onCancel={() => setPendingHref(undefined)}
+          onConfirm={() => {
+            allowLeave.current = true;
+            window.location.assign(pendingHref);
+          }}
         />
       )}
     </div>

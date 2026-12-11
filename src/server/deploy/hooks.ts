@@ -54,16 +54,11 @@ const store = jsonStore<Store>(
 export async function getDeployHooks(domain: string) {
   return (await store.load()).sites[domain.toLowerCase()] ?? [];
 }
-let mutationQueue: Promise<unknown> = Promise.resolve();
 export async function setDeployHooks(domain: string, hooks: unknown) {
   const parsed = deployHooksSchema.parse(hooks);
-  const pending = mutationQueue.then(async () => {
-    const value = await store.load();
+  return store.mutate((value) => {
     if (parsed.length) value.sites[domain.toLowerCase()] = parsed;
     else delete value.sites[domain.toLowerCase()];
-    await store.save(value);
     return parsed;
   });
-  mutationQueue = pending.catch(() => undefined);
-  return pending;
 }

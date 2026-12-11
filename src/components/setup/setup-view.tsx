@@ -111,7 +111,7 @@ export function SetupView({ status: initialStatus, isSuperAdmin, reconfiguring =
             </> : <p className="text-sm text-slate-600">A super administrator needs to finish the installation address setup.</p>}
           </div>
         </div>
-        {reconfiguring && <div className="text-center"><Link href="/settings" className="text-sm font-medium text-slate-500 hover:text-slate-700">← Back to settings</Link></div>}
+        {status.baseDomain && <div className="text-center"><Link href={reconfiguring ? "/settings" : "/sites"} className="text-sm font-medium text-slate-500 hover:text-slate-700">← Back to {reconfiguring ? "settings" : "websites"}</Link></div>}
       </div>
     </main>
   );

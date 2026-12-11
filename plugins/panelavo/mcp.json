@@ -3,7 +3,21 @@
   "mcpServers": {
     "panelavo": {
       "type": "streamable-http",
-      "url": "https://panel.91.108.104.57.mehebub.com/connect/openai/mcp"
+      "url": "https://panelavo.cloud/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "oidcEnabled": false,
+            "client": {
+              "mode": "dcr"
+            },
+            "baseScopes": [
+              "panelavo:access"
+            ]
+          }
+        }
+      }
     }
   }
 }

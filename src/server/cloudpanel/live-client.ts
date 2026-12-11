@@ -32,8 +32,18 @@ import {
 } from "@/server/sites/site-root-overlay";
 import { getSiteTypeOverrides } from "@/server/sites/site-type-overlay";
 import { AppError } from "./errors";
+import {
+  BROKER_SOCKET_MAX_TIMEOUT_MS,
+  brokerSocketPath,
+  callBrokerSocket,
+} from "./broker-socket";
+import { clearScopedReads, scopedRead } from "@/server/request-scope";
+import packageJson from "../../../package.json";
 
-export const CLOUDPANEL_BROKER_PROTOCOL_VERSION = 27;
+// Declared once in package.json. The root-owned bridge keeps its own literal
+// (it must not read the panel's writable tree); CI checks both agree.
+export const CLOUDPANEL_BROKER_PROTOCOL_VERSION: number =
+  packageJson.panelavo.brokerProtocolVersion;
 export const CLOUDPANEL_BROKER_PATH =
   "/usr/local/libexec/panelavo/panelavo-broker";
 
@@ -50,7 +60,7 @@ export function siteSectionTimeout(section: string) {
   return SITE_SECTION_TIMEOUTS[section];
 }
 
-type BridgeResult = {
+export type BridgeResult = {
   ok: boolean;
   code?: string | null;
   message?: string | null;
@@ -58,6 +68,13 @@ type BridgeResult = {
   site?: CloudPanelSite;
   sites?: CloudPanelSite[];
   data?: unknown;
+};
+
+export type DurableOperationStatus = {
+  operationId: string;
+  siteId: string;
+  status: "missing" | "running" | "completed" | "unknown";
+  result?: BridgeResult;
 };
 
 export function createdSiteFromBridge(
@@ -98,10 +115,96 @@ function parseBrokerOutput(output: string): BridgeResult {
   }
 }
 
+const BROKER_STDOUT_LIMIT = 5_000_000;
+const BROKER_PIPE_GRACE_MS = 5_000;
+
+/** Turns a finished broker call into its result or the matching error. */
+function brokerReply(
+  code: number | null,
+  signal: NodeJS.Signals | null,
+  stdout: string,
+  overflow: boolean,
+): BridgeResult {
+  if (code === 0 && overflow)
+    throw new AppError(
+      "CLOUDPANEL_UNAVAILABLE",
+      "The privileged server response exceeded the 5 MB limit.",
+      502,
+    );
+  if (code === 0) return parseBrokerOutput(stdout);
+  // The bridge exits 1 with a structured refusal for some failures (a proxy
+  // it could not restore, VPN conflicts). Keep that reply instead of
+  // replacing it with a generic message.
+  if (signal !== "SIGKILL" && !overflow) {
+    try {
+      const reply = parseBrokerOutput(stdout);
+      if (reply && reply.ok === false && typeof reply.code === "string")
+        return reply;
+    } catch {
+      // Not a structured reply; fall through to the generic error.
+    }
+  }
+  throw new AppError(
+    signal === "SIGKILL" ? "REQUEST_TIMEOUT" : "CLOUDPANEL_UNAVAILABLE",
+    signal === "SIGKILL"
+      ? "The privileged server service took too long to respond."
+      : "The privileged server service rejected the request.",
+    signal === "SIGKILL" ? 504 : 503,
+  );
+}
+
+function refusedForProtocol(output: string): boolean {
+  try {
+    return parseBrokerOutput(output).code === "BROKER_PROTOCOL_MISMATCH";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sends a request to the long-lived root broker when it is running, and to a
+ * one-shot `sudo` broker otherwise. Calls with progress events, cancellation
+ * or a limit above two minutes always use the one-shot broker, which can be
+ * killed. The one-shot broker also answers when nothing reached the socket, or
+ * when an older long-lived broker refused the protocol before running anything.
+ */
 function invokeBroker(
   input: Record<string, unknown>,
   timeout = 15_000,
   execution: SiteSectionExecutionOptions = {},
+): Promise<BridgeResult> {
+  const payload = JSON.stringify({
+    protocolVersion: CLOUDPANEL_BROKER_PROTOCOL_VERSION,
+    ...input,
+  });
+  const socket =
+    execution.signal ||
+    execution.onProgress ||
+    timeout > BROKER_SOCKET_MAX_TIMEOUT_MS
+      ? null
+      : brokerSocketPath();
+  if (!socket) return invokeBrokerProcess(payload, timeout, execution);
+  return callBrokerSocket(socket, payload, timeout, BROKER_STDOUT_LIMIT).then(
+    (reply) => {
+      if (reply.kind === "unavailable")
+        return invokeBrokerProcess(payload, timeout, execution);
+      if (reply.kind === "timeout")
+        throw new AppError(
+          "REQUEST_TIMEOUT",
+          "The privileged server service took too long to respond.",
+          504,
+        );
+      if (reply.code !== 0 && refusedForProtocol(reply.output))
+        return invokeBrokerProcess(payload, timeout, execution);
+      return brokerReply(reply.code, null, reply.output, reply.overflow);
+    },
+  );
+}
+
+function invokeBrokerProcess(
+  payload: string,
+  timeout: number,
+  execution: SiteSectionExecutionOptions,
 ): Promise<BridgeResult> {
   return new Promise((resolve, reject) => {
     if (execution.signal?.aborted) {
@@ -131,13 +234,16 @@ function invokeBroker(
     const abort = () => stop("cancel");
     execution.signal?.addEventListener("abort", abort, { once: true });
     let stdout = "";
+    let stdoutOverflow = false;
     let stderr = "";
     let eventBuffer = "";
     const stdoutDecoder = new StringDecoder("utf8");
     const stderrDecoder = new StringDecoder("utf8");
     let progressQueue: Promise<unknown> = Promise.resolve();
     child.stdout.on("data", (chunk: Buffer) => {
-      if (stdout.length < 5_000_000) stdout += stdoutDecoder.write(chunk);
+      if (stdout.length < BROKER_STDOUT_LIMIT)
+        stdout += stdoutDecoder.write(chunk);
+      else stdoutOverflow = true;
     });
     child.stderr.on("data", (chunk: Buffer) => {
       const text = stderrDecoder.write(chunk);
@@ -147,23 +253,40 @@ function invokeBroker(
       const lines = eventBuffer.split("\n");
       eventBuffer = (lines.pop() ?? "").slice(-32_000);
       for (const line of lines) {
-        if (!line.startsWith("PANELAVO_EVENT ") || line.length > 32_000) continue;
+        if (!line.startsWith("PANELAVO_EVENT ") || line.length > 32_000)
+          continue;
         try {
           const event = JSON.parse(line.slice(15));
-          if (!["source", "step"].includes(event.type) || !["running", "succeeded", "failed"].includes(event.status) || typeof event.label !== "string") continue;
-          progressQueue = progressQueue.then(() => execution.onProgress?.(event)).catch(() => undefined);
-        } catch { /* Non-event stderr remains available to error handling. */ }
+          if (
+            !["source", "step"].includes(event.type) ||
+            !["running", "succeeded", "failed"].includes(event.status) ||
+            typeof event.label !== "string"
+          )
+            continue;
+          progressQueue = progressQueue
+            .then(() => execution.onProgress?.(event))
+            .catch(() => undefined);
+        } catch {
+          /* Non-event stderr remains available to error handling. */
+        }
       }
     });
-    child.stdin.end(
-      JSON.stringify({
-        protocolVersion: CLOUDPANEL_BROKER_PROTOCOL_VERSION,
-        ...input,
-      }),
-    );
+    child.stdin.end(payload);
     const timer = setTimeout(() => stop("timeout"), timeout);
+    let pipeTimer: NodeJS.Timeout | undefined;
+    // "close" waits for every stdio pipe. A descendant that escaped the
+    // killed process group could hold them open forever, so release the pipes
+    // shortly after the broker itself has exited.
+    child.on("exit", () => {
+      pipeTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, BROKER_PIPE_GRACE_MS);
+      pipeTimer.unref?.();
+    });
     child.on("error", () => {
       clearTimeout(timer);
+      clearTimeout(pipeTimer);
       execution.signal?.removeEventListener("abort", abort);
       reject(
         new AppError(
@@ -176,6 +299,7 @@ function invokeBroker(
     child.on("close", async (code, signal) => {
       await progressQueue;
       clearTimeout(timer);
+      clearTimeout(pipeTimer);
       execution.signal?.removeEventListener("abort", abort);
       if (stoppedBy === "cancel") {
         reject(
@@ -197,32 +321,55 @@ function invokeBroker(
         );
         return;
       }
-      if (code === 0) {
-        try {
-          resolve(parseBrokerOutput(stdout));
-        } catch (error) {
-          reject(error);
-        }
-        return;
+      try {
+        resolve(brokerReply(code, signal, stdout, stdoutOverflow));
+      } catch (error) {
+        reject(error);
       }
-      reject(
-        new AppError(
-          signal === "SIGKILL" ? "REQUEST_TIMEOUT" : "CLOUDPANEL_UNAVAILABLE",
-          signal === "SIGKILL"
-            ? "The privileged server service took too long to respond."
-            : "The privileged server service rejected the request.",
-          signal === "SIGKILL" ? 504 : 503,
-        ),
-      );
     });
   });
+}
+
+export async function getDurableOperationStatus(input: {
+  username: string;
+  domain: string;
+  operationId: string;
+  expectedSiteId?: string;
+}): Promise<DurableOperationStatus> {
+  const result = await invokeBroker({ action: "operation-status", ...input });
+  if (!result.ok)
+    throw new AppError(
+      "CLOUDPANEL_UNAVAILABLE",
+      "The privileged server service could not confirm the operation status.",
+      503,
+    );
+  const data = result.data as Partial<DurableOperationStatus> | undefined;
+  if (
+    !data ||
+    data.operationId !== input.operationId ||
+    typeof data.siteId !== "string" ||
+    !["missing", "running", "completed", "unknown"].includes(
+      String(data.status),
+    ) ||
+    (input.expectedSiteId !== undefined &&
+      data.siteId !== input.expectedSiteId) ||
+    (data.status === "completed" &&
+      (!data.result || typeof data.result.ok !== "boolean"))
+  )
+    throw new AppError(
+      "CLOUDPANEL_UNAVAILABLE",
+      "The privileged server service returned an invalid operation status.",
+      503,
+    );
+  return data as DurableOperationStatus;
 }
 
 export async function runScheduledBackup(input: {
   domain: string;
   applicationRootDirectory?: string;
   retention: number;
-}): Promise<{ skipped: boolean; backupId?: string }> {
+  slot: string;
+}): Promise<{ skipped: boolean; backupId?: string; reused?: boolean }> {
   await checkCloudPanelBroker();
   const result = await invokeBroker(
     { action: "scheduled-backup", ...input },
@@ -233,6 +380,7 @@ export async function runScheduledBackup(input: {
   return {
     skipped: false,
     backupId: (result.data as { backupId?: string } | undefined)?.backupId,
+    reused: (result.data as { reused?: boolean } | undefined)?.reused,
   };
 }
 
@@ -382,7 +530,42 @@ export async function checkCloudPanelBroker() {
   }
 }
 
+function siteRootBridgeError(result: BridgeResult) {
+  if (result.code !== "SITE_PATH_INVALID") return;
+  const data = result.data as Record<string, unknown> | undefined;
+  const validPath = (value: unknown): value is string =>
+    typeof value === "string" &&
+    value.startsWith("/") &&
+    value.length <= 4096 &&
+    !/[\x00-\x1f\x7f]/.test(value);
+  if (
+    !data ||
+    (data.kind !== "application" && data.kind !== "serving") ||
+    !validPath(data.requested) ||
+    !validPath(data.boundary) ||
+    (data.resolved !== null && !validPath(data.resolved))
+  )
+    return new AppError(
+      "INVALID_REQUEST",
+      "The website root could not be validated inside its htdocs boundary.",
+      400,
+    );
+  const root =
+    data.kind === "application" ? "Application root" : "Serving root";
+  const resolution =
+    data.resolved === null
+      ? "could not be resolved"
+      : `resolves to ${JSON.stringify(data.resolved)}`;
+  return new AppError(
+    "INVALID_REQUEST",
+    `${root} ${JSON.stringify(data.requested)} ${resolution}. Both roots must resolve inside the website boundary ${JSON.stringify(data.boundary)}. Choose a directory inside that htdocs folder.`,
+    400,
+  );
+}
+
 export function siteSectionBridgeError(result: BridgeResult) {
+  const rootError = siteRootBridgeError(result);
+  if (rootError) return rootError;
   if (result.code === "UPLOAD_TOO_LARGE")
     return new AppError(
       "INVALID_REQUEST",
@@ -392,22 +575,71 @@ export function siteSectionBridgeError(result: BridgeResult) {
   if (result.code === "DIRECTORY_NOT_EMPTY")
     return new AppError(
       "INVALID_REQUEST",
-      "The website root is not empty. Initialize Git there or remove the existing files before cloning.",
+      result.message ||
+        "The application folder contains existing files. Review the listed files and preserve them before cloning, or choose an empty application folder in Settings.",
       409,
     );
-  if (result.code === "GIT_CONFLICT") return new AppError("INVALID_REQUEST", result.message || "Resolve the repository conflict before deploying.", 409);
+  if (result.code === "GIT_CONFLICT")
+    return new AppError(
+      "INVALID_REQUEST",
+      result.message || "Resolve the repository conflict before deploying.",
+      409,
+    );
   if (result.code === "GIT_FAILED") {
     const detail = result.message ?? "";
+    const remedies: ReadonlyArray<readonly [RegExp, string]> = [
+      [
+        /publickey|authentication failed|could not read username|permission denied.*(?:git@|publickey)/i,
+        "Repository authentication failed. Add this website's public deployment key in Connection, or check the HTTPS repository credentials.",
+      ],
+      [
+        /CONFLICT|unmerged files|resolve your current index|you have not concluded your merge|merging is not possible/i,
+        "Git needs conflict recovery. Open Recovery, resolve each listed file, then continue or abort the operation.",
+      ],
+      [
+        /would be overwritten|local changes|unstaged changes|untracked working tree files|index contains uncommitted/i,
+        "Git stopped to protect your local files. Open Changes, review and commit them, then retry the branch switch or update.",
+      ],
+      [
+        /not possible to fast-forward|non-fast-forward|fetch first|divergent branches|histories.*diverged/i,
+        "The local and remote branches have different commits. Fetch the latest branches, review History, then merge the appropriate branch in Branches before pushing.",
+      ],
+      [
+        /no tracking information|no upstream branch|upstream.*(?:not set|does not exist)|no such ref was fetched/i,
+        "This branch has no usable upstream. Fetch the repository, then select a fetched remote branch in Branches to set its upstream.",
+      ],
+      [
+        /unable to auto-detect email|author identity unknown|empty ident name/i,
+        "Git has no commit identity. Set this website user's name and email through its Terminal, then retry the commit.",
+      ],
+      [
+        /does not have any commits|ambiguous argument ['"]?HEAD|bad revision ['"]?HEAD|not a valid object name.*HEAD/i,
+        "This repository has no first commit. Open Changes and create the initial commit before creating or merging branches.",
+      ],
+      [
+        /host key verification failed|remote host identification has changed/i,
+        "The Git server's SSH identity could not be verified. Check its published fingerprint and this website user's known_hosts file before reconnecting.",
+      ],
+      [
+        /could not resolve host|could not resolve hostname|connection timed out|failed to connect/i,
+        "The website could not reach the Git server. Check the repository host and server network connection, then retry in Connection.",
+      ],
+      [
+        /repository not found|not found|does not exist|invalid reference|unknown revision|pathspec.*did not match/i,
+        "The repository or branch was not found. Check repository access in Connection, then fetch and choose an available branch in Branches.",
+      ],
+      [
+        /nothing to commit/i,
+        "There are no new changes to commit. Refresh Changes to see the current working tree.",
+      ],
+      [
+        /permission denied/i,
+        "Git could not write this website's files. Check application-folder access for the website user in Operations.",
+      ],
+    ];
     const message =
-      /permission denied|publickey|authentication failed|could not read username/i.test(
-        detail,
-      )
-        ? "Repository authentication failed. Add this website's public deployment key to the repository and try again."
-        : /repository not found|not found|does not exist/i.test(detail)
-          ? "The repository or branch was not found. Check the URL, access, and branch name."
-          : /host key verification failed/i.test(detail)
-            ? "The Git host identity could not be verified. Try the connection again."
-            : "Git could not access the repository. Check the URL, deployment key, and branch name.";
+      remedies.find(([pattern]) => pattern.test(detail))?.[1] ||
+      "Git could not finish the operation. Refresh the repository, then review Connection and Recovery for the next step.";
     return new AppError("SITE_UPDATE_FAILED", message, 422);
   }
   if (result.code === "OPERATION_BUSY")
@@ -443,7 +675,9 @@ export function siteSectionBridgeError(result: BridgeResult) {
   if (result.code === "INVALID_REQUEST" || result.code === "INVALID_ACTION")
     return new AppError(
       "INVALID_REQUEST",
-      "The website operation is not valid.",
+      // Bridge refusals often say exactly what to change ("Choose a valid
+      // branch name."); keep that text when it is there.
+      result.message?.trim().slice(0, 500) || "The website operation is not valid.",
       400,
     );
   // The bridge often computes a precise, operator-facing reason (e.g. a failed
@@ -464,6 +698,61 @@ export function privilegedErrorMessage(detail: string, fallback: string) {
     return "Use 2–50 characters, starting with a letter and containing only letters, numbers, and hyphens.";
   }
   return fallback;
+}
+
+const SAFE_SITE_UPDATE_DETAILS: ReadonlyArray<readonly [string, RegExp]> = [
+  [
+    "INVALID_REQUEST",
+    /^Application port \d{1,5} is already reserved or listening on this server\.$/,
+  ],
+  [
+    "INVALID_REQUEST",
+    /^Port \d{1,5} is reserved by another CloudPanel website\.$/,
+  ],
+  [
+    "INVALID_REQUEST",
+    /^Port \d{1,5} also has a public, wildcard, or foreign listener and cannot be used safely\.$/,
+  ],
+  [
+    "INVALID_REQUEST",
+    /^Port \d{1,5} is listening, but it is not a loopback listener owned by this project\.$/,
+  ],
+  [
+    "INVALID_REQUEST",
+    /^The port belongs to this project, but curl is unavailable for the health check\.$/,
+  ],
+  [
+    "INVALID_REQUEST",
+    /^The project owns this loopback port, but its HTTP health check failed\.$/,
+  ],
+  [
+    "INVALID_REQUEST",
+    /^Panelavo could not inspect listeners because the ss tool is unavailable\.$/,
+  ],
+  [
+    "INVALID_REQUEST",
+    /^Panelavo could not inspect the server listener table\. Refresh after checking the ss tool and broker permissions\.$/,
+  ],
+  [
+    "INVALID_REQUEST",
+    /^The selected upstream stopped responding while CloudPanel was updated\. The previous proxy setting was restored\.$/,
+  ],
+  [
+    "BRIDGE_FAILED",
+    /^The selected upstream stopped responding, and Panelavo could not restore the previous proxy setting automatically\.$/,
+  ],
+];
+
+export function siteUpdateErrorMessage(
+  result: Pick<BridgeResult, "code" | "message">,
+  fallback: string,
+) {
+  const detail = result.message?.trim() ?? "";
+  return SAFE_SITE_UPDATE_DETAILS.some(
+    ([code, pattern]) => code === result.code && pattern.test(detail),
+  )
+    ? detail
+    : fallback;
 }
 
 export function vpnBridgeError(result: BridgeResult) {
@@ -507,14 +796,23 @@ export function vpnBridgeError(result: BridgeResult) {
   );
 }
 
-// React limits this memoization to a single server render. Every new request
+// React memoizes within one server render; `scopedRead` memoizes within one
+// route-handler request (React's cache is inactive there). Every new request
 // still checks live CloudPanel authority; writes never use this path.
 const readForRender = cache(
-  async (action: "user" | "sites", username: string) => {
-    await checkCloudPanelBroker();
-    return invokeBroker({ action, username });
-  },
+  async (action: "user" | "sites", username: string) =>
+    scopedRead(`${action}:${username}`, async () => {
+      await checkCloudPanelBroker();
+      return invokeBroker({ action, username });
+    }),
 );
+
+// Bridge actions that cannot change accounts, roles or site assignments. Any
+// other privileged call clears the request's memoized identity reads.
+const IDENTITY_NEUTRAL_ACTIONS = new Set(["site-section"]);
+
+// Matches MAX_BATCHED_SITE_SECTIONS in the bridge.
+const MAX_BATCHED_SITE_SECTIONS = 4;
 
 let serverInfoSnapshot: { value: ServerInfo; expiresAt: number } | undefined;
 let pendingServerInfo: Promise<ServerInfo> | undefined;
@@ -526,10 +824,19 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     execution?: SiteSectionExecutionOptions,
   ): Promise<BridgeResult> {
     await checkCloudPanelBroker();
-    return invokeBroker(input, timeout, execution);
+    if (IDENTITY_NEUTRAL_ACTIONS.has(String(input.action)))
+      return invokeBroker(input, timeout, execution);
+    clearScopedReads();
+    try {
+      return await invokeBroker(input, timeout, execution);
+    } finally {
+      clearScopedReads();
+    }
   }
 
   private privilegedError(result: BridgeResult, fallback: string) {
+    const rootError = siteRootBridgeError(result);
+    if (rootError) return rootError;
     if (result.code === "PHP_PORT_CONFLICT")
       return new AppError(
         "INVALID_REQUEST",
@@ -537,7 +844,11 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         409,
       );
     if (result.code === "OPERATION_BUSY")
-      return new AppError("OPERATION_BUSY", "Another website operation is running. Try again shortly.", 409);
+      return new AppError(
+        "OPERATION_BUSY",
+        "Another website operation is running. Try again shortly.",
+        409,
+      );
     if (result.code === "REQUEST_TIMEOUT")
       return new AppError(
         "REQUEST_TIMEOUT",
@@ -589,6 +900,7 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     const session: CloudPanelSession = {
       cookies: {},
       usernameHint: result.user.username,
+      userId: String(result.user.id),
       cliAuthenticated: true,
     };
     if (result.user.mfa)
@@ -603,6 +915,12 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     session: CloudPanelSession;
     code: string;
   }): Promise<CloudPanelLoginResult> {
+    if (!input.session.userId)
+      throw new AppError(
+        "SESSION_EXPIRED",
+        "The verification challenge has expired. Sign in again.",
+        401,
+      );
     const username = this.sessionUser(input.session);
     const result = await this.bridge({
       action: "mfa",
@@ -613,6 +931,12 @@ export class LiveCloudPanelClient implements CloudPanelClient {
       throw new AppError(
         "INVALID_TWO_FACTOR_CODE",
         "That verification code is not valid.",
+        401,
+      );
+    if (String(result.user.id) !== input.session.userId)
+      throw new AppError(
+        "SESSION_EXPIRED",
+        "The verification challenge has expired. Sign in again.",
         401,
       );
     return {
@@ -905,19 +1229,28 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     const { panelAdmin } = await this.requireSiteAccess(session, domain);
     const { applicationRootDirectory, endpointParentDomain, ...settings } =
       input;
-    const result = await this.bridge({
-      action: "update-site",
-      username: this.sessionUser(session),
-      domain,
-      applicationRootDirectory,
-      endpointParentDomain,
-      settings,
-      panelAdmin,
-    });
+    const result = await this.bridge(
+      {
+        action: "update-site",
+        username: this.sessionUser(session),
+        domain,
+        applicationRootDirectory,
+        endpointParentDomain,
+        settings,
+        panelAdmin,
+      },
+      // A runtime change can install a Node.js version first, which takes far
+      // longer than the default limit; a timed-out call would still finish
+      // on the server while the user is told it failed.
+      "runtimeVersion" in settings && settings.runtimeVersion ? 10 * 60_000 : undefined,
+    );
     if (!result.ok)
       throw this.privilegedError(
         result,
-        "The server could not update the website.",
+        siteUpdateErrorMessage(
+          result,
+          "The server could not update the website.",
+        ),
       );
     if (!result.site)
       throw new AppError(
@@ -973,13 +1306,64 @@ export class LiveCloudPanelClient implements CloudPanelClient {
       section,
       applicationRootDirectory,
     });
-    if (!result.ok)
+    if (!result.ok) {
+      const rootError = siteRootBridgeError(result);
+      if (rootError) throw rootError;
       throw new AppError(
         "SITE_NOT_FOUND",
         "Website section could not be loaded.",
         404,
       );
+    }
     return result.data;
+  }
+
+  /** Reads up to four sections of one website with a single broker launch. */
+  async getSiteSections(
+    session: CloudPanelSession,
+    domain: string,
+    sections: string[],
+  ): Promise<Record<string, unknown>> {
+    if (
+      sections.length < 1 ||
+      sections.length > MAX_BATCHED_SITE_SECTIONS ||
+      new Set(sections).size !== sections.length
+    )
+      throw new AppError(
+        "INVALID_REQUEST",
+        "Request between one and four distinct website sections.",
+        400,
+      );
+    if (sections.length === 1)
+      return {
+        [sections[0]]: await this.getSiteSection(session, domain, sections[0]),
+      };
+    const applicationRootDirectory = await getSiteRootOverride(domain);
+    const result = await this.bridge({
+      action: "site-section",
+      username: this.sessionUser(session),
+      domain,
+      sections,
+      applicationRootDirectory,
+    });
+    const data = result.data as Record<string, unknown> | undefined;
+    if (
+      !result.ok ||
+      !data ||
+      typeof data !== "object" ||
+      !sections.every((section) => Object.hasOwn(data, section))
+    ) {
+      const rootError = siteRootBridgeError(result);
+      if (rootError) throw rootError;
+      throw new AppError(
+        "SITE_NOT_FOUND",
+        "Website section could not be loaded.",
+        404,
+      );
+    }
+    return Object.fromEntries(
+      sections.map((section) => [section, data[section]]),
+    );
   }
 
   async manageSiteSection(
@@ -1019,6 +1403,24 @@ export class LiveCloudPanelClient implements CloudPanelClient {
           operation: input,
         },
         90_000,
+      );
+      if (!result.ok) throw siteSectionBridgeError(result);
+      return result.data;
+    } else if (
+      section === "databases" &&
+      (action === "rotate-password" || action === "import")
+    ) {
+      // An import first takes a database-only backup, then loads the dump,
+      // so it may run as long as a backup.
+      const result = await this.bridge(
+        {
+          action: "database-tools",
+          username: this.sessionUser(session),
+          domain,
+          panelAdmin,
+          operation: input,
+        },
+        action === "import" ? SITE_SECTION_TIMEOUTS.backups : 90_000,
       );
       if (!result.ok) throw siteSectionBridgeError(result);
       return result.data;
@@ -1126,6 +1528,7 @@ export class LiveCloudPanelClient implements CloudPanelClient {
           operation: input,
           panelAdmin,
           applicationRootDirectory,
+          operationId: execution?.operationId,
         },
         section === "git" &&
           Array.isArray(input.deployOperations) &&
@@ -1156,6 +1559,7 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         panelAdmin,
         applicationRootDirectory,
         operation,
+        operationId: execution?.operationId,
       },
       SITE_SECTION_TIMEOUTS.actions,
       execution,
@@ -1180,6 +1584,7 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         panelAdmin,
         applicationRootDirectory,
         operation,
+        operationId: execution?.operationId,
       },
       SITE_SECTION_TIMEOUTS.actions,
       execution,
@@ -1204,6 +1609,7 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         panelAdmin,
         applicationRootDirectory,
         operation,
+        operationId: execution?.operationId,
       },
       SITE_SECTION_TIMEOUTS.actions,
       execution,
@@ -1359,6 +1765,32 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     );
     if (!result.ok || !result.data) throw vpnBridgeError(result);
     return result.data as VpnManageResult;
+  }
+
+  async manageAccountSsh(
+    session: CloudPanelSession,
+    input: import("@/types/cloudpanel").AccountSshOperation,
+  ) {
+    const user = await this.getCurrentUser(session);
+    if (user.role !== "admin" || user.status === false)
+      throw new AppError(
+        "FORBIDDEN",
+        "Unix account SSH administration requires a live Super Admin account.",
+        403,
+      );
+    const result = await this.bridge({
+      action: "account-ssh",
+      username: this.sessionUser(session),
+      operation: input,
+    });
+    if (!result.ok || !result.data)
+      throw this.privilegedError(
+        result,
+        "The Unix account SSH authorization could not be updated.",
+      );
+    return result.data as import("@/types/cloudpanel").AccountSshTarget & {
+      authorizationId?: string;
+    };
   }
 
   async updateProfile(session: CloudPanelSession, input: UpdateProfileInput) {

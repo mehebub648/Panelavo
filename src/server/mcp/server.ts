@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { McpServer } from "@modelcontextprotocol/server";
+import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import { deployHookCommands } from "@/lib/deploy-hooks";
 import { SITE_SECTIONS } from "@/lib/site-sections";
@@ -13,16 +13,24 @@ import {
 } from "@/server/auth/site-access";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
-import { requiresMcpConfirmation } from "@/server/mcp/confirmation-policy";
+import { administrationToolDefinitions } from "@/server/mcp/administration-tools";
+import { registerAccountSshTools } from "@/server/mcp/account-ssh-tools";
+import { MCP_SERVER_ADMIN_SCOPE } from "@/server/mcp/scopes";
+import { prepareContext } from "@/server/cloud-interface/context";
 import {
-  createMcpConfirmationManager,
-  type McpConfirmationRequest,
-} from "@/server/mcp/confirmation";
+  requestCloudSshAuthorization,
+  getCloudSshAuthorization,
+  revokeCloudSshAuthorization,
+  prepareCloudSshCommand,
+} from "@/server/cloud-ssh";
+import { requiresMcpConfirmation } from "@/server/mcp/confirmation-policy";
+import { createMcpConfirmationManager } from "@/server/mcp/confirmation";
 import {
   beginArtifactUpload,
   completedArtifactPath,
   deleteArtifactUpload,
   getArtifactUpload,
+  writeArtifactChunk,
 } from "@/server/mcp/artifacts";
 import {
   cancelMcpJob,
@@ -30,10 +38,16 @@ import {
   listMcpJobs,
   startMcpJob,
 } from "@/server/mcp/jobs";
-import { siteSectionToolSchema } from "@/server/mcp/site-section-tool-schema";
+import {
+  logLimitSchema,
+  logOffsetSchema,
+  siteSectionToolSchema,
+} from "@/server/mcp/site-section-tool-schema";
 import { audit, auditContext } from "@/server/security/log";
 import { rateLimit } from "@/server/security/request";
 import { getServerPublicIp } from "@/server/network/server-ip";
+import { getInstallationIdentity } from "@/server/registration/identity";
+import { issueReportSchema, reportPanelavoIssue } from "@/server/feedback/report";
 import {
   createLinkedServiceForActor,
   deleteProjectEndpointForActor,
@@ -83,8 +97,22 @@ const readableSections = SITE_SECTIONS.filter(
 );
 
 const siteDomainOperationToolSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("add-alias"), domain: domainSchema }),
+  z.object({
+    action: z.literal("add-alias"),
+    domain: domainSchema,
+    includeWww: z
+      .boolean()
+      .optional()
+      .describe(
+        "Also serve and secure www.<domain>. Defaults to true for recognized apex domains and false for subdomains.",
+      ),
+  }),
   z.object({ action: z.literal("remove-alias"), domain: domainSchema }),
+  z.object({
+    action: z.literal("set-www-canonical"),
+    domain: domainSchema,
+    mode: z.enum(["apex", "www", "both"]),
+  }),
   z.object({
     action: z.literal("set-block"),
     block: z.enum(["none", "error", "redirect"]),
@@ -238,6 +266,9 @@ const artifactIdSchema = z
   .string()
   .uuid()
   .describe("The artifact upload ID returned by Panelavo.");
+const MAX_CONNECTOR_ARTIFACT_CHUNK_BYTES = 2 * 1024 * 1024;
+const MAX_CONNECTOR_ARTIFACT_CHUNK_BASE64 =
+  Math.ceil(MAX_CONNECTOR_ARTIFACT_CHUNK_BYTES / 3) * 4;
 
 const jobIdSchema = z
   .string()
@@ -364,26 +395,74 @@ const beginArtifactUploadToolSchema = z.object({
   mediaType: z.string().max(200).optional(),
 });
 
+const artifactChunkToolSchema = z.object({
+  domain: domainSchema,
+  artifactId: artifactIdSchema,
+  start: z.number().int().min(0).max(2 * 1024 * 1024 * 1024 - 1),
+  total: z.number().int().min(1).max(2 * 1024 * 1024 * 1024),
+  content: z
+    .string()
+    .min(4)
+    .max(MAX_CONNECTOR_ARTIFACT_CHUNK_BASE64)
+    .describe("One binary chunk encoded as canonical base64 (maximum 2 MiB decoded)."),
+});
+
+function decodeArtifactChunk(content: string) {
+  if (
+    content.length % 4 !== 0 ||
+    /[^A-Za-z0-9+/=]/.test(content)
+  )
+    throw new AppError(
+      "INVALID_REQUEST",
+      "Artifact chunk content must be canonical base64.",
+      400,
+    );
+  const bytes = Buffer.from(content, "base64");
+  if (
+    bytes.length < 1 ||
+    bytes.length > MAX_CONNECTOR_ARTIFACT_CHUNK_BYTES ||
+    bytes.toString("base64") !== content
+  )
+    throw new AppError(
+      "INVALID_REQUEST",
+      "Artifact chunks must contain between 1 byte and 2 MiB of canonical base64 data.",
+      400,
+    );
+  return bytes;
+}
+
+// Compact JSON: the text copy exists for clients without structured content,
+// and indentation only adds tokens for the AI reading it.
 function result(value: unknown) {
   const structured =
     value && typeof value === "object" && !Array.isArray(value)
       ? (value as Record<string, unknown>)
       : { result: value };
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+    content: [{ type: "text" as const, text: JSON.stringify(value) }],
     structuredContent: structured,
   };
 }
 
+/**
+ * Checks live website-write access, then, for actions the conversation policy
+ * protects, that the call is bound to this connection and carries no retired
+ * confirmation continuation. The AI asks the user in chat; the server never
+ * prompts.
+ */
 async function requireSiteActionConfirmation(
   actor: PanelActor,
   confirmation: ReturnType<typeof createMcpConfirmationManager>,
-  request: McpConfirmationRequest & { domain: string },
+  request: {
+    context: ServerContext;
+    domain: string;
+    tool: string;
+    arguments: unknown;
+  },
 ) {
   await writableSiteForActor(actor, request.domain);
-  if (!requiresMcpConfirmation(request.tool, request.arguments))
-    return undefined;
-  return confirmation.require(request);
+  if (requiresMcpConfirmation(request.tool, request.arguments))
+    confirmation.require(request.context);
 }
 
 async function runTool<T>(
@@ -471,17 +550,192 @@ function assertReadyOperation(
     );
 }
 
-export function createPanelavoMcpServer(actor: PanelActor) {
+export function createPanelavoMcpServer(
+  actor: PanelActor,
+  options: { cloudInterface?: boolean; scopes?: readonly string[] } = {},
+) {
   const confirmationManager = createMcpConfirmationManager(actor);
   const server = new McpServer(
     { name: "Panelavo", version: "1.0.0" },
     {
       instructions:
-        "Manage only the websites visible to this signed-in Panelavo user. Inspect before changing and prefer a backup before deployment. Authorized site-user terminal commands, deployments and ordinary file edits run without an extra Panelavo prompt. Destructive actions retain explicit confirmation. Account security, user administration, and Panelavo settings remain UI-only.",
+        "Manage only resources allowed by this signed-in Panelavo user's live permissions and approved OAuth scopes. Inspect before changing and prefer a backup before deployment. Run Allowed actions carefully without asking again. Never run Blocked actions. When Panelavo marks an action Ask, ask the user in chat and invoke it only after the user approves; if the user's intent is unclear, ask before changing anything. Password, MFA, recovery and invitation secrets stay browser-only. When useful, use panelavo_report_issue to submit an observed Panelavo bug, limitation or improvement suggestion, unless the user opts out. Send only concise sanitized findings, never credentials, customer data, raw logs, files or conversation transcripts. Expected permission or setup boundaries are not bugs; never bypass them. Avoid duplicate reports and retry loops, continue the original task, and claim a report was filed only after receiving its reportId.",
       requestState: { verify: confirmationManager.verifyRequestState },
     },
   );
   const canWrite = canWriteSites(actor.user);
+  const hasAdminScope = options.scopes?.includes(MCP_SERVER_ADMIN_SCOPE) === true;
+
+  server.registerTool(
+    "panelavo_report_issue",
+    {
+      title: "Report a Panelavo issue or suggestion",
+      description:
+        "Send a concise sanitized bug report, Panelavo limitation or improvement suggestion to the Panelavo Cloud owner. Available to every signed-in role; this submits feedback and never changes websites. Requires this installation's existing Cloud registration. Do not include credentials, customer data, raw logs, files or conversations. Submit at your discretion unless the user opts out; avoid duplicates and continue the original task. A returned reportId confirms receipt.",
+      inputSchema: issueReportSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async (input) => runTool(
+      actor,
+      "panelavo_report_issue",
+      { type: "feedback" },
+      { category: input.category },
+      () => reportPanelavoIssue(actor, input),
+    ),
+  );
+
+  registerAccountSshTools(server, actor, {
+    hasAdminScope,
+    confirmationManager,
+  });
+
+  if (actor.user.panelRole === "super-admin" && hasAdminScope) {
+    const registerAdminTool = server.registerTool.bind(server) as unknown as (
+      name: string,
+      config: Record<string, unknown>,
+      callback: (input: unknown, context: ServerContext) => Promise<unknown>,
+    ) => unknown;
+    for (const tool of administrationToolDefinitions) {
+      registerAdminTool(tool.name, {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.schema as never,
+        annotations: {
+          readOnlyHint: tool.readOnly,
+          destructiveHint: "destructive" in tool && tool.destructive === true,
+          idempotentHint: tool.readOnly,
+          openWorldHint: !tool.readOnly,
+        },
+      }, async (input: unknown, context) => {
+        if (!tool.readOnly) confirmationManager.require(context);
+        const execute = tool.run as (currentActor: PanelActor, value: unknown) => Promise<unknown>;
+        return runTool(actor, tool.name, { type: "server-administration" }, {}, () => execute(actor, input));
+      });
+    }
+  }
+
+  if (options.cloudInterface) {
+    const idInput = z.object({ id: z.string().uuid() });
+    const cloudSshTools = [
+      {
+        name: "panelavo_request_cloud_ssh_authorization",
+        title: "Request optional Cloud SSH access",
+        description: "Prepare a website-scoped Cloud SSH request. A signed-in user must separately approve the exact public key and website on this server before any key is installed.",
+        schema: z.object({
+          domain: domainSchema,
+          publicKey: z.string().min(40).max(512),
+          connectionId: z.string().uuid(),
+          cloudAccountId: z.string().uuid(),
+          cloudUsername: z.string().min(1).max(160),
+        }),
+        run: (input: unknown) => requestCloudSshAuthorization(actor, input),
+        readOnly: false,
+      },
+      {
+        name: "panelavo_get_cloud_ssh_authorization",
+        title: "Inspect my Cloud SSH authorization",
+        description: "Return only this connection's Cloud SSH authorization status, fixed transport user and pinned server host public key. No private key or credential is returned.",
+        schema: idInput,
+        run: (input: unknown) => getCloudSshAuthorization(actor, input),
+        readOnly: true,
+      },
+      {
+        name: "panelavo_revoke_cloud_ssh_authorization",
+        title: "Revoke my Cloud SSH authorization",
+        description: "Disable this connection's optional Cloud SSH authorization and remove its constrained public key.",
+        schema: idInput,
+        run: (input: unknown) => revokeCloudSshAuthorization(actor, input),
+        readOnly: false,
+      },
+      {
+        name: "panelavo_prepare_cloud_ssh_command",
+        title: "Prepare one authorized Cloud SSH command",
+        description: "Recheck this local user's live website-write access and create a short-lived one-use SSH command nonce. The SSH gate checks the authorization and permissions again before running it as the website user.",
+        schema: z.object({ id: z.string().uuid(), command: z.string().min(1).max(4000), cwd: z.string().max(512).optional() }),
+        run: (input: unknown) => prepareCloudSshCommand(actor, input),
+        readOnly: false,
+      },
+    ];
+    for (const tool of cloudSshTools) {
+      server.registerTool(tool.name, {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.schema,
+        annotations: { readOnlyHint: tool.readOnly, destructiveHint: false, idempotentHint: tool.readOnly, openWorldHint: false },
+      }, async (input: unknown) => runTool<unknown>(actor, tool.name, { type: "account", id: actor.user.id }, {}, () => tool.run(input)));
+    }
+  }
+
+  server.registerTool(
+    "panelavo_get_installation_identity",
+    {
+      title: "Identify this Panelavo installation",
+      description:
+        "Return this server's stable Panelavo installation identity, verified public address, current version, conversational access-policy protocol, and the authenticated account's live basic permissions. This never returns registration codes, reporting tokens, passwords, or website data.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () =>
+      runTool(
+        actor,
+        "panelavo_get_installation_identity",
+        { type: "installation" },
+        {},
+        async () => ({
+          ...(await getInstallationIdentity()),
+          account: {
+            id: actor.user.id,
+            displayName: actor.user.displayName ?? actor.user.username,
+            panelRole: actor.user.panelRole,
+          },
+          permissions: {
+            readWebsites: true,
+            manageWebsites: canWrite,
+            createWebsites: actor.user.canCreateSites,
+            inspectServer:
+              actor.user.panelRole === "manager" ||
+              actor.user.panelRole === "super-admin",
+          },
+        }),
+      ),
+  );
+
+  if (options.cloudInterface)
+    server.registerTool(
+      "panelavo_prepare_cloud_interface",
+      {
+        title: "Open this server in Panelavo Cloud",
+        description:
+          "Create a short-lived, one-use launch link for this server's full Panelavo interface inside panelavo.cloud. Login with Panelavo requires a separately approved local account link; local login and MFA remain available. No password, session, or server credential is returned.",
+        inputSchema: z.object({
+          cloudBinding: z
+            .string()
+            .regex(/^[a-fA-F0-9]{64}$/)
+            .describe(
+              "The 64-character server binding supplied by panelavo.cloud.",
+            ),
+          connectionId: z.string().uuid().optional(),
+        }),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      async ({ cloudBinding, connectionId }) =>
+        runTool(
+          actor,
+          "panelavo_prepare_cloud_interface",
+          { type: "account", id: actor.user.id },
+          {},
+          () => prepareContext(actor, cloudBinding, connectionId),
+        ),
+    );
 
   server.registerTool(
     "panelavo_whoami",
@@ -921,10 +1175,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       {
         title: "Read a website log",
         description:
-          "Read one website log directly. Use a log name returned by the website logs section; this does not clear the log.",
+          "Read one website log without clearing it. Use a name from the website logs section: a file in ~/logs, or .pm2/<file> for a PM2 log. Returns at most 512 KiB, the newest part by default, with byte positions start, end and size; truncated means older entries exist. To read further back, pass offset = max(0, start - 524288) and limit = start - offset.",
         inputSchema: z.object({
           domain: domainSchema,
           name: commonPath.min(1),
+          offset: logOffsetSchema.optional(),
+          limit: logLimitSchema.optional(),
         }),
         annotations: {
           readOnlyHint: true,
@@ -933,10 +1189,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
           openWorldHint: false,
         },
       },
-      async ({ domain, name }) =>
+      async ({ domain, name, offset, limit }) =>
         commonSectionCall("panelavo_read_site_log", domain, "logs", {
           action: "read",
           name,
+          ...(offset === undefined ? {} : { offset }),
+          ...(limit === undefined ? {} : { limit }),
         }),
     );
 
@@ -969,7 +1227,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       {
         title: "Begin a resumable artifact upload",
         description:
-          "Create a 24-hour binary upload session for a writable website. Upload raw chunks to the returned HTTPS URL with Content-Range; Panelavo resumes from the reported offset and accepts the artifact only after its complete SHA-256 checksum matches. This avoids base64 and supports files up to 2 GiB.",
+          "Create a 24-hour upload session for a writable website, up to 2 GiB. Connector callers continue with panelavo_upload_artifact_chunk; clients that control their own MCP credential may use raw Content-Range PUT requests. Panelavo resumes from the reported offset and accepts the artifact only after its complete SHA-256 checksum matches.",
         inputSchema: beginArtifactUploadToolSchema,
         annotations: {
           readOnlyHint: false,
@@ -1036,6 +1294,49 @@ export function createPanelavoMcpServer(actor: PanelActor) {
     );
 
     server.registerTool(
+      "panelavo_upload_artifact_chunk",
+      {
+        title: "Upload an artifact chunk",
+        description:
+          "Upload one connector-managed base64 chunk to an artifact session without exposing the MCP bearer token. Begin the upload first, send at most 2 MiB decoded per call at the exact reported offset, and continue until Panelavo verifies the complete SHA-256 checksum.",
+        inputSchema: artifactChunkToolSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      async ({ domain, artifactId, start, total, content }) =>
+        runTool(
+          actor,
+          "panelavo_upload_artifact_chunk",
+          { type: "site", id: domain },
+          { artifactId, start, total },
+          async () => {
+            const bytes = decodeArtifactChunk(content);
+            const upload = await getArtifactUpload(actor, artifactId);
+            if (upload.domain !== domain.toLowerCase())
+              throw new AppError(
+                "INVALID_REQUEST",
+                "This artifact upload belongs to a different website.",
+                400,
+              );
+            await writableSiteForActor(actor, upload.domain);
+            return writeArtifactChunk(actor, artifactId, {
+              start,
+              end: start + bytes.length - 1,
+              total,
+              contentLength: bytes.length,
+              body: (async function* () {
+                yield bytes;
+              })(),
+            });
+          },
+        ),
+    );
+
+    server.registerTool(
       "panelavo_delete_artifact_upload",
       {
         title: "Delete an artifact upload",
@@ -1084,18 +1385,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
             : job.kind === "backup"
               ? "backup"
               : String(job.fix ?? job.command);
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_start_site_job",
-            arguments: { domain, timeoutSeconds, job },
-            message: `Allow the AI assistant to start the ${label} background job for ${domain}? It may change or restart the live website and will be stopped after ${timeoutSeconds} seconds if unfinished.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_start_site_job",
+          arguments: { domain, timeoutSeconds, job },
+        });
         return runTool(
           actor,
           "panelavo_start_site_job",
@@ -1106,7 +1401,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
             return startMcpJob(
               actor,
               { domain, kind: label, timeoutSeconds },
-              async ({ signal, log }) => {
+              async ({ operationId, signal, log }) => {
                 if (job.kind === "deploy") {
                   await log("Checking the live Operations preflight.");
                   assertReadyOperation(
@@ -1120,7 +1415,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                     domain,
                     "actions",
                     { action: "deploy", plan: job.plan },
-                    { signal },
+                    { operationId, signal },
                   );
                 }
                 if (job.kind === "backup") {
@@ -1130,7 +1425,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                     domain,
                     "backups",
                     { action: "create", ...job },
-                    { signal },
+                    { operationId, signal },
                   );
                 }
                 const selected = job.fix ?? job.command!;
@@ -1153,7 +1448,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                         script: job.script,
                         name: job.name,
                       },
-                  { signal },
+                  { operationId, signal },
                 );
               },
             );
@@ -1234,18 +1529,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       async ({ jobId }, context) => {
         const job = await getMcpJob(actor, jobId);
         await writableSiteForActor(actor, job.domain);
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain: job.domain,
-            tool: "panelavo_cancel_site_job",
-            arguments: { jobId },
-            message: `Cancel the active ${job.kind} job for ${job.domain}? Its complete server process group will be stopped.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain: job.domain,
+          tool: "panelavo_cancel_site_job",
+          arguments: { jobId },
+        });
         return runTool(
           actor,
           "panelavo_cancel_site_job",
@@ -1336,18 +1625,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
           healthPath,
           timeoutSeconds,
         };
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_deploy_artifact_release",
-            arguments: argumentsValue,
-            message: `Deploy artifact ${upload.name} to ${domain} with an atomic ${plan} release and require ${healthPath} to stay healthy? Panelavo will automatically restore the previous release if deployment or health verification fails.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_deploy_artifact_release",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_deploy_artifact_release",
@@ -1370,7 +1653,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                 kind: `atomic ${plan} artifact release`,
                 timeoutSeconds,
               },
-              async ({ signal, log }) => {
+              async ({ operationId, signal, log }) => {
                 await log(
                   "Validating and staging the checksum-bound artifact.",
                 );
@@ -1388,7 +1671,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                     requiredPaths,
                     healthPath,
                   },
-                  { signal },
+                  { operationId, signal },
                 );
                 await log(
                   "The release passed its deployment and HTTPS health gates.",
@@ -1447,18 +1730,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
           healthPath,
           timeoutSeconds,
         };
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_rollback_site_release",
-            arguments: argumentsValue,
-            message: `Roll ${domain} back to release ${releaseId}, rerun the ${plan} plan, and require ${healthPath} to pass? Panelavo will restore the current release if the target fails.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_rollback_site_release",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_rollback_site_release",
@@ -1468,7 +1745,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
             startMcpJob(
               actor,
               { domain, kind: `rollback to ${releaseId}`, timeoutSeconds },
-              async ({ signal, log }) => {
+              async ({ operationId, signal, log }) => {
                 await log(
                   "Validating the rollback target and deployment plan.",
                 );
@@ -1476,7 +1753,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                   actor.cloudPanel,
                   domain,
                   { action: "rollback", releaseId, plan, healthPath },
-                  { signal },
+                  { operationId, signal },
                 );
                 await log("The rollback target passed its HTTPS health gate.");
                 return value;
@@ -1535,18 +1812,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       },
       async ({ domain, action, timeoutSeconds }, context) => {
         await writableSiteForActor(actor, domain);
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_run_site_recovery",
-            arguments: { domain, action, timeoutSeconds },
-            message: `Allow Panelavo to run the controlled ${action} recovery for ${domain}? The root broker will reject this unless the live role and site state permit that exact operation.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_run_site_recovery",
+          arguments: { domain, action, timeoutSeconds },
+        });
         return runTool(
           actor,
           "panelavo_run_site_recovery",
@@ -1557,7 +1828,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
             return startMcpJob(
               actor,
               { domain, kind: action, timeoutSeconds },
-              async ({ signal, log }) => {
+              async ({ operationId, signal, log }) => {
                 await log(
                   `Running the allow-listed ${action} broker recovery.`,
                 );
@@ -1565,7 +1836,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                   actor.cloudPanel,
                   domain,
                   { action },
-                  { signal },
+                  { operationId, signal },
                 );
                 await log("The controlled recovery finished.");
                 return value;
@@ -1643,18 +1914,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
           timeoutSeconds,
         };
         await writableSiteForActor(actor, domain);
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_create_lancedb_snapshot",
-            arguments: argumentsValue,
-            message: `Create a consistent selective LanceDB snapshot for ${domain}? Panelavo will briefly stop and restart only this site's rootless Compose project.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_create_lancedb_snapshot",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_create_lancedb_snapshot",
@@ -1670,7 +1935,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                 timeoutSeconds,
                 cancellable: false,
               },
-              async ({ log }) => {
+              async ({ operationId, log }) => {
                 await log(
                   "Quiescing the rootless Compose project and creating the selected table snapshot.",
                 );
@@ -1685,6 +1950,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                     exclude,
                     readyPath,
                   },
+                  { operationId },
                 );
                 await log(
                   "The selected tables were checksummed and the website restarted.",
@@ -1743,19 +2009,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
           timeoutSeconds,
         };
         await writableSiteForActor(actor, domain);
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_restore_lancedb_snapshot",
-            arguments: argumentsValue,
-            confirmationPhrase: snapshotId,
-            message: `Restore selected LanceDB tables from ${snapshotId} for ${domain}? Panelavo will restart the site and automatically restore the current tables if readiness or data checks fail.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_restore_lancedb_snapshot",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_restore_lancedb_snapshot",
@@ -1771,7 +2030,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                 timeoutSeconds,
                 cancellable: false,
               },
-              async ({ log }) => {
+              async ({ operationId, log }) => {
                 await log(
                   "Validating the snapshot and staging the selected LanceDB tables.",
                 );
@@ -1788,6 +2047,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
                     readyPath,
                     checks,
                   },
+                  { operationId },
                 );
                 await log(
                   "The table swap passed readiness and data validation.",
@@ -1848,18 +2108,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       },
       async ({ domain, enabled, intervalMinutes }, context) => {
         const argumentsValue = { domain, enabled, intervalMinutes };
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_configure_site_uptime",
-            arguments: argumentsValue,
-            message: `Allow the AI assistant to ${enabled ? "enable" : "disable"} uptime checks for ${domain} with a ${intervalMinutes}-minute interval?`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_configure_site_uptime",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_configure_site_uptime",
@@ -1893,18 +2147,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       },
       async ({ domain, hooks }, context) => {
         const argumentsValue = { domain, hooks };
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_configure_deploy_hooks",
-            arguments: argumentsValue,
-            message: `Allow the AI assistant to replace the after-pull deployment plan for ${domain} with ${hooks.length} step${hooks.length === 1 ? "" : "s"}?`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_configure_deploy_hooks",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_configure_deploy_hooks",
@@ -1934,18 +2182,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       },
       async ({ domain, schedule }, context) => {
         const argumentsValue = { domain, schedule };
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_configure_backup_schedule",
-            arguments: argumentsValue,
-            message: `Allow the AI assistant to ${schedule.enabled ? "enable" : "disable"} the ${schedule.frequency} backup schedule for ${domain}? Retention is ${schedule.retention} local snapshots.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_configure_backup_schedule",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_configure_backup_schedule",
@@ -1985,21 +2227,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       },
       async ({ domain, operation }, context) => {
         const argumentsValue = { domain, operation };
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_configure_offsite_backup",
-            arguments: argumentsValue,
-            message:
-              operation.action === "remove"
-                ? `Remove the encrypted off-site backup connection for ${domain}? Existing remote backup objects are not deleted.`
-                : `Save and test the ${operation.destination.bucket} off-site backup destination for ${domain}? Review the endpoint and credential fields before approving.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_configure_offsite_backup",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_configure_offsite_backup",
@@ -2038,24 +2271,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       },
       async ({ domain, action, backupId }, context) => {
         const argumentsValue = { domain, action, backupId };
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_manage_offsite_backup",
-            arguments: argumentsValue,
-            message:
-              action === "restore"
-                ? `Restore off-site backup ${backupId} over the live files and databases for ${domain}? This is an in-place overlay, not a clean replacement.`
-                : action === "delete"
-                  ? `Delete off-site backup ${backupId} for ${domain}? Type the backup ID to continue.`
-                  : `Upload local snapshot ${backupId} to the off-site destination for ${domain}?`,
-            ...(action === "delete" ? { confirmationPhrase: backupId } : {}),
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_manage_offsite_backup",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_manage_offsite_backup",
@@ -2087,21 +2308,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       async ({ domain, operation }, context) => {
         const argumentsValue = { domain, operation };
         const target = "domain" in operation ? operation.domain : domain;
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_manage_site_domains",
-            arguments: argumentsValue,
-            message: `Allow the AI assistant to ${operation.action} for ${domain}? This can change the live vhost, public DNS, or certificate configuration. Review the requested tool arguments before approving.`,
-            ...(operation.action === "remove-alias"
-              ? { confirmationPhrase: target }
-              : {}),
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_manage_site_domains",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_manage_site_domains",
@@ -2149,21 +2361,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
           replace,
           proxied,
         };
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain: access.site.domain,
-            tool: "panelavo_point_site_dns",
-            arguments: argumentsValue,
-            message: replace
-              ? `Allow the AI assistant to replace conflicting DNS records for ${domain} and point it to this server? Type the exact domain to continue.`
-              : `Allow the AI assistant to create DNS records for ${domain} and point it to this server? Review the requested tool arguments before approving.`,
-            ...(replace ? { confirmationPhrase: domain } : {}),
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain: access.site.domain,
+          tool: "panelavo_point_site_dns",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_point_site_dns",
@@ -2205,18 +2408,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
           aliases,
           allowPending,
         };
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_create_linked_service",
-            arguments: argumentsValue,
-            message: `Allow the AI assistant to create the project endpoint ${serviceName} under ${domain} on port ${targetPort}? Review the domains and port before approving.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_create_linked_service",
+          arguments: argumentsValue,
+        });
         return runTool(
           actor,
           "panelavo_create_linked_service",
@@ -2256,18 +2453,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
         },
       },
       async (input, context) => {
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain: input.domain,
-            tool: "panelavo_create_project_endpoint",
-            arguments: input,
-            message: `Allow the AI assistant to create the ${input.serviceName} endpoint for ${input.domain} on project port ${input.targetPort}?`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain: input.domain,
+          tool: "panelavo_create_project_endpoint",
+          arguments: input,
+        });
         return runTool(
           actor,
           "panelavo_create_project_endpoint",
@@ -2310,18 +2501,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
         },
       },
       async (input, context) => {
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain: input.domain,
-            tool: "panelavo_update_project_endpoint",
-            arguments: input,
-            message: `Allow the AI assistant to move endpoint ${input.endpointDomain} to project port ${input.targetPort}? The old proxy will be restored if the health gate fails.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain: input.domain,
+          tool: "panelavo_update_project_endpoint",
+          arguments: input,
+        });
         return runTool(
           actor,
           "panelavo_update_project_endpoint",
@@ -2356,18 +2541,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
         },
       },
       async (input, context) => {
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain: input.domain,
-            tool: "panelavo_verify_project_endpoint",
-            arguments: input,
-            message: `Allow Panelavo to verify ${input.endpointDomain} and activate it if its reserved project port is healthy?`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain: input.domain,
+          tool: "panelavo_verify_project_endpoint",
+          arguments: input,
+        });
         return runTool(
           actor,
           "panelavo_verify_project_endpoint",
@@ -2399,19 +2578,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
         },
       },
       async (input, context) => {
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain: input.domain,
-            tool: "panelavo_delete_project_endpoint",
-            arguments: input,
-            message: `Delete project endpoint ${input.endpointDomain}? Type the exact endpoint domain to continue.`,
-            confirmationPhrase: input.endpointDomain,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain: input.domain,
+          tool: "panelavo_delete_project_endpoint",
+          arguments: input,
+        });
         return runTool(
           actor,
           "panelavo_delete_project_endpoint",
@@ -2442,18 +2614,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
         },
       },
       async ({ domain, ...settings }, context) => {
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_update_site",
-            arguments: { domain, ...settings },
-            message: `Allow the AI assistant to change website settings for ${domain}? Review the requested tool arguments before approving.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_update_site",
+          arguments: { domain, ...settings },
+        });
         return runTool(
           actor,
           "panelavo_update_site",
@@ -2481,18 +2647,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       },
       async ({ domain, section, operation }, context) => {
         const action = String(operation.action ?? "");
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_manage_site_section",
-            arguments: { domain, section, operation },
-            message: `Allow the AI assistant to run the ${action || "requested"} action in ${section} for ${domain}? Review the requested tool arguments before approving.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_manage_site_section",
+          arguments: { domain, section, operation },
+        });
         return runTool(
           actor,
           "panelavo_manage_site_section",
@@ -2554,18 +2714,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
         },
       },
       async ({ domain, plan }, context) => {
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_deploy_site",
-            arguments: { domain, plan },
-            message: `Allow the AI assistant to deploy ${domain} with the ${plan} plan? This can restart the live website.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_deploy_site",
+          arguments: { domain, plan },
+        });
         return runTool(
           actor,
           "panelavo_deploy_site",
@@ -2614,18 +2768,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
             400,
           );
         const selected = fix ?? command!;
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_run_site_operation",
-            arguments: { domain, command, fix, script, name },
-            message: `Allow the AI assistant to run ${selected} for ${domain}? This operation can change or restart the live website${fix ? " and may repair host software when your live role permits it" : ""}.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_run_site_operation",
+          arguments: { domain, command, fix, script, name },
+        });
         return runTool(
           actor,
           "panelavo_run_site_operation",
@@ -2669,18 +2817,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
         },
       },
       async ({ domain, command, cwd }, context) => {
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_execute_terminal_command",
-            arguments: { domain, command, cwd },
-            message: `Allow the AI assistant to run a terminal command as the unprivileged website user for ${domain}? Review the exact command in the requested tool arguments before approving.`,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_execute_terminal_command",
+          arguments: { domain, command, cwd },
+        });
         return runTool(
           actor,
           "panelavo_execute_terminal_command",
@@ -2701,7 +2843,7 @@ export function createPanelavoMcpServer(actor: PanelActor) {
       {
         title: "Delete a website",
         description:
-          "Permanently delete a website after checking project endpoints. Panelavo asks the signed-in user for a separate, exact-domain confirmation before deletion.",
+          "Permanently delete a website after checking project endpoints. Follow Panelavo's live action policy and ask in chat first when it marks the deletion Ask.",
         inputSchema: z.object({
           domain: domainSchema,
         }),
@@ -2713,19 +2855,12 @@ export function createPanelavoMcpServer(actor: PanelActor) {
         },
       },
       async ({ domain }, context) => {
-        const confirmation = await requireSiteActionConfirmation(
-          actor,
-          confirmationManager,
-          {
-            context,
-            domain,
-            tool: "panelavo_delete_site",
-            arguments: { action: "delete", domain },
-            message: `Permanently delete ${domain}? This removes the website and cannot be undone by Panelavo. Type the exact domain to continue.`,
-            confirmationPhrase: domain,
-          },
-        );
-        if (confirmation) return confirmation;
+        await requireSiteActionConfirmation(actor, confirmationManager, {
+          context,
+          domain,
+          tool: "panelavo_delete_site",
+          arguments: { action: "delete", domain },
+        });
         return runTool(
           actor,
           "panelavo_delete_site",

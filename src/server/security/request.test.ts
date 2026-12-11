@@ -5,6 +5,7 @@ import {
   assertWriteRequest,
   clientKey,
   clearRateLimitStoreForTests,
+  flushRateLimitStore,
   rateLimit,
 } from "./request";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -58,21 +59,53 @@ describe("write-request security", () => {
     );
   });
 
-  it("persists throttling state so a process restart cannot reset attempts", () => {
+  it("persists throttling state so a process restart cannot reset attempts", async () => {
     const directory = mkdtempSync(join(tmpdir(), "panelavo-rate-"));
     vi.stubEnv("PANEL_DATA_DIR", directory);
     try {
       rateLimit("login:203.0.113.7", 2, 60_000);
+      await flushRateLimitStore();
       clearRateLimitStoreForTests();
       rateLimit("login:203.0.113.7", 2, 60_000);
       expect(() => rateLimit("login:203.0.113.7", 2, 60_000)).toThrowError(
         /Too many attempts/,
       );
+      await flushRateLimitStore();
       expect(
         JSON.parse(readFileSync(join(directory, "rate-limits.json"), "utf8"))[
           "login:203.0.113.7"
         ].count,
       ).toBe(2);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("does not write the throttling file on the request path", () => {
+    const directory = mkdtempSync(join(tmpdir(), "panelavo-rate-"));
+    vi.stubEnv("PANEL_DATA_DIR", directory);
+    try {
+      for (let attempt = 0; attempt < 5; attempt++)
+        rateLimit("mcp:client", 10, 60_000);
+      expect(() =>
+        readFileSync(join(directory, "rate-limits.json"), "utf8"),
+      ).toThrow();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("caps tracked keys under a flood of unique addresses", () => {
+    const directory = mkdtempSync(join(tmpdir(), "panelavo-rate-"));
+    vi.stubEnv("PANEL_DATA_DIR", directory);
+    try {
+      for (let index = 0; index < 50_010; index++)
+        rateLimit(`login:flood-${index}`, 1, 60_000 + index);
+      // The newest window survives; the soonest-expiring keys were evicted.
+      expect(() => rateLimit("login:flood-50009", 1, 60_000)).toThrowError(
+        /Too many attempts/,
+      );
+      expect(() => rateLimit("login:flood-0", 1, 60_000)).not.toThrow();
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

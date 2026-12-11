@@ -13,6 +13,8 @@ import { auditQueryFromSearchParams } from "@/server/security/audit-query";
 import { readAuditEvents, type AuditEvent } from "@/server/security/log";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/ui/page-header";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Audit trail" };
@@ -71,31 +73,20 @@ export default async function AuditPage({ searchParams }: PageProps) {
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-ink">
-            Tamper-evident audit trail
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Retained security and management events, newest first.
-          </p>
-        </div>
-        <span
-          className={
-            "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold " +
-            (page.integrity.valid
-              ? "bg-emerald-50 text-emerald-700"
-              : "bg-red-50 text-red-700")
-          }
-        >
-          {page.integrity.valid ? (
-            <CheckCircle2 className="h-4 w-4" />
-          ) : (
-            <ShieldAlert className="h-4 w-4" />
-          )}
-          Integrity: {page.integrity.valid ? "verified" : "failed"}
-        </span>
-      </div>
+      <PageHeader
+        title="Tamper-evident audit trail"
+        description="Retained security and management events, newest first."
+        actions={
+          <Badge tone={page.integrity.valid ? "success" : "danger"}>
+            {page.integrity.valid ? (
+              <CheckCircle2 className="h-4 w-4" />
+            ) : (
+              <ShieldAlert className="h-4 w-4" />
+            )}
+            Integrity: {page.integrity.valid ? "verified" : "failed"}
+          </Badge>
+        }
+      />
 
       {!page.integrity.valid && (
         <section className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
