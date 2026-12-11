@@ -1,3 +1,4 @@
+import type { operationFixCommands } from "@/schemas/operations";
 import type { SiteType } from "@/types/cloudpanel";
 
 export type OperationStatus =
@@ -265,15 +266,10 @@ export type ArchitectureDetection = {
   evidence: string[];
 };
 
+// The MCP/public fix list plus the two browser-only socket grants.
 export type OperationFixId =
-  | "align-application-port"
+  | (typeof operationFixCommands)[number]
   | "authorize-rootless-socket"
-  | "initialize-rootless-docker"
-  | "initialize-rootless-runtime"
-  | "install-docker"
-  | "install-compose-plugin"
-  | "start-docker"
-  | "install-composer"
   | "revoke-rootless-socket";
 
 // A server-owned remediation for a failed preflight check: one click runs an
