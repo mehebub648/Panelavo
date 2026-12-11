@@ -5828,14 +5828,9 @@ function changeMappedBindAccess(Site $site, array $manifest, bool $grant): bool
             ? [$setfacl, '--modify', 'u:' . $mappedUid . ':--x']
             : [$setfacl, '--remove', 'u:' . $mappedUid];
         $ancestorResult = runSiteCommand($site, array_merge($ancestorArgs, $ancestors), 300, true);
-        $accessResult = runSiteCommand($site, $grant
-            ? [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $mappedUid . ':rwX', (string) $source]
-            : [$setfacl, '--physical', '--recursive', '--remove', 'u:' . $mappedUid, (string) $source], 900, true);
-        $defaultResult = runSiteCommand($site, [
-            '/usr/bin/find', '-P', (string) $source, '-type', 'd', '-exec', $setfacl,
-            $grant ? '--modify' : '--remove', ($grant ? 'd:u:' . $mappedUid . ':rwx' : 'd:u:' . $mappedUid), '{}', '+',
-        ], 900, true);
-        if ($ancestorResult['code'] !== 0 || $accessResult['code'] !== 0 || $defaultResult['code'] !== 0) $ok = false;
+        $accessResult = siteAclWalk($site, (string) $source, $setfacl, [(int) $identity['uid'], $mappedUid], $grant,
+            $grant ? 'u:' . $mappedUid . ':rwX' : 'u:' . $mappedUid, $grant ? 'd:u:' . $mappedUid . ':rwx' : 'd:u:' . $mappedUid);
+        if ($ancestorResult['code'] !== 0 || $accessResult['code'] !== 0) $ok = false;
     }
     return $ok;
 }
@@ -8788,6 +8783,106 @@ function gitChanges(Site $site): array
 // ownership intact and grant only that site user read/write/traverse access.
 // Default ACLs on every existing directory make the same access inherit onto
 // future files and directories, including bind-mount writes from containers.
+/**
+ * Changes ACL entries on every entry of the current folder's tree. Links,
+ * other filesystems, special files and hard-linked files owned by anyone but
+ * the listed uids are skipped; each entry is opened relative to its open
+ * parent and changed through its open handle, so swapping a name for a link
+ * during the walk cannot redirect it. Run it through siteAclWalk().
+ * Arguments: setfacl path, allowed owner uids (comma list), modify|remove,
+ * the entries for every entry, the default entries for folders ("-": none).
+ */
+const SITE_ACL_REPAIR_SCRIPT = <<<'PY'
+import os, stat, subprocess, sys
+setfacl, owners, mode, access, defaults = sys.argv[1], set(int(x) for x in sys.argv[2].split(",")), sys.argv[3], sys.argv[4], sys.argv[5]
+if mode not in ("modify", "remove"):
+    sys.exit(2)
+try:
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 65536), hard))
+except Exception:
+    pass
+PATH_FLAGS = getattr(os, "O_PATH", 0o10000000) | os.O_NOFOLLOW | os.O_CLOEXEC
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+pid = os.getpid()
+pending = []
+errors = []
+def flush():
+    if not pending:
+        return
+    every = ["/proc/%d/fd/%d" % (pid, fd) for fd, _ in pending]
+    folders = ["/proc/%d/fd/%d" % (pid, fd) for fd, isdir in pending if isdir]
+    for spec, paths in ((access, every), (defaults, folders)):
+        if paths and spec != "-":
+            done = subprocess.run([setfacl, "--" + mode, spec, "--"] + paths, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if done.returncode != 0:
+                errors.append(done.stderr.decode("utf-8", "replace").strip()[:300])
+    for fd, _ in pending:
+        os.close(fd)
+    del pending[:]
+def add(fd, isdir):
+    pending.append((fd, isdir))
+    if len(pending) >= 200:
+        flush()
+def same(fd, st):
+    now = os.fstat(fd)
+    return now.st_dev == st.st_dev and now.st_ino == st.st_ino
+root = os.open(".", DIR_FLAGS)
+device = os.fstat(root).st_dev
+add(os.open(".", PATH_FLAGS), True)
+stack = [root]
+while stack:
+    folder = stack.pop()
+    try:
+        names = [entry.name for entry in os.scandir(folder)]
+    except OSError as error:
+        errors.append(str(error)); os.close(folder); continue
+    for name in names:
+        try:
+            st = os.stat(name, dir_fd=folder, follow_symlinks=False)
+            if st.st_dev != device:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                walk = os.open(name, DIR_FLAGS, dir_fd=folder)
+                if not same(walk, st):
+                    os.close(walk); continue
+                handle = os.open(name, PATH_FLAGS, dir_fd=folder)
+                if not same(handle, st):
+                    os.close(handle); os.close(walk); continue
+                add(handle, True)
+                stack.append(walk)
+            elif stat.S_ISREG(st.st_mode):
+                # A hard link to a file the site user does not own may point
+                # outside the tree; never widen access to it.
+                if st.st_nlink > 1 and st.st_uid not in owners:
+                    continue
+                handle = os.open(name, PATH_FLAGS, dir_fd=folder)
+                now = os.fstat(handle)
+                if not same(handle, st) or not stat.S_ISREG(now.st_mode) or (now.st_nlink > 1 and now.st_uid not in owners):
+                    os.close(handle); continue
+                add(handle, False)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            errors.append("%s: %s" % (name, error))
+    os.close(folder)
+flush()
+if errors:
+    sys.stderr.write("\n".join(errors[:5]) + "\n")
+    sys.exit(1)
+PY;
+
+/** Runs SITE_ACL_REPAIR_SCRIPT as root from the real folder $directory. */
+function siteAclWalk(Site $site, string $directory, string $setfacl, array $owners, bool $grant, string $access, string $defaults): array
+{
+    $owners = array_values(array_unique(array_map('intval', $owners)));
+    return runPinnedAsRoot($site, $directory, [
+        '/usr/bin/python3', '-I', '-S', '-c', SITE_ACL_REPAIR_SCRIPT,
+        $setfacl, implode(',', $owners), $grant ? 'modify' : 'remove', $access, $defaults,
+    ]);
+}
+
 function ensureSiteProjectAccess(Site $site): void
 {
     $root = realpath(siteRootPath($site));
@@ -8818,28 +8913,15 @@ function ensureSiteProjectAccess(Site $site): void
         return;
     }
 
-    // Both commands start in the root and work on "."; see pinnedToDirectory.
-    $access = runSiteCommand(
-        $site,
-        pinnedToDirectory($root, [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $user . ':rwX,m::rwX', '.']),
-        900,
-        true,
-        [],
-        $root,
-    );
-    if ($access['code'] !== 0) {
-        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not grant the site user project access: ' . trim($access['stderr'] ?: $access['stdout'])]);
-    }
-    $inheritance = runSiteCommand(
-        $site,
-        pinnedToDirectory($root, ['/usr/bin/find', '-P', '.', '-type', 'd', '-exec', $setfacl, '--modify', 'd:u:' . $user . ':rwx,d:m::rwx', '{}', '+']),
-        900,
-        true,
-        [],
-        $root,
-    );
-    if ($inheritance['code'] !== 0) {
-        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not enable inherited site-user project access: ' . trim($inheritance['stderr'] ?: $inheritance['stdout'])]);
+    // Root walks a tree the site user can change while it runs, so it never
+    // acts on a path name there: siteAclWalk() opens every entry
+    // relative to its open parent without following links and hands setfacl
+    // the open handle (/proc/<pid>/fd/N).
+    $identity = function_exists('posix_getpwnam') ? posix_getpwnam($user) : false;
+    if (!is_array($identity) || (int) $identity['uid'] < 1000) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    $repair = siteAclWalk($site, $root, $setfacl, [(int) $identity['uid']], true, 'u:' . $user . ':rwX,m::rwX', 'd:u:' . $user . ':rwx,d:m::rwx');
+    if ($repair['code'] !== 0) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not grant the site user project access: ' . trim($repair['stderr'] ?: $repair['stdout'])]);
     }
 }
 
@@ -10366,12 +10448,8 @@ function prepareLanceRestoreOwnership(Site $site, string $datastore, string $sta
         $table = $staging . '/' . $name . '.lance';
         $result = runPinnedAsRoot($site, $table, ['/usr/bin/chown', '-R', '--', $uid . ':' . $gid, '.']);
         if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The staged table ownership could not be prepared safely.']);
-        $access = runPinnedAsRoot($site, $table, [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $identity['user'] . ':rwX,m::rwX', '.']);
-        $inheritance = runPinnedAsRoot($site, $table, [
-            '/usr/bin/find', '-P', '.', '-type', 'd', '-exec', $setfacl,
-            '--modify', 'd:u:' . $identity['user'] . ':rwx,d:m::rwx', '{}', '+',
-        ]);
-        if ($access['code'] !== 0 || $inheritance['code'] !== 0) {
+        $access = siteAclWalk($site, $table, $setfacl, [(int) $identity['uid'], $uid], true, 'u:' . $identity['user'] . ':rwX,m::rwX', 'd:u:' . $identity['user'] . ':rwx,d:m::rwx');
+        if ($access['code'] !== 0) {
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The staged table ACL invariant could not be prepared safely.']);
         }
     }
