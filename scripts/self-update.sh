@@ -46,13 +46,14 @@ lock_owner_gone() {
   local owner pid boot
   owner="$(cat "${LOCK_DIR}/owner" 2>/dev/null || true)"
   pid="${owner%% *}"; boot="${owner#* }"
-  if [ -z "${owner}" ]; then
-    # Older workers wrote no owner file: treat the lock as stale after an hour.
+  if [ -z "${owner}" ] || ! [[ "${pid}" =~ ^[0-9]+$ ]]; then
+    # Older workers wrote no owner file, and v0.1.300-0.1.304 wrote no PID:
+    # treat such a lock as stale after an hour.
     [ -n "$(find "${LOCK_DIR}" -maxdepth 0 -mmin +60 2>/dev/null)" ]
     return
   fi
   [ "${boot}" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] && return 0
-  [[ "${pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${pid}" 2>/dev/null
+  ! kill -0 "${pid}" 2>/dev/null
 }
 write_recovery_state() {
   STATUS="$1" ERROR_TEXT="$2" RECOVERY_STATUS="$3" RECOVERY_ERROR="${4:-}" INSTALLED_COMMIT="${5:-}" STATE_FILE="${STATE_FILE}" APP_ROOT="${APP_ROOT}" node <<'NODE'
@@ -168,7 +169,7 @@ if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
   fi
 fi
 LOCK_ACQUIRED=true
-echo "$ $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" > "${LOCK_DIR}/owner"
+echo "$$ $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" > "${LOCK_DIR}/owner"
 write_state updating
 PM2_BIN="$(command -v pm2)" \
   || abort "PM2 is unavailable to the panel site user. Run 'sudo bash setup.sh' from a trusted checkout before updating."
