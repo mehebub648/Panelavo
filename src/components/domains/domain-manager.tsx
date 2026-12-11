@@ -15,8 +15,8 @@ type Credential = { id: string; label: string; createdAt: string };
 type Zone = { id: string; name: string; credentialId: string; credentialLabel: string };
 type Record = { id: string; type: string; name: string; content: string; proxied: boolean; ttl: number };
 
-export function DomainManager({ apiBase = "" }: { apiBase?: string }) {
-  const endpoint = (path: string) => `${apiBase}${path}`;
+export function DomainManager() {
+  const endpoint = (path: string) => `${path}`;
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [zones, setZones] = useState<Zone[]>([]);
   const [selected, setSelected] = useState<Zone | null>(null);

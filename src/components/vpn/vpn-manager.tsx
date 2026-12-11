@@ -74,10 +74,8 @@ const checkStyles = {
 
 export function VpnManager({
   initialState,
-  apiBase = "",
 }: {
   initialState: VpnState;
-  apiBase?: string;
 }) {
   const [state, setState] = useState(initialState);
   const [busy, setBusy] = useState<string>();
@@ -111,7 +109,7 @@ export function VpnManager({
 
   const refresh = useCallback(async (silent = false) => {
     try {
-      const response = await fetch(`${apiBase}/api/vpn`, { cache: "no-store" });
+      const response = await fetch("/api/vpn", { cache: "no-store" });
       const body = await response.json();
       if (!body.success)
         throw new Error(body.error?.message || "Could not refresh VPN status.");
@@ -124,13 +122,13 @@ export function VpnManager({
             : "Could not refresh VPN status.",
         );
     }
-  }, [apiBase]);
+  }, []);
 
   async function execute(input: VpnManageInput) {
     if (busy) return;
     setBusy(input.action);
     try {
-      const response = await fetch(`${apiBase}/api/vpn`, {
+      const response = await fetch("/api/vpn", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(input),

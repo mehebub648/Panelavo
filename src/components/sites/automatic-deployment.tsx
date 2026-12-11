@@ -5,14 +5,12 @@ import type { PublicApiToken } from "@/server/auth/api-tokens";
 
 export function AutomaticDeployment({
   domain,
-  apiBase,
   branch,
 }: {
   domain: string;
-  apiBase: string;
   branch: string;
 }) {
-  const base = `${apiBase}/api/sites/${encodeURIComponent(domain)}/deployment-tokens`;
+  const base = `/api/sites/${encodeURIComponent(domain)}/deployment-tokens`;
   const [tokens, setTokens] = useState<PublicApiToken[]>([]);
   const [secret, setSecret] = useState("");
   const [endpoint, setEndpoint] = useState("");

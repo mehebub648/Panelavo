@@ -96,12 +96,10 @@ export function BackupsManager({
   domain,
   initialData,
   canWrite,
-  apiBase = "",
 }: {
   domain: string;
   initialData: BackupsData;
   canWrite: boolean;
-  apiBase?: string;
 }) {
   const [data, setData] = useState(initialData);
   const [busy, setBusy] = useState<string | false>(false);
@@ -136,7 +134,7 @@ export function BackupsManager({
     setBusy("schedule");
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/backups/schedule`,
+        `/api/sites/${encodeURIComponent(domain)}/backups/schedule`,
         {
           method: "PUT",
           headers: { "content-type": "application/json" },
@@ -204,7 +202,7 @@ export function BackupsManager({
       let data: BackupsData | undefined;
       try {
         data = await apiFetch<BackupsData>(
-          `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/backups`,
+          `/api/sites/${encodeURIComponent(domain)}/sections/backups`,
           { body, errorMessage: "The backup operation failed." },
         );
       } catch (error) {
@@ -639,7 +637,6 @@ export function BackupsManager({
           initialData={data.offsite ?? { destination: null, items: [] }}
           snapshots={items}
           canWrite={canWrite}
-          apiBase={apiBase}
         />
       </details>
 

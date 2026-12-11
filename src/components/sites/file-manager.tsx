@@ -62,7 +62,7 @@ function resolveDestination(current: string, input: string) {
   return parts.join("/");
 }
 
-export function FileManager({ domain, initialData, canWrite, apiBase = "" }: { domain: string; initialData: FileManagerData; canWrite: boolean; apiBase?: string }) {
+export function FileManager({ domain, initialData, canWrite }: { domain: string; initialData: FileManagerData; canWrite: boolean }) {
   const [data, setData] = useState(initialData);
   const [busy, setBusy] = useState<string | false>(false);
   const [search, setSearch] = useState("");
@@ -131,7 +131,7 @@ export function FileManager({ domain, initialData, canWrite, apiBase = "" }: { d
   async function request(input: Record<string, unknown>, success?: string, loadingMessage?: string) {
     setBusy(loadingMessage || "Working…");
     try {
-      const data = await apiFetch<FileManagerData & { content?: string }>(`${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/file-manager`, {
+      const data = await apiFetch<FileManagerData & { content?: string }>(`/api/sites/${encodeURIComponent(domain)}/sections/file-manager`, {
         body: input,
         errorMessage: "File operation failed.",
         statusMessages: { 413: "The upload is too large. Files must be 64 MiB or smaller." },

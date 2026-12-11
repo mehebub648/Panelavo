@@ -194,12 +194,10 @@ function runStatus(run: OperationRun) {
 export function ActionsManager({
   domain,
   initialData,
-  apiBase = "",
   logsHref,
 }: {
   domain: string;
   initialData: OperationsData;
-  apiBase?: string;
   /** The website's Logs section, linked from deployment verification. */
   logsHref?: string;
 }) {
@@ -255,7 +253,7 @@ export function ActionsManager({
     syncLocation();
     window.addEventListener("popstate", syncLocation);
     return () => window.removeEventListener("popstate", syncLocation);
-  }, [domain, apiBase]);
+  }, [domain]);
 
   function chooseWorkspaceTab(value: WorkspaceTab, focus = false) {
     if (workspaceTab !== value) {
@@ -332,7 +330,7 @@ export function ActionsManager({
     setSavingEnvFix(true);
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/env`,
+        `/api/sites/${encodeURIComponent(domain)}/sections/env`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -375,7 +373,7 @@ export function ActionsManager({
     setRunning(key);
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/actions`,
+        `/api/sites/${encodeURIComponent(domain)}/sections/actions`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -923,7 +921,6 @@ export function ActionsManager({
       >
         <DeploymentManager
           domain={domain}
-          apiBase={apiBase}
           canWrite={Boolean(data.permissions?.manage)}
           source="current"
           compact

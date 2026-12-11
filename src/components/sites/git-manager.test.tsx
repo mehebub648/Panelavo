@@ -78,14 +78,13 @@ function response(value: unknown) {
 
 function renderManager(
   initialData: GitData = repository,
-  options: { canWrite?: boolean; apiBase?: string } = {},
+  options: { canWrite?: boolean } = {},
 ) {
   return render(
     <GitManager
       domain="site.test"
       initialData={initialData}
       canWrite={options.canWrite ?? true}
-      apiBase={options.apiBase}
     />,
   );
 }

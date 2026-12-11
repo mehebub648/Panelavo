@@ -93,15 +93,13 @@ function duration(milliseconds: number) {
 export function CronManager({
   domain,
   initialData,
-  apiBase = "",
   canWrite = true,
 }: {
   domain: string;
   initialData: CronData;
-  apiBase?: string;
   canWrite?: boolean;
 }) {
-  const endpoint = `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/cron-jobs`;
+  const endpoint = `/api/sites/${encodeURIComponent(domain)}/sections/cron-jobs`;
   const sitePath = initialData.sitePath ?? "site";
   const [jobs, setJobs] = useState(() => initialData.items ?? []);
   const [refreshing, setRefreshing] = useState(false);

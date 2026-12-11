@@ -36,12 +36,10 @@ export function TerminalManager({
   domain,
   initialData,
   canWrite,
-  apiBase = "",
 }: {
   domain: string;
   initialData: TerminalData;
   canWrite: boolean;
-  apiBase?: string;
 }) {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [cwd, setCwd] = useState(initialData.root);
@@ -89,7 +87,7 @@ export function TerminalManager({
     }
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/terminal`,
+        `/api/sites/${encodeURIComponent(domain)}/sections/terminal`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },

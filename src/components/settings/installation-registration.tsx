@@ -17,11 +17,9 @@ import type { PublicRegistrationState } from "@/server/registration/store";
 export function InstallationRegistration({
   initialState,
   accountConnectUrl,
-  apiBase = "",
 }: {
   initialState: PublicRegistrationState;
   accountConnectUrl: string;
-  apiBase?: string;
 }) {
   const [state, setState] = useState(initialState);
   const [confirmErase, setConfirmErase] = useState(false);
@@ -32,7 +30,7 @@ export function InstallationRegistration({
   async function update(body: object, action: typeof busy) {
     setBusy(action);
     try {
-      const response = await fetch(`${apiBase}/api/registration`, {
+      const response = await fetch("/api/registration", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),

@@ -11,13 +11,7 @@ import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import type { UpdateState } from "@/server/updates/panel-updater";
 import { usePolling } from "@/lib/use-polling";
 
-export function UpdateManager({
-  initialState,
-  apiBase = "",
-}: {
-  initialState: UpdateState;
-  apiBase?: string;
-}) {
+export function UpdateManager({ initialState }: { initialState: UpdateState }) {
   const [state, setState] = useState(initialState);
   const [repository, setRepository] = useState(initialState.repository);
   const [busy, setBusy] = useState<"check" | "save" | "update" | null>(null);
@@ -41,7 +35,7 @@ export function UpdateManager({
   async function check() {
     setBusy("check");
     try {
-      await call(`${apiBase}/api/updates?check=true`);
+      await call("/api/updates?check=true");
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Update check failed.",
@@ -53,7 +47,7 @@ export function UpdateManager({
   async function save() {
     setBusy("save");
     try {
-      await call(`${apiBase}/api/updates`, {
+      await call("/api/updates", {
         action: "save-repository",
         repository,
       });
@@ -69,7 +63,7 @@ export function UpdateManager({
   async function update() {
     setBusy("update");
     try {
-      await call(`${apiBase}/api/updates`, { action: "update" });
+      await call("/api/updates", { action: "update" });
       toast.success(
         "Update started. Panelavo will reload when the staged build is ready.",
       );
@@ -81,11 +75,9 @@ export function UpdateManager({
       setBusy(null);
     }
   }
-  usePolling(
-    () => call(`${apiBase}/api/updates`).catch(() => undefined),
-    running,
-    { intervalMs: 3000 },
-  );
+  usePolling(() => call("/api/updates").catch(() => undefined), running, {
+    intervalMs: 3000,
+  });
 
   const short = (value?: string) => (value ? value.slice(0, 10) : "unknown");
   const installLabel = running

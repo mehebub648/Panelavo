@@ -5,7 +5,7 @@ import { CardBody } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
+export function PanelAddress() {
   const [current, setCurrent] = useState("");
   const [origin, setOrigin] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -14,7 +14,7 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   useEffect(() => {
-    void fetch(`${apiBase}/api/panel-address`, { cache: "no-store" })
+    void fetch("/api/panel-address", { cache: "no-store" })
       .then((response) => response.json())
       .then((result) => {
         if (!result.success)
@@ -26,7 +26,7 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
         setPending(Boolean(result.data.pendingOrigin));
       })
       .catch((reason) => setError(reason.message));
-  }, [apiBase]);
+  }, []);
   let hostname = "";
   try {
     hostname = new URL(origin).hostname;
@@ -39,7 +39,7 @@ export function PanelAddress({ apiBase = "" }: { apiBase?: string }) {
     setError("");
     setMessage("");
     try {
-      const response = await fetch(`${apiBase}/api/panel-address`, {
+      const response = await fetch("/api/panel-address", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ origin, confirmation }),

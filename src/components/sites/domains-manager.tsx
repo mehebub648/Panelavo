@@ -67,11 +67,9 @@ function dnsReadiness(entry: DnsEntry | undefined) {
 export function DomainsManager({
   domain,
   canWrite,
-  apiBase = "",
 }: {
   domain: string;
   canWrite: boolean;
-  apiBase?: string;
 }) {
   const router = useRouter();
   const [data, setData] = useState<Data | null>(null);
@@ -89,7 +87,7 @@ export function DomainsManager({
     onConfirm: () => void;
   } | null>(null);
 
-  const base = `${apiBase}/api/sites/${encodeURIComponent(domain)}/domains`;
+  const base = `/api/sites/${encodeURIComponent(domain)}/domains`;
 
   const refresh = useCallback(async () => {
     setLoadError("");
@@ -176,7 +174,7 @@ export function DomainsManager({
     try {
       // 1. Check DNS status to get zone and credential
       const getRes = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(targetDomain)}/dns`,
+        `/api/sites/${encodeURIComponent(targetDomain)}/dns`,
       ).then((r) => r.json());
       if (!getRes.success) throw new Error("Could not check DNS status.");
 
@@ -189,7 +187,7 @@ export function DomainsManager({
         setBusy(`dns-${targetDomain}`);
         try {
           const postRes = await fetch(
-            `${apiBase}/api/sites/${encodeURIComponent(targetDomain)}/dns`,
+            `/api/sites/${encodeURIComponent(targetDomain)}/dns`,
             {
               method: "POST",
               headers: { "content-type": "application/json" },

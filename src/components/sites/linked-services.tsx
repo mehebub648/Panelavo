@@ -38,11 +38,9 @@ const statusStyle = {
 export function LinkedServices({
   parentDomain,
   canWrite,
-  apiBase = "",
 }: {
   parentDomain: string;
   canWrite: boolean;
-  apiBase?: string;
 }) {
   const [services, setServices] = useState<ProjectEndpoint[] | null>(null);
   const [ports, setPorts] = useState<ProjectPort[]>([]);
@@ -57,7 +55,7 @@ export function LinkedServices({
   const load = useCallback(async () => {
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(parentDomain)}/services`,
+        `/api/sites/${encodeURIComponent(parentDomain)}/services`,
         { cache: "no-store" },
       );
       const result = await response.json();
@@ -68,14 +66,14 @@ export function LinkedServices({
     } catch {
       setServices([]);
     }
-  }, [apiBase, parentDomain]);
+  }, [parentDomain]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   function endpointUrl(domain: string) {
-    return `${apiBase}/api/sites/${encodeURIComponent(parentDomain)}/services/${encodeURIComponent(domain)}`;
+    return `/api/sites/${encodeURIComponent(parentDomain)}/services/${encodeURIComponent(domain)}`;
   }
 
   async function create(event: React.FormEvent<HTMLFormElement>) {
@@ -86,7 +84,7 @@ export function LinkedServices({
     const alias = String(data.get("alias") ?? "").trim();
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(parentDomain)}/services`,
+        `/api/sites/${encodeURIComponent(parentDomain)}/services`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },

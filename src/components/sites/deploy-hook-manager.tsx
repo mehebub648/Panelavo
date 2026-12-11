@@ -58,12 +58,10 @@ function label(command: string, runtime?: OperationsData) {
 
 export function DeployHookManager({
   domain,
-  apiBase = "",
 }: {
   domain: string;
-  apiBase?: string;
 }) {
-  const base = `${apiBase}/api/sites/${encodeURIComponent(domain)}`;
+  const base = `/api/sites/${encodeURIComponent(domain)}`;
   const [settings, setSettings] = useState<Settings>();
   const [savedSettings, setSavedSettings] = useState<Settings>();
   const [error, setError] = useState("");
@@ -367,7 +365,6 @@ export function DeployHookManager({
               )}
               <AutomaticDeployment
                 domain={domain}
-                apiBase={apiBase}
                 branch={savedSettings.branch}
               />
             </>

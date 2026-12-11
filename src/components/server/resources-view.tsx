@@ -274,14 +274,12 @@ export function ResourcesView({
   initialHistory,
   initialHourly = [],
   canReclaimStorage = false,
-  apiBase = "",
 }: {
   initialData: ServerResources | null;
   initialHistory: ResourceHistoryPoint[];
   /** Hourly averages for 30 days; older servers send none. */
   initialHourly?: ResourceHistoryPoint[];
   canReclaimStorage?: boolean;
-  apiBase?: string;
 }) {
   const [data, setData] = useState(initialData ?? EMPTY_RESOURCES);
   const [history, setHistory] = useState(initialHistory);
@@ -309,7 +307,7 @@ export function ResourcesView({
     async (silent = false) => {
       if (!silent) setBusy(true);
       try {
-        const result = await fetch(`${apiBase}/api/server/resources`, {
+        const result = await fetch("/api/server/resources", {
           cache: "no-store",
         }).then((r) => r.json());
         if (!result.success)
@@ -332,7 +330,7 @@ export function ResourcesView({
         if (!silent) setBusy(false);
       }
     },
-    [apiBase, loaded],
+    [loaded],
   );
 
   const loadStorage = useCallback(
@@ -340,7 +338,7 @@ export function ResourcesView({
       setStorageBusy(true);
       setStorageError("");
       try {
-        const result = await fetch(`${apiBase}/api/server/storage`, {
+        const result = await fetch("/api/server/storage", {
           method: force ? "POST" : "GET",
           cache: "no-store",
         }).then((response) => response.json());
@@ -360,13 +358,13 @@ export function ResourcesView({
         setStorageBusy(false);
       }
     },
-    [apiBase],
+    [],
   );
 
   const reclaimStorage = useCallback(async () => {
     setCleanupBusy(true);
     try {
-      const result = await fetch(`${apiBase}/api/server/storage/reclaim`, {
+      const result = await fetch("/api/server/storage/reclaim", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ confirmation: "RECLAIM BUILD CACHE" }),
@@ -391,7 +389,7 @@ export function ResourcesView({
     } finally {
       setCleanupBusy(false);
     }
-  }, [apiBase, loadStorage]);
+  }, [loadStorage]);
 
   // Render the route immediately, then load the privileged process snapshot.
   // A short server cache collapses concurrent viewers and polling requests.

@@ -50,12 +50,10 @@ export function EnvManager({
   domain,
   initialData,
   canWrite,
-  apiBase = "",
 }: {
   domain: string;
   initialData: EnvSectionData;
   canWrite: boolean;
-  apiBase?: string;
 }) {
   const [data, setData] = useState(initialData);
   const [file, setFile] = useState(() => defaultFile(initialData));
@@ -157,7 +155,7 @@ export function EnvManager({
     setBusy(true);
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/env`,
+        `/api/sites/${encodeURIComponent(domain)}/sections/env`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },

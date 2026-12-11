@@ -70,7 +70,7 @@ function TypeBadge({ type }: { type?: SiteType }) {
   );
 }
 /** The website's most urgent problem, linked to the section that fixes it. */
-function HealthBadge({ site, routeBase }: { site: ListedSite; routeBase: string }) {
+function HealthBadge({ site }: { site: ListedSite }) {
   const issue = site.issues?.[0];
   if (!issue) return null;
   const more = (site.issues?.length ?? 1) - 1;
@@ -78,7 +78,7 @@ function HealthBadge({ site, routeBase }: { site: ListedSite; routeBase: string 
   const Icon = critical ? CircleAlert : AlertTriangle;
   return (
     <Link
-      href={`${routeBase}/sites/${encodeURIComponent(site.domain)}/${issue.section}`}
+      href={`/sites/${encodeURIComponent(site.domain)}/${issue.section}`}
       aria-label={`${issue.title}${more ? `, and ${more} more` : ""}`}
       className={cn(
         "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500",
@@ -96,7 +96,7 @@ function HealthBadge({ site, routeBase }: { site: ListedSite; routeBase: string 
 function primaryDomain(site: ListedSite) {
   return site.meta?.aliases?.[0] || site.domain;
 }
-export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/sites", initialSites }: { user: CloudPanelUser; apiBase?: string; routeBase?: string; listHref?: string; initialSites?: ListedSite[] }) {
+export function SiteList({ user, initialSites }: { user: CloudPanelUser; initialSites?: ListedSite[] }) {
   const router = useRouter();
   const params = useSearchParams();
   const [sites, setSites] = useState<ListedSite[]>(initialSites ?? []);
@@ -116,7 +116,7 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
       else setLoading(true);
       setError("");
       try {
-        const response = await fetch(`${apiBase}/api/sites`, { cache: "no-store" });
+        const response = await fetch("/api/sites", { cache: "no-store" });
         const result = await response.json();
         if (response.status === 401) {
           router.replace("/login?reason=session-expired");
@@ -139,7 +139,7 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
         setRefreshing(false);
       }
     },
-    [router, apiBase],
+    [router],
   );
   useEffect(() => {
     if (loadedOnServer.current) {
@@ -171,9 +171,9 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
           ? `Website port: ${createdPort}`
           : undefined,
       });
-      router.replace(listHref, { scroll: false });
+      router.replace("/sites", { scroll: false });
     }
-  }, [params, router, listHref]);
+  }, [params, router]);
   const types = useMemo(
     () =>
       [
@@ -297,7 +297,7 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
         actions={
           user.canCreateSites && (
             <Button asChild>
-              <Link href={`${routeBase}/sites/new`}>
+              <Link href="/sites/new">
                 <Plus className="h-4 w-4" />
                 Add website
               </Link>
@@ -356,7 +356,7 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
               </p>
               {user.canCreateSites && (
                 <Button asChild className="mt-6">
-                  <Link href={`${routeBase}/sites/new`}>
+                  <Link href="/sites/new">
                     <Plus className="h-4 w-4" />
                     Create website
                   </Link>
@@ -419,7 +419,7 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                                   {site.meta?.serviceName || "service"}
                                 </span>
                               )}
-                              <HealthBadge site={site} routeBase={routeBase} />
+                              <HealthBadge site={site} />
                             </p>
                             <p className="mt-0.5 text-[11px] text-slate-400">
                               {(site.meta?.aliases?.[0] && site.meta?.aliases?.[0] !== site.domain) ? `ID: ${site.domain}` : ""}
@@ -438,7 +438,7 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                       <td className="px-6 py-4">
                         <div className="flex justify-end gap-1">
                           <Button variant="ghost" size="icon" asChild>
-                            <Link href={`${routeBase}/sites/${encodeURIComponent(site.domain)}`} aria-label={`Manage ${site.domain}`}>
+                            <Link href={`/sites/${encodeURIComponent(site.domain)}`} aria-label={`Manage ${site.domain}`}>
                               <Settings className="h-4 w-4" />
                             </Link>
                           </Button>
@@ -519,14 +519,14 @@ export function SiteList({ user, apiBase = "", routeBase = "", listHref = "/site
                       </p>
                       {site.issues?.length ? (
                         <div className="mt-2">
-                          <HealthBadge site={site} routeBase={routeBase} />
+                          <HealthBadge site={site} />
                         </div>
                       ) : null}
                     </div>
                   </div>
                   <div className="grid grid-cols-2 divide-x divide-slate-100 border-t border-slate-100 bg-slate-50/40">
                     <Link
-                      href={`${routeBase}/sites/${encodeURIComponent(site.domain)}`}
+                      href={`/sites/${encodeURIComponent(site.domain)}`}
                       className="flex h-11 items-center justify-center gap-2 text-sm font-semibold text-panel-700 active:bg-panel-50"
                     >
                       <Settings className="h-4 w-4" /> Manage

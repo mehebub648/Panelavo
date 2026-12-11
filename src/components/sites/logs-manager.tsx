@@ -85,15 +85,13 @@ function failure(error: unknown, fallback: string) {
 export function LogsManager({
   domain,
   initialData,
-  apiBase = "",
   canWrite = true,
 }: {
   domain: string;
   initialData: LogsData;
-  apiBase?: string;
   canWrite?: boolean;
 }) {
-  const endpoint = `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/logs`;
+  const endpoint = `/api/sites/${encodeURIComponent(domain)}/sections/logs`;
   const [files, setFiles] = useState(() => filesOf(initialData));
   const [listError, setListError] = useState(initialData.error ?? "");
   const [refreshing, setRefreshing] = useState(false);

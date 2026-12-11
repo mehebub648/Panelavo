@@ -41,16 +41,14 @@ export const SITE_GROUP_ICONS: Record<SiteSectionGroup["id"], LucideIcon> = {
 export function SiteSectionNav({
   domain,
   serviceSite = false,
-  routeBase = "/sites",
   overview = true,
 }: {
   domain: string;
   serviceSite?: boolean;
-  routeBase?: string;
   overview?: boolean;
 }) {
   const pathname = usePathname();
-  const base = `${routeBase}/${encodeURIComponent(domain)}`;
+  const base = `/sites/${encodeURIComponent(domain)}`;
   const current = pathname.startsWith(`${base}/`)
     ? pathname.slice(base.length + 1).split("/")[0]
     : "";

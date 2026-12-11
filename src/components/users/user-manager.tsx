@@ -34,13 +34,11 @@ export function UserManager({
   initialUsers,
   initialInvitations = [],
   sites,
-  apiBase = "",
   allowInvites = true,
 }: {
   initialUsers: CloudPanelUser[];
   initialInvitations?: PublicInvitation[];
   sites: string[];
-  apiBase?: string;
   allowInvites?: boolean;
 }) {
   const [users, setUsers] = useState(initialUsers);
@@ -65,7 +63,7 @@ export function UserManager({
   async function act(body: Record<string, unknown>) {
     setBusy(true);
     try {
-      const result = await fetch(`${apiBase}/api/users`, {
+      const result = await fetch("/api/users", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -73,7 +71,7 @@ export function UserManager({
 
       if (!result.success) throw new Error(result.error.message);
 
-      const next = await fetch(`${apiBase}/api/users`).then((r) => r.json());
+      const next = await fetch("/api/users").then((r) => r.json());
       setUsers(next.data.users);
       setInvitations(next.data.invitations ?? []);
       toast.success(
@@ -93,7 +91,7 @@ export function UserManager({
   async function revokePendingInvitation(invitation: PublicInvitation) {
     setBusy(true);
     try {
-      const result = await fetch(`${apiBase}/api/users`, {
+      const result = await fetch("/api/users", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -476,7 +474,6 @@ export function UserManager({
           sites={sites}
           busy={busy}
           allowInvites={allowInvites}
-          apiBase={apiBase}
           onInvitationCreated={(invitation) =>
             setInvitations((current) => [invitation, ...current])
           }
@@ -519,7 +516,6 @@ function AddUserForm({
   sites,
   busy,
   allowInvites,
-  apiBase,
   onInvitationCreated,
 }: {
   close: () => void;
@@ -527,7 +523,6 @@ function AddUserForm({
   sites: string[];
   busy: boolean;
   allowInvites: boolean;
-  apiBase: string;
   onInvitationCreated: (invitation: PublicInvitation) => void;
 }) {
   const [firstName, setFirstName] = useState("");
@@ -622,7 +617,7 @@ function AddUserForm({
           if (mode === "invite") {
             setInviteBusy(true);
             try {
-              const result = await fetch(`${apiBase}/api/users`, {
+              const result = await fetch("/api/users", {
                 method: "POST",
                 headers: { "content-type": "application/json" },
                 body: JSON.stringify({ action: "invite", ...body }),

@@ -74,7 +74,6 @@ export function DeploymentOutput({ result }: { result: DeploymentResult }) {
 
 export function DeploymentManager({
   domain,
-  apiBase = "",
   canWrite,
   branch,
   source = "latest",
@@ -83,7 +82,6 @@ export function DeploymentManager({
   compact = false,
 }: {
   domain: string;
-  apiBase?: string;
   canWrite: boolean;
   branch?: string;
   source?: "latest" | "current";
@@ -91,7 +89,7 @@ export function DeploymentManager({
   onFinished?: () => void;
   compact?: boolean;
 }) {
-  const base = `${apiBase}/api/sites/${encodeURIComponent(domain)}`;
+  const base = `/api/sites/${encodeURIComponent(domain)}`;
   const pendingKey = useRef<string | undefined>(undefined);
   // Summaries for every deployment; only the shown job carries its output.
   const [jobs, setJobs] = useState<DeploymentJobView[]>([]);
@@ -384,7 +382,7 @@ export function DeploymentManager({
           </summary>
           {settingsOpen && (
             <div className="mt-4">
-              <DeployHookManager domain={domain} apiBase={apiBase} />
+              <DeployHookManager domain={domain} />
             </div>
           )}
         </details>

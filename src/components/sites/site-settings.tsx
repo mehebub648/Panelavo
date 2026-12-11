@@ -23,14 +23,10 @@ export function SiteSettings({
   initialSite,
   user,
   uptime,
-  apiBase = "",
-  routeBase = "/sites",
 }: {
   initialSite: CloudPanelSite;
   user: CloudPanelUser;
   uptime: { config: UptimeConfig; state: UptimeState };
-  apiBase?: string;
-  routeBase?: string;
 }) {
   const router = useRouter();
   const [site, setSite] = useState(initialSite);
@@ -88,14 +84,14 @@ export function SiteSettings({
 
   useEffect(() => {
     if (!hasRuntime || !user.canCreateSites) return;
-    fetch(`${apiBase}/api/sites/options`, { cache: "no-store" })
+    fetch("/api/sites/options", { cache: "no-store" })
       .then((response) => response.json())
       .then((result) => {
         if (result.success)
           setOptions(result.data.options as SiteCreationOptions);
       })
       .catch(() => undefined);
-  }, [apiBase, hasRuntime, user.canCreateSites]);
+  }, [hasRuntime, user.canCreateSites]);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -200,7 +196,7 @@ export function SiteSettings({
     setBusy(true);
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(site.domain)}`,
+        `/api/sites/${encodeURIComponent(site.domain)}`,
         {
           method: "PATCH",
           headers: { "content-type": "application/json" },
@@ -236,7 +232,7 @@ export function SiteSettings({
         setError("");
         try {
           const response = await fetch(
-            `${apiBase}/api/sites/${encodeURIComponent(site.domain)}`,
+            `/api/sites/${encodeURIComponent(site.domain)}`,
             {
               method: "DELETE",
               headers: { "content-type": "application/json" },
@@ -246,7 +242,7 @@ export function SiteSettings({
           const result = await response.json();
           if (!result.success)
             throw new Error(result.error?.message || "Deletion failed.");
-          router.replace(routeBase);
+          router.replace("/sites");
           router.refresh();
         } catch (reason) {
           setError(
@@ -570,7 +566,6 @@ export function SiteSettings({
         domain={site.domain}
         initial={uptime}
         canWrite={user.canCreateSites}
-        apiBase={apiBase}
       />
       {user.canCreateSites && (
         <section className="flex flex-col gap-4 rounded-2xl border border-red-200/60 bg-gradient-to-br from-red-50/50 to-white/50 p-5 shadow-sm backdrop-blur-sm sm:flex-row sm:items-center sm:justify-between sm:p-6">

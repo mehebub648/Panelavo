@@ -257,12 +257,10 @@ function CommitGraph({ commits }: { commits: GitGraphCommit[] }) {
 export function GitManager({
   domain,
   initialData,
-  apiBase = "",
   canWrite = false,
 }: {
   domain: string;
   initialData: GitData;
-  apiBase?: string;
   canWrite?: boolean;
 }) {
   const [data, setData] = useState(initialData);
@@ -276,7 +274,7 @@ export function GitManager({
   const [preserveExisting, setPreserveExisting] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
 
-  const endpoint = `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/git`;
+  const endpoint = `/api/sites/${encodeURIComponent(domain)}/sections/git`;
   const siteRoute = `/sites/${encodeURIComponent(domain)}`;
 
   const activateTab = useCallback((next: GitTab, push = true) => {
@@ -475,7 +473,6 @@ export function GitManager({
         >
           <DeploymentManager
             domain={domain}
-            apiBase={apiBase}
             canWrite={canWrite}
             source="current"
             branch={data.branch}
@@ -831,7 +828,7 @@ export function GitManager({
                 Add this website&apos;s public key to a private repository
                 before cloning with its SSH URL.
               </p>
-              <DeploymentKey domain={domain} apiBase={apiBase} />
+              <DeploymentKey domain={domain} />
             </section>
           )}
           {data.isRepository && (

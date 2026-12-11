@@ -39,13 +39,11 @@ export function OffsiteBackups({
   initialData,
   snapshots,
   canWrite,
-  apiBase = "",
 }: {
   domain: string;
   initialData: OffsiteBackupData;
   snapshots: BackupSnapshot[];
   canWrite: boolean;
-  apiBase?: string;
 }) {
   const initial = initialData.destination;
   const [form, setForm] = useState({
@@ -68,7 +66,7 @@ export function OffsiteBackups({
 
   function request(method: string, body?: Record<string, unknown>) {
     return apiFetch<OffsiteBackupData>(
-      `${apiBase}/api/sites/${encodeURIComponent(domain)}/backups/offsite`,
+      `/api/sites/${encodeURIComponent(domain)}/backups/offsite`,
       { method, body, errorMessage: "The off-site operation failed." },
     );
   }

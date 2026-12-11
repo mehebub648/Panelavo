@@ -81,7 +81,6 @@ export function SiteSectionManager({
   section,
   initialData,
   databaseManagerUrl,
-  apiBase = "",
   allowLocalSecrets = true,
   displayOnly = false,
   canWrite = true,
@@ -92,7 +91,6 @@ export function SiteSectionManager({
   // Dedicated phpMyAdmin site (database.<ip>.<base>) with a trusted
   // certificate; replaces CloudPanel's self-signed, firewalled :8443/pma.
   databaseManagerUrl?: string | null;
-  apiBase?: string;
   allowLocalSecrets?: boolean;
   displayOnly?: boolean;
   canWrite?: boolean;
@@ -136,7 +134,7 @@ export function SiteSectionManager({
     setError("");
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/${section}`,
+        `/api/sites/${encodeURIComponent(domain)}/sections/${section}`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -165,7 +163,7 @@ export function SiteSectionManager({
     const tab = window.open("", "_blank");
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/${section}`,
+        `/api/sites/${encodeURIComponent(domain)}/sections/${section}`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -450,7 +448,7 @@ export function SiteSectionManager({
           )}
           {importTarget && (
             <DatabaseImportDialog
-              endpoint={`${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/databases`}
+              endpoint={`/api/sites/${encodeURIComponent(domain)}/sections/databases`}
               database={importTarget}
               onClose={() => setImportTarget(null)}
               onImported={() => router.refresh()}
@@ -458,7 +456,7 @@ export function SiteSectionManager({
           )}
           {passwordTarget && (
             <DatabasePasswordDialog
-              endpoint={`${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/databases`}
+              endpoint={`/api/sites/${encodeURIComponent(domain)}/sections/databases`}
               database={passwordTarget.name}
               users={passwordTarget.users ?? []}
               onClose={() => setPasswordTarget(null)}
@@ -1045,7 +1043,6 @@ export function SiteSectionManager({
           domain={domain}
           initialData={data as FileManagerData}
           canWrite={canWrite}
-          apiBase={apiBase}
         />
       );
 
@@ -1054,7 +1051,6 @@ export function SiteSectionManager({
         <CronManager
           domain={domain}
           initialData={data as CronData}
-          apiBase={apiBase}
           canWrite={canWrite}
         />
       );
@@ -1064,7 +1060,6 @@ export function SiteSectionManager({
         <LogsManager
           domain={domain}
           initialData={data as LogsData}
-          apiBase={apiBase}
           canWrite={canWrite}
         />
       );

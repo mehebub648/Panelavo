@@ -52,11 +52,9 @@ function hasFailure(delivery: NotificationDelivery) {
 export function NotificationManager({
   initialSettings,
   initialDeliveries = [],
-  apiBase = "",
 }: {
   initialSettings: PublicNotificationSettings;
   initialDeliveries?: NotificationDelivery[];
-  apiBase?: string;
 }) {
   const [form, setForm] = useState({
     smtp: initialSettings?.smtp ?? {
@@ -82,7 +80,7 @@ export function NotificationManager({
 
   function request(method: "PUT" | "POST", body?: unknown) {
     return apiFetch<{ smtp: { hasPassword: boolean } }>(
-      `${apiBase}/api/notifications/settings`,
+      "/api/notifications/settings",
       { method, body, errorMessage: "Notification operation failed." },
     );
   }
@@ -90,7 +88,7 @@ export function NotificationManager({
     setHistoryBusy("refresh");
     try {
       const result = await apiFetch<{ deliveries: NotificationDelivery[] }>(
-        `${apiBase}/api/notifications/deliveries`,
+        "/api/notifications/deliveries",
         { errorMessage: "Could not load the notification history." },
       );
       setDeliveries(result.deliveries);
@@ -146,7 +144,7 @@ export function NotificationManager({
     setHistoryBusy(id);
     try {
       const updated = await apiFetch<NotificationDelivery>(
-        `${apiBase}/api/notifications/deliveries`,
+        "/api/notifications/deliveries",
         {
           body: { id },
           errorMessage: "The notification could not be sent again.",

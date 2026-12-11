@@ -5,19 +5,13 @@ import { Button } from "@/components/ui/button";
 const loadErrorMessage =
   "Could not load the deployment key. The panel may still be restarting. Retry in a moment.";
 
-export function DeploymentKey({
-  domain,
-  apiBase,
-}: {
-  domain: string;
-  apiBase: string;
-}) {
+export function DeploymentKey({ domain }: { domain: string }) {
   const [key, setKey] = useState<string>();
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const base = `${apiBase}/api/sites/${encodeURIComponent(domain)}/sections/users`;
+  const base = `/api/sites/${encodeURIComponent(domain)}/sections/users`;
 
   const load = useCallback(async () => {
     setLoading(true);

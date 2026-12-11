@@ -10,12 +10,10 @@ export function UptimeSettings({
   domain,
   initial,
   canWrite,
-  apiBase = "",
 }: {
   domain: string;
   initial: { config: UptimeConfig; state: UptimeState };
   canWrite: boolean;
-  apiBase?: string;
 }) {
   const [data, setData] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -23,7 +21,7 @@ export function UptimeSettings({
     setBusy(true);
     try {
       const response = await fetch(
-        `${apiBase}/api/sites/${encodeURIComponent(domain)}/uptime`,
+        `/api/sites/${encodeURIComponent(domain)}/uptime`,
         {
           method: "PUT",
           headers: { "content-type": "application/json" },

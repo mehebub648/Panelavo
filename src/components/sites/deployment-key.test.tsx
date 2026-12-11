@@ -38,7 +38,7 @@ describe("DeploymentKey", () => {
         }),
       );
 
-    render(<DeploymentKey domain="site.test" apiBase="" />);
+    render(<DeploymentKey domain="site.test" />);
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Could not load the deployment key");
@@ -66,15 +66,13 @@ describe("DeploymentKey", () => {
       ),
     );
 
-    render(<DeploymentKey domain="site.test" apiBase="/remote" />);
+    render(<DeploymentKey domain="site.test" />);
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Retry in a moment");
     expect(alert).not.toHaveTextContent("internal transport data");
     expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    expect(fetch).toHaveBeenCalledWith(
-      "/remote/api/sites/site.test/sections/users",
-    );
+    expect(fetch).toHaveBeenCalledWith("/api/sites/site.test/sections/users");
   });
 });
