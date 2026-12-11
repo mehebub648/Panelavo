@@ -2331,6 +2331,35 @@ function stageBackupBundle(Site $site, string $id): array
     return ['path' => $path, 'bytes' => (int) filesize($path)];
 }
 
+/**
+ * Runs $run with a stream of the file at $path, read by the broker's caller
+ * account rather than root. The caller owns the folders on that path and can
+ * swap a link into them at any time, so root never opens it by name: a swap
+ * can then expose only what the caller may read anyway. A read failure turns
+ * a successful result into a failed one.
+ */
+function readAsCaller(string $path, callable $run): array
+{
+    $uid = (int) getenv('PANELAVO_CALLER_UID');
+    $account = $uid > 0 && function_exists('posix_getpwuid') ? posix_getpwuid($uid) : false;
+    if (!is_array($account)) invalidBrokerRequest();
+    $reader = proc_open(
+        ['/usr/bin/sudo', '-n', '-u', (string) $account['name'], '--', '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8', '/usr/bin/cat', '--', $path],
+        [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']],
+        $pipes,
+        '/',
+    );
+    if (!is_resource($reader)) invalidBrokerRequest();
+    try {
+        $result = $run($pipes[1]);
+    } finally {
+        fclose($pipes[1]);
+        $readCode = proc_close($reader);
+    }
+    if ($readCode !== 0 && ($result['code'] ?? 1) === 0) $result['code'] = 1;
+    return $result;
+}
+
 function importBackupBundle(Site $site, string $id, string $submittedPath): void
 {
     if (!preg_match('/^[A-Za-z0-9-]{1,64}$/', $id)) invalidBrokerRequest();
@@ -2344,15 +2373,15 @@ function importBackupBundle(Site $site, string $id, string $submittedPath): void
         if (is_array($snapshot['manifest'] ?? null)) return;
         invalidBrokerRequest();
     }
-    // The site user lists and unpacks the bundle, reading it from stdin; root
-    // only opens the file in the panel's private staging folder.
-    $names = runSiteCommand($site, ['/usr/bin/tar', 'tzf', '-'], 300, false, [], $home, null, 1048576, $path);
+    // The site user lists and unpacks the bundle from stdin; the panel user
+    // reads it (readAsCaller), so root never opens a path the panel user controls.
+    $names = readAsCaller($path, static fn($input) => runSiteCommand($site, ['/usr/bin/tar', 'tzf', '-'], 300, false, [], $home, null, 1048576, $input));
     if ($names['code'] !== 0 || str_contains($names['stdout'], '[stdout truncated by Panelavo]')) invalidBrokerRequest();
     foreach (preg_split('/\R/', trim($names['stdout'])) ?: [] as $name) {
         if ($name === '') continue;
         if (!preg_match('#^(manifest\.json|files\.tar\.gz|databases/?|databases/[A-Za-z0-9_-]{1,64}\.sql\.gz)$#', $name)) invalidBrokerRequest();
     }
-    $listing = runSiteCommand($site, ['/usr/bin/tar', 'tvzf', '-'], 300, false, [], $home, null, 1048576, $path);
+    $listing = readAsCaller($path, static fn($input) => runSiteCommand($site, ['/usr/bin/tar', 'tvzf', '-'], 300, false, [], $home, null, 1048576, $input));
     if ($listing['code'] !== 0 || str_contains($listing['stdout'], '[stdout truncated by Panelavo]')) invalidBrokerRequest();
     foreach (preg_split('/\R/', trim($listing['stdout'])) ?: [] as $line) {
         if ($line === '') continue;
@@ -2364,7 +2393,7 @@ function importBackupBundle(Site $site, string $id, string $submittedPath): void
         removeBackupFolder($site, $temporary);
         respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     };
-    $extract = runSiteCommand(
+    $extract = readAsCaller($path, static fn($input) => runSiteCommand(
         $site,
         ['/usr/bin/tar', 'xzf', '-', '--no-same-owner', '--no-same-permissions', '-C', backupsBase($site) . '/' . $temporary],
         900,
@@ -2373,8 +2402,8 @@ function importBackupBundle(Site $site, string $id, string $submittedPath): void
         $home,
         null,
         65536,
-        $path,
-    );
+        $input,
+    ));
     if ($extract['code'] !== 0) $abort();
     $manifest = null;
     foreach (backupSnapshots($site) as $snapshot) {
@@ -2834,8 +2863,10 @@ function findSiteTool(string $home, string $binary, bool $asRoot = false): ?stri
 
 // Runs an allow-listed maintenance command inside the site root as the site
 // user, through env(1) so PATH/HOME survive sudo's environment reset.
-function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoot = false, array $extraEnv = [], ?string $workingDirectory = null, ?string $stdin = null, int $outputLimit = 400000, ?string $stdinFile = null, ?string $stdoutFile = null): array
+function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoot = false, array $extraEnv = [], ?string $workingDirectory = null, ?string $stdin = null, int $outputLimit = 400000, $stdinFile = null, ?string $stdoutFile = null): array
 {
+    // $stdinFile may also be an open stream (see readAsCaller()).
+    if ($stdinFile !== null && !is_string($stdinFile) && !is_resource($stdinFile)) invalidBrokerRequest();
     // $stdinFile and $stdoutFile connect the command to files root opens
     // itself: they must be root-private or otherwise trusted, never a path in
     // a site home.
@@ -2878,7 +2909,7 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
         $args,
     );
     $process = proc_open($command, [
-        0 => $stdinFile !== null ? ['file', $stdinFile, 'r'] : ['pipe', 'r'],
+        0 => is_resource($stdinFile) ? $stdinFile : ($stdinFile !== null ? ['file', $stdinFile, 'r'] : ['pipe', 'r']),
         1 => $stdoutFile !== null ? ['file', $stdoutFile, 'w'] : ['pipe', 'w'],
         2 => ['pipe', 'w'],
     ], $pipes, $cwd);
