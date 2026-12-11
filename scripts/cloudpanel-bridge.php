@@ -2331,6 +2331,35 @@ function stageBackupBundle(Site $site, string $id): array
     return ['path' => $path, 'bytes' => (int) filesize($path)];
 }
 
+/**
+ * Runs $run with a stream of the file at $path, read by the broker's caller
+ * account rather than root. The caller owns the folders on that path and can
+ * swap a link into them at any time, so root never opens it by name: a swap
+ * can then expose only what the caller may read anyway. A read failure turns
+ * a successful result into a failed one.
+ */
+function readAsCaller(string $path, callable $run): array
+{
+    $uid = (int) getenv('PANELAVO_CALLER_UID');
+    $account = $uid > 0 && function_exists('posix_getpwuid') ? posix_getpwuid($uid) : false;
+    if (!is_array($account)) invalidBrokerRequest();
+    $reader = proc_open(
+        ['/usr/bin/sudo', '-n', '-u', (string) $account['name'], '--', '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8', '/usr/bin/cat', '--', $path],
+        [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']],
+        $pipes,
+        '/',
+    );
+    if (!is_resource($reader)) invalidBrokerRequest();
+    try {
+        $result = $run($pipes[1]);
+    } finally {
+        fclose($pipes[1]);
+        $readCode = proc_close($reader);
+    }
+    if ($readCode !== 0 && ($result['code'] ?? 1) === 0) $result['code'] = 1;
+    return $result;
+}
+
 function importBackupBundle(Site $site, string $id, string $submittedPath): void
 {
     if (!preg_match('/^[A-Za-z0-9-]{1,64}$/', $id)) invalidBrokerRequest();
@@ -2344,15 +2373,15 @@ function importBackupBundle(Site $site, string $id, string $submittedPath): void
         if (is_array($snapshot['manifest'] ?? null)) return;
         invalidBrokerRequest();
     }
-    // The site user lists and unpacks the bundle, reading it from stdin; root
-    // only opens the file in the panel's private staging folder.
-    $names = runSiteCommand($site, ['/usr/bin/tar', 'tzf', '-'], 300, false, [], $home, null, 1048576, $path);
+    // The site user lists and unpacks the bundle from stdin; the panel user
+    // reads it (readAsCaller), so root never opens a path the panel user controls.
+    $names = readAsCaller($path, static fn($input) => runSiteCommand($site, ['/usr/bin/tar', 'tzf', '-'], 300, false, [], $home, null, 1048576, $input));
     if ($names['code'] !== 0 || str_contains($names['stdout'], '[stdout truncated by Panelavo]')) invalidBrokerRequest();
     foreach (preg_split('/\R/', trim($names['stdout'])) ?: [] as $name) {
         if ($name === '') continue;
         if (!preg_match('#^(manifest\.json|files\.tar\.gz|databases/?|databases/[A-Za-z0-9_-]{1,64}\.sql\.gz)$#', $name)) invalidBrokerRequest();
     }
-    $listing = runSiteCommand($site, ['/usr/bin/tar', 'tvzf', '-'], 300, false, [], $home, null, 1048576, $path);
+    $listing = readAsCaller($path, static fn($input) => runSiteCommand($site, ['/usr/bin/tar', 'tvzf', '-'], 300, false, [], $home, null, 1048576, $input));
     if ($listing['code'] !== 0 || str_contains($listing['stdout'], '[stdout truncated by Panelavo]')) invalidBrokerRequest();
     foreach (preg_split('/\R/', trim($listing['stdout'])) ?: [] as $line) {
         if ($line === '') continue;
@@ -2364,7 +2393,7 @@ function importBackupBundle(Site $site, string $id, string $submittedPath): void
         removeBackupFolder($site, $temporary);
         respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
     };
-    $extract = runSiteCommand(
+    $extract = readAsCaller($path, static fn($input) => runSiteCommand(
         $site,
         ['/usr/bin/tar', 'xzf', '-', '--no-same-owner', '--no-same-permissions', '-C', backupsBase($site) . '/' . $temporary],
         900,
@@ -2373,8 +2402,8 @@ function importBackupBundle(Site $site, string $id, string $submittedPath): void
         $home,
         null,
         65536,
-        $path,
-    );
+        $input,
+    ));
     if ($extract['code'] !== 0) $abort();
     $manifest = null;
     foreach (backupSnapshots($site) as $snapshot) {
@@ -2834,8 +2863,10 @@ function findSiteTool(string $home, string $binary, bool $asRoot = false): ?stri
 
 // Runs an allow-listed maintenance command inside the site root as the site
 // user, through env(1) so PATH/HOME survive sudo's environment reset.
-function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoot = false, array $extraEnv = [], ?string $workingDirectory = null, ?string $stdin = null, int $outputLimit = 400000, ?string $stdinFile = null, ?string $stdoutFile = null): array
+function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoot = false, array $extraEnv = [], ?string $workingDirectory = null, ?string $stdin = null, int $outputLimit = 400000, $stdinFile = null, ?string $stdoutFile = null): array
 {
+    // $stdinFile may also be an open stream (see readAsCaller()).
+    if ($stdinFile !== null && !is_string($stdinFile) && !is_resource($stdinFile)) invalidBrokerRequest();
     // $stdinFile and $stdoutFile connect the command to files root opens
     // itself: they must be root-private or otherwise trusted, never a path in
     // a site home.
@@ -2878,7 +2909,7 @@ function runSiteCommand(Site $site, array $args, int $timeout = 300, bool $asRoo
         $args,
     );
     $process = proc_open($command, [
-        0 => $stdinFile !== null ? ['file', $stdinFile, 'r'] : ['pipe', 'r'],
+        0 => is_resource($stdinFile) ? $stdinFile : ($stdinFile !== null ? ['file', $stdinFile, 'r'] : ['pipe', 'r']),
         1 => $stdoutFile !== null ? ['file', $stdoutFile, 'w'] : ['pipe', 'w'],
         2 => ['pipe', 'w'],
     ], $pipes, $cwd);
@@ -5828,14 +5859,9 @@ function changeMappedBindAccess(Site $site, array $manifest, bool $grant): bool
             ? [$setfacl, '--modify', 'u:' . $mappedUid . ':--x']
             : [$setfacl, '--remove', 'u:' . $mappedUid];
         $ancestorResult = runSiteCommand($site, array_merge($ancestorArgs, $ancestors), 300, true);
-        $accessResult = runSiteCommand($site, $grant
-            ? [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $mappedUid . ':rwX', (string) $source]
-            : [$setfacl, '--physical', '--recursive', '--remove', 'u:' . $mappedUid, (string) $source], 900, true);
-        $defaultResult = runSiteCommand($site, [
-            '/usr/bin/find', '-P', (string) $source, '-type', 'd', '-exec', $setfacl,
-            $grant ? '--modify' : '--remove', ($grant ? 'd:u:' . $mappedUid . ':rwx' : 'd:u:' . $mappedUid), '{}', '+',
-        ], 900, true);
-        if ($ancestorResult['code'] !== 0 || $accessResult['code'] !== 0 || $defaultResult['code'] !== 0) $ok = false;
+        $accessResult = siteAclWalk($site, (string) $source, $setfacl, [(int) $identity['uid'], $mappedUid], $grant,
+            $grant ? 'u:' . $mappedUid . ':rwX' : 'u:' . $mappedUid, $grant ? 'd:u:' . $mappedUid . ':rwx' : 'd:u:' . $mappedUid);
+        if ($ancestorResult['code'] !== 0 || $accessResult['code'] !== 0) $ok = false;
     }
     return $ok;
 }
@@ -8788,6 +8814,106 @@ function gitChanges(Site $site): array
 // ownership intact and grant only that site user read/write/traverse access.
 // Default ACLs on every existing directory make the same access inherit onto
 // future files and directories, including bind-mount writes from containers.
+/**
+ * Changes ACL entries on every entry of the current folder's tree. Links,
+ * other filesystems, special files and hard-linked files owned by anyone but
+ * the listed uids are skipped; each entry is opened relative to its open
+ * parent and changed through its open handle, so swapping a name for a link
+ * during the walk cannot redirect it. Run it through siteAclWalk().
+ * Arguments: setfacl path, allowed owner uids (comma list), modify|remove,
+ * the entries for every entry, the default entries for folders ("-": none).
+ */
+const SITE_ACL_REPAIR_SCRIPT = <<<'PY'
+import os, stat, subprocess, sys
+setfacl, owners, mode, access, defaults = sys.argv[1], set(int(x) for x in sys.argv[2].split(",")), sys.argv[3], sys.argv[4], sys.argv[5]
+if mode not in ("modify", "remove"):
+    sys.exit(2)
+try:
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 65536), hard))
+except Exception:
+    pass
+PATH_FLAGS = getattr(os, "O_PATH", 0o10000000) | os.O_NOFOLLOW | os.O_CLOEXEC
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+pid = os.getpid()
+pending = []
+errors = []
+def flush():
+    if not pending:
+        return
+    every = ["/proc/%d/fd/%d" % (pid, fd) for fd, _ in pending]
+    folders = ["/proc/%d/fd/%d" % (pid, fd) for fd, isdir in pending if isdir]
+    for spec, paths in ((access, every), (defaults, folders)):
+        if paths and spec != "-":
+            done = subprocess.run([setfacl, "--" + mode, spec, "--"] + paths, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if done.returncode != 0:
+                errors.append(done.stderr.decode("utf-8", "replace").strip()[:300])
+    for fd, _ in pending:
+        os.close(fd)
+    del pending[:]
+def add(fd, isdir):
+    pending.append((fd, isdir))
+    if len(pending) >= 200:
+        flush()
+def same(fd, st):
+    now = os.fstat(fd)
+    return now.st_dev == st.st_dev and now.st_ino == st.st_ino
+root = os.open(".", DIR_FLAGS)
+device = os.fstat(root).st_dev
+add(os.open(".", PATH_FLAGS), True)
+stack = [root]
+while stack:
+    folder = stack.pop()
+    try:
+        names = [entry.name for entry in os.scandir(folder)]
+    except OSError as error:
+        errors.append(str(error)); os.close(folder); continue
+    for name in names:
+        try:
+            st = os.stat(name, dir_fd=folder, follow_symlinks=False)
+            if st.st_dev != device:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                walk = os.open(name, DIR_FLAGS, dir_fd=folder)
+                if not same(walk, st):
+                    os.close(walk); continue
+                handle = os.open(name, PATH_FLAGS, dir_fd=folder)
+                if not same(handle, st):
+                    os.close(handle); os.close(walk); continue
+                add(handle, True)
+                stack.append(walk)
+            elif stat.S_ISREG(st.st_mode):
+                # A hard link to a file the site user does not own may point
+                # outside the tree; never widen access to it.
+                if st.st_nlink > 1 and st.st_uid not in owners:
+                    continue
+                handle = os.open(name, PATH_FLAGS, dir_fd=folder)
+                now = os.fstat(handle)
+                if not same(handle, st) or not stat.S_ISREG(now.st_mode) or (now.st_nlink > 1 and now.st_uid not in owners):
+                    os.close(handle); continue
+                add(handle, False)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            errors.append("%s: %s" % (name, error))
+    os.close(folder)
+flush()
+if errors:
+    sys.stderr.write("\n".join(errors[:5]) + "\n")
+    sys.exit(1)
+PY;
+
+/** Runs SITE_ACL_REPAIR_SCRIPT as root from the real folder $directory. */
+function siteAclWalk(Site $site, string $directory, string $setfacl, array $owners, bool $grant, string $access, string $defaults): array
+{
+    $owners = array_values(array_unique(array_map('intval', $owners)));
+    return runPinnedAsRoot($site, $directory, [
+        '/usr/bin/python3', '-I', '-S', '-c', SITE_ACL_REPAIR_SCRIPT,
+        $setfacl, implode(',', $owners), $grant ? 'modify' : 'remove', $access, $defaults,
+    ]);
+}
+
 function ensureSiteProjectAccess(Site $site): void
 {
     $root = realpath(siteRootPath($site));
@@ -8818,28 +8944,15 @@ function ensureSiteProjectAccess(Site $site): void
         return;
     }
 
-    // Both commands start in the root and work on "."; see pinnedToDirectory.
-    $access = runSiteCommand(
-        $site,
-        pinnedToDirectory($root, [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $user . ':rwX,m::rwX', '.']),
-        900,
-        true,
-        [],
-        $root,
-    );
-    if ($access['code'] !== 0) {
-        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not grant the site user project access: ' . trim($access['stderr'] ?: $access['stdout'])]);
-    }
-    $inheritance = runSiteCommand(
-        $site,
-        pinnedToDirectory($root, ['/usr/bin/find', '-P', '.', '-type', 'd', '-exec', $setfacl, '--modify', 'd:u:' . $user . ':rwx,d:m::rwx', '{}', '+']),
-        900,
-        true,
-        [],
-        $root,
-    );
-    if ($inheritance['code'] !== 0) {
-        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not enable inherited site-user project access: ' . trim($inheritance['stderr'] ?: $inheritance['stdout'])]);
+    // Root walks a tree the site user can change while it runs, so it never
+    // acts on a path name there: siteAclWalk() opens every entry
+    // relative to its open parent without following links and hands setfacl
+    // the open handle (/proc/<pid>/fd/N).
+    $identity = function_exists('posix_getpwnam') ? posix_getpwnam($user) : false;
+    if (!is_array($identity) || (int) $identity['uid'] < 1000) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+    $repair = siteAclWalk($site, $root, $setfacl, [(int) $identity['uid']], true, 'u:' . $user . ':rwX,m::rwX', 'd:u:' . $user . ':rwx,d:m::rwx');
+    if ($repair['code'] !== 0) {
+        respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'Could not grant the site user project access: ' . trim($repair['stderr'] ?: $repair['stdout'])]);
     }
 }
 
@@ -10366,12 +10479,8 @@ function prepareLanceRestoreOwnership(Site $site, string $datastore, string $sta
         $table = $staging . '/' . $name . '.lance';
         $result = runPinnedAsRoot($site, $table, ['/usr/bin/chown', '-R', '--', $uid . ':' . $gid, '.']);
         if ($result['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The staged table ownership could not be prepared safely.']);
-        $access = runPinnedAsRoot($site, $table, [$setfacl, '--physical', '--recursive', '--modify', 'u:' . $identity['user'] . ':rwX,m::rwX', '.']);
-        $inheritance = runPinnedAsRoot($site, $table, [
-            '/usr/bin/find', '-P', '.', '-type', 'd', '-exec', $setfacl,
-            '--modify', 'd:u:' . $identity['user'] . ':rwx,d:m::rwx', '{}', '+',
-        ]);
-        if ($access['code'] !== 0 || $inheritance['code'] !== 0) {
+        $access = siteAclWalk($site, $table, $setfacl, [(int) $identity['uid'], $uid], true, 'u:' . $identity['user'] . ':rwX,m::rwX', 'd:u:' . $identity['user'] . ':rwx,d:m::rwx');
+        if ($access['code'] !== 0) {
             respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The staged table ACL invariant could not be prepared safely.']);
         }
     }

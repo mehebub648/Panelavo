@@ -166,11 +166,12 @@ A transient unit keeps the build from competing with websites:
 ```bash
 systemd-run --unit=panelavo-update --uid=<panel-user> --gid=<panel-user> \
   --working-directory=<app-root> --setenv=PATH=<panel PATH> \
-  -p Nice=10 -p CPUWeight=20 -p IOWeight=20 -p MemoryMax=3G \
+  -p Nice=10 -p CPUWeight=20 -p IOWeight=20 -p MemoryMax=4500M \
   /usr/bin/bash <copy of scripts/self-update.sh> <repository> <branch> <app-root>
 ```
 
-If the build fails, nothing is deployed; restore the previous
+The Next.js 15.5 build peaks above 3 GB during its type check; a lower cap kills it
+(`oom-kill` in `journalctl -u panelavo-update`). If the build fails, nothing is deployed; restore the previous
 `/usr/local/libexec/panelavo` files and `systemctl disable --now panelavo-broker`
 so the old panel can use its broker again, or fix the cause and rerun the updater.
 
