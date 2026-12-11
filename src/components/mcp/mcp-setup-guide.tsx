@@ -10,6 +10,8 @@ import {
   Plug,
   Server,
   ShieldCheck,
+  Sparkles,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -84,7 +86,9 @@ export function McpSetupGuide({
   const [disconnecting, setDisconnecting] =
     useState<PublicMcpConnection | null>(null);
   const [busy, setBusy] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [downloading, setDownloading] = useState<"openai" | "claude" | null>(
+    null,
+  );
   const [pluginServerUrl, setPluginServerUrl] = useState("");
   const access = mcpAccessSummary(user.panelRole);
   const prompts = [
@@ -100,10 +104,18 @@ export function McpSetupGuide({
     );
   }, []);
 
-  async function downloadPlugin() {
-    setDownloading(true);
+  const claudeCodeCommand = pluginServerUrl
+    ? `claude mcp add --transport http panelavo ${pluginServerUrl}`
+    : "";
+
+  async function downloadPlugin(client: "openai" | "claude") {
+    setDownloading(client);
     try {
-      const response = await fetch(pluginDownloadUrl, { cache: "no-store" });
+      const url =
+        client === "claude"
+          ? `${pluginDownloadUrl}${pluginDownloadUrl.includes("?") ? "&" : "?"}client=claude`
+          : pluginDownloadUrl;
+      const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) {
         const result = await response.json().catch(() => null);
         throw new Error(
@@ -114,10 +126,17 @@ export function McpSetupGuide({
       const href = URL.createObjectURL(await response.blob());
       const anchor = document.createElement("a");
       anchor.href = href;
-      anchor.download = "panelavo-plugin.zip";
+      anchor.download =
+        client === "claude"
+          ? "panelavo-claude-plugin.zip"
+          : "panelavo-plugin.zip";
       anchor.click();
       URL.revokeObjectURL(href);
-      toast.success("Panelavo plugin downloaded");
+      toast.success(
+        client === "claude"
+          ? "Panelavo Claude Code plugin downloaded"
+          : "Panelavo plugin downloaded",
+      );
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -125,7 +144,7 @@ export function McpSetupGuide({
           : "The Panelavo plugin package could not be downloaded.",
       );
     } finally {
-      setDownloading(false);
+      setDownloading(null);
     }
   }
 
@@ -171,10 +190,10 @@ export function McpSetupGuide({
             </span>
             <div>
               <h2 className="text-2xl font-bold tracking-tight text-ink">
-                Add Panelavo to ChatGPT
+                Add Panelavo to ChatGPT or Claude
               </h2>
               <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
-                Install the Panelavo plugin, choose Connect, then sign in to
+                Connect ChatGPT, Codex, Claude or Claude Code, then sign in to
                 your servers in your browser. Your Panelavo password and access
                 tokens never need to be pasted into chat.
               </p>
@@ -241,6 +260,112 @@ export function McpSetupGuide({
         </div>
       </section>
 
+      <section className="overflow-hidden rounded-2xl border border-white/60 bg-white/70 shadow-card backdrop-blur-md">
+        <div className="border-b border-slate-200/70 px-5 py-4 sm:px-6">
+          <h3 className="flex items-center gap-2 font-bold text-ink">
+            <Sparkles className="h-4 w-4 text-panel-600" /> Connect Claude
+          </h3>
+          <p className="mt-1 text-sm text-slate-500">
+            Claude and Claude Code use the same secure address and browser
+            sign-in. Nothing secret is pasted into Claude.
+          </p>
+        </div>
+        <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-2">
+          <div className="min-w-0">
+            <h4 className="flex items-center gap-2 font-semibold text-slate-800">
+              <Bot className="h-4 w-4 text-panel-600" /> Claude on the web,
+              desktop or mobile
+            </h4>
+            <ol className="mt-3 space-y-4">
+              <NumberedStep number={1} title="Add a custom connector">
+                In Claude, open <b>Settings → Connectors</b> and choose{" "}
+                <b>Add custom connector</b>. Name it Panelavo and paste this
+                address:
+                <div className="mt-2">
+                  {pluginServerUrl ? (
+                    <CopyValue
+                      value={pluginServerUrl}
+                      className="hover:border-panel-300 w-full justify-between rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-700"
+                    >
+                      {pluginServerUrl}
+                    </CopyValue>
+                  ) : (
+                    <p className="text-xs text-slate-400">
+                      Preparing the secure server address…
+                    </p>
+                  )}
+                </div>
+              </NumberedStep>
+              <NumberedStep number={2} title="Connect your servers">
+                Choose <b>Connect</b>. On the secure browser page, add each
+                Panelavo server, sign in with your usual account, and approve
+                the connection. Then enable Panelavo in a chat&apos;s tools
+                menu.
+              </NumberedStep>
+            </ol>
+            <p className="mt-3 text-xs leading-5 text-slate-400">
+              On Team and Enterprise plans an owner may need to add the
+              connector for the organization first.
+            </p>
+          </div>
+          <div className="min-w-0">
+            <h4 className="flex items-center gap-2 font-semibold text-slate-800">
+              <Terminal className="h-4 w-4 text-panel-600" /> Claude Code
+            </h4>
+            <ol className="mt-3 space-y-4">
+              <NumberedStep number={1} title="Add Panelavo">
+                Run this in your terminal:
+                <div className="mt-2">
+                  {claudeCodeCommand ? (
+                    <CopyValue
+                      value={claudeCodeCommand}
+                      className="hover:border-panel-300 w-full justify-between rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-700"
+                    >
+                      {claudeCodeCommand}
+                    </CopyValue>
+                  ) : (
+                    <p className="text-xs text-slate-400">
+                      Preparing the command…
+                    </p>
+                  )}
+                </div>
+              </NumberedStep>
+              <NumberedStep number={2} title="Sign in">
+                In Claude Code, run <code>/mcp</code>, choose{" "}
+                <b>panelavo</b>, then <b>Authenticate</b> and complete the
+                browser sign-in.
+              </NumberedStep>
+            </ol>
+            <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-500">
+              <p className="font-semibold text-slate-800">
+                Or install the Claude Code plugin
+              </p>
+              <p className="mt-1">
+                The plugin adds the same connection plus Panelavo&apos;s
+                deployment and safety guidance. Unzip it, then in Claude Code
+                run <code>/plugin marketplace add ./panelavo-claude</code> and{" "}
+                <code>/plugin install panelavo@panelavo-local</code>.
+              </p>
+              <div className="mt-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={downloading !== null}
+                  onClick={() => void downloadPlugin("claude")}
+                >
+                  {downloading === "claude" ? (
+                    <LoaderCircle className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  )}
+                  Download Claude Code plugin
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <details className="rounded-2xl border border-white/60 bg-white/70 shadow-card backdrop-blur-md">
         <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-4 font-semibold text-slate-700 sm:px-6">
           <Download className="h-4 w-4 text-panel-600" /> Advanced: manual MCP
@@ -283,10 +408,10 @@ export function McpSetupGuide({
             <div className="mt-4">
               <Button
                 type="button"
-                disabled={downloading}
-                onClick={() => void downloadPlugin()}
+                disabled={downloading !== null}
+                onClick={() => void downloadPlugin("openai")}
               >
-                {downloading ? (
+                {downloading === "openai" ? (
                   <LoaderCircle className="h-4 w-4 animate-spin" />
                 ) : (
                   <Download className="h-4 w-4" />
@@ -413,8 +538,8 @@ export function McpSetupGuide({
               No existing AI connections
             </p>
             <p className="mt-1 text-sm text-slate-500">
-              Connect Panelavo in ChatGPT above, then complete the browser
-              sign-in.
+              Connect Panelavo in ChatGPT or Claude above, then complete the
+              browser sign-in.
             </p>
           </div>
         )}

@@ -59,9 +59,11 @@ describe("AI access guide", () => {
       />,
     );
 
-    expect(screen.getByText("Add Panelavo to ChatGPT")).toBeInTheDocument();
+    expect(
+      screen.getByText("Add Panelavo to ChatGPT or Claude"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Install Panelavo")).toBeVisible();
-    expect(screen.getByText("Connect your servers")).toBeVisible();
+    expect(screen.getAllByText("Connect your servers")[0]).toBeVisible();
     const pluginLink = screen.getByRole("link", { name: "Open Panelavo plugin" });
     expect(pluginLink).toHaveAttribute(
       "href",
@@ -76,8 +78,9 @@ describe("AI access guide", () => {
     fireEvent.click(screen.getByText(/Advanced: manual MCP/));
     expect(advanced.open).toBe(true);
     expect(
-      await screen.findByText("http://localhost:3000/connect/openai/mcp"),
-    ).toBeInTheDocument();
+      (await screen.findAllByText("http://localhost:3000/connect/openai/mcp"))
+        .length,
+    ).toBe(2);
     expect(screen.getByText("Add custom MCP server")).toBeInTheDocument();
     expect(screen.getByText("OAuth")).toBeInTheDocument();
     expect(
@@ -90,6 +93,56 @@ describe("AI access guide", () => {
     expect(screen.getByText(/Existing sites keep/)).toBeInTheDocument();
     expect(screen.queryByText(/Generate token/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Bearer token/i)).not.toBeInTheDocument();
+  });
+
+  it("offers Claude connector, Claude Code command and Claude Code plugin", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(["zip"]),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    // jsdom has no object URLs or download navigation.
+    Object.assign(URL, {
+      createObjectURL: vi.fn(() => "blob:plugin"),
+      revokeObjectURL: vi.fn(),
+    });
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    render(
+      <McpSetupGuide
+        user={user("admin")}
+        initialConnections={[]}
+        pluginDownloadUrl="/download/panelavo-plugin.zip"
+      />,
+    );
+
+    expect(screen.getByText("Connect Claude")).toBeVisible();
+    expect(screen.getByText("Add custom connector")).toBeVisible();
+    expect(
+      await screen.findByText(
+        "claude mcp add --transport http panelavo http://localhost:3000/connect/openai/mcp",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("/plugin install panelavo@panelavo-local"),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Download Claude Code plugin" }),
+    );
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/download/panelavo-plugin.zip?client=claude",
+        { cache: "no-store" },
+      ),
+    );
+    await waitFor(() =>
+      expect(toastMocks.success).toHaveBeenCalledWith(
+        "Panelavo Claude Code plugin downloaded",
+      ),
+    );
+    expect(click).toHaveBeenCalled();
+    click.mockRestore();
   });
 
   it("reports the hosted service prerequisite instead of saving a broken ZIP", async () => {

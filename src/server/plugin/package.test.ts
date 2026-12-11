@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildPanelavoPluginZip } from "./package";
+import {
+  buildPanelavoClaudePluginZip,
+  buildPanelavoPluginZip,
+} from "./package";
 
 function storedFiles(archive: Buffer) {
   const files = new Map<string, Buffer>();
@@ -182,5 +185,52 @@ describe("downloadable Panelavo plugin", () => {
     expect(darkIcon.readUInt32BE(16)).toBe(512);
     expect(darkIcon.readUInt32BE(20)).toBe(512);
     expect(darkIcon.equals(icon)).toBe(false);
+  });
+
+  it("packages a Claude Code marketplace with the same hosted connection and skill", async () => {
+    const archive = await buildPanelavoClaudePluginZip({
+      origin: "https://selected.panel.example",
+      resource: "https://selected.panel.example/connect/openai/mcp",
+    });
+    const files = storedFiles(archive);
+    expect([...files.keys()].sort()).toEqual(
+      [
+        "panelavo-claude/.claude-plugin/marketplace.json",
+        "panelavo-claude/plugins/panelavo/.claude-plugin/plugin.json",
+        "panelavo-claude/plugins/panelavo/.mcp.json",
+        "panelavo-claude/plugins/panelavo/skills/panelavo/SKILL.md",
+      ].sort(),
+    );
+    const read = (name: string) =>
+      JSON.parse(files.get(`panelavo-claude/${name}`)!.toString("utf8"));
+    const portable = JSON.parse(
+      (await import("node:fs")).readFileSync("plugins/panelavo/plugin.json", "utf8"),
+    );
+    expect(read(".claude-plugin/marketplace.json")).toMatchObject({
+      name: "panelavo-local",
+      owner: { name: "Mehebub Mukut" },
+      plugins: [
+        { name: "panelavo", source: "./plugins/panelavo", version: portable.version },
+      ],
+    });
+    expect(read("plugins/panelavo/.claude-plugin/plugin.json")).toMatchObject({
+      name: "panelavo",
+      version: portable.version,
+      homepage: "https://selected.panel.example/connect",
+    });
+    expect(read("plugins/panelavo/.mcp.json")).toEqual({
+      mcpServers: {
+        panelavo: {
+          type: "http",
+          url: "https://selected.panel.example/connect/openai/mcp",
+        },
+      },
+    });
+    expect(
+      files
+        .get("panelavo-claude/plugins/panelavo/skills/panelavo/SKILL.md")!
+        .toString("utf8"),
+    ).toContain("panelavo_report_issue");
+    expect(archive.readUInt32LE(archive.length - 22)).toBe(0x06054b50);
   });
 });
