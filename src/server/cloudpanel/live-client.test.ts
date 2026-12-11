@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  certificateIssueErrorMessage,
   createdSiteFromBridge,
   LiveCloudPanelClient,
   privilegedErrorMessage,
@@ -328,6 +329,36 @@ describe("siteSectionBridgeError", () => {
     expect(error.status).toBe(422);
     expect(error.message).toContain("host safety policy");
     expect(error.message).not.toContain("/etc/shadow");
+  });
+});
+
+describe("certificateIssueErrorMessage", () => {
+  it("names the address Let's Encrypt could not validate", () => {
+    const message = certificateIssueErrorMessage(
+      "www.site.example: Domain could not be validated, error message: error type: urn:ietf:params:acme:error:connection, error detail: 2a02:4780::1: Fetching http://www.site.example/.well-known/acme-challenge/abc: Error getting validation data",
+    );
+    expect(message).toContain("could not validate www.site.example");
+    expect(message).not.toContain("2a02");
+    expect(message).not.toContain("acme-challenge/abc");
+  });
+
+  it("never echoes a name that is not a hostname", () => {
+    expect(
+      certificateIssueErrorMessage(
+        "<script>x</script>: Domain could not be validated",
+      ),
+    ).toBe("The server could not install the certificate.");
+  });
+
+  it("explains rate limits and keeps the fallback otherwise", () => {
+    expect(
+      certificateIssueErrorMessage(
+        "urn:ietf:params:acme:error:rateLimited: too many certificates",
+      ),
+    ).toContain("rate limit");
+    expect(certificateIssueErrorMessage("unexpected")).toBe(
+      "The server could not install the certificate.",
+    );
   });
 });
 

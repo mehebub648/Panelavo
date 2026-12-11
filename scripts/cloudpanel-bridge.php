@@ -310,12 +310,22 @@ function certificateType(int $type): string
     };
 }
 
+// CloudPanel serves the certificate linked as site.certificate. Its
+// default_certificate flag marks the self-signed certificate created with the
+// site, so it is only a fallback when that link is missing.
+function isServedCertificate(Site $site, $cert): bool
+{
+    $served = method_exists($site, 'getCertificate') ? $site->getCertificate() : null;
+    if ($served !== null) return $served->getId() === $cert->getId();
+    return (bool) $cert->getDefaultCertificate();
+}
+
 // The certificate Nginx serves for the site, from CloudPanel's own records, so
 // expiry is known for every website without probing it over the network.
 function activeCertificate(Site $site): ?array
 {
     foreach ($site->getCertificates() as $cert) {
-        if (!$cert->getDefaultCertificate()) continue;
+        if (!isServedCertificate($site, $cert)) continue;
         return [
             'type' => certificateType((int) $cert->getType()),
             'expiresAt' => $cert->getExpiresAt()?->format(DATE_ATOM),
@@ -8991,7 +9001,7 @@ function siteSectionData(Site $site, User $user, string $section): array
             'type' => certificateType((int) $cert->getType()),
             'domains' => $cert->getDomains(),
             'expiresAt' => $cert->getExpiresAt()?->format(DATE_ATOM),
-            'default' => $cert->getDefaultCertificate(),
+            'default' => isServedCertificate($site, $cert),
         ], $site->getCertificates()->toArray())],
         'security' => [
             'blockedIps' => array_map(fn($item) => $item->getIp(), $site->getBlockedIps()->toArray()),
@@ -13774,6 +13784,8 @@ try {
                     if ($isTarget) $target = $cert;
                 }
                 if (!$target) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+                // CloudPanel renews and rewrites the vhost from site.certificate.
+                if (method_exists($site, 'setCertificate')) $site->setCertificate($target);
                 $getCert = $getKey = null;
                 foreach (['getCertificate', 'getCert', 'getCertificatePem'] as $m) if (method_exists($target, $m)) { $getCert = $m; break; }
                 foreach (['getPrivateKey', 'getKey', 'getPrivateKeyPem'] as $m) if (method_exists($target, $m)) { $getKey = $m; break; }
