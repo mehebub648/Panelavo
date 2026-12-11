@@ -134,7 +134,13 @@ export function createAccountPluginOAuth({ store, origin, secret, requireStrongA
   const resource = `${origin}/mcp`;
   const rates = new Map();
   const permit = (req, bucket, limit) => {
-    const now = Date.now(), key = `${bucket}:${req.socket?.remoteAddress || "unknown"}`, old = rates.get(key);
+    // Behind the loopback proxy every socket address is 127.0.0.1, so take
+    // the address Nginx sets; otherwise one caller fills everyone's bucket.
+    const peer = req.socket?.remoteAddress || "unknown";
+    const forwarded = typeof req.headers?.["x-real-ip"] === "string" ? req.headers["x-real-ip"].trim() : "";
+    const loopback = peer === "::1" || peer.startsWith("127.") || peer === "::ffff:127.0.0.1";
+    const address = loopback && isIP(forwarded) ? forwarded : peer;
+    const now = Date.now(), key = `${bucket}:${address}`, old = rates.get(key);
     const item = !old || old.reset <= now ? { count: 0, reset: now + 60_000 } : old;
     item.count += 1; rates.set(key, item);
     if (rates.size > 2_000) rates.delete(rates.keys().next().value);

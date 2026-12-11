@@ -13,7 +13,7 @@ import { isIP } from "node:net";
 import { RegistryStore } from "./store.mjs";
 import * as registryViews from "./views.mjs";
 import { createRegionLookup, isPublicIp } from "./location.mjs";
-import { createCloudManagement, openCredentials } from "./cloud-management.mjs";
+import { createCloudManagement, openCredentials, sealCredentials } from "./cloud-management.mjs";
 import { createSsoProvider, safeSsoReturnPath } from "./sso.mjs";
 import { createAccountPluginOAuth, safePluginReturnPath } from "./plugin-oauth.mjs";
 import { createAccountPluginMcp } from "./plugin-mcp.mjs";
