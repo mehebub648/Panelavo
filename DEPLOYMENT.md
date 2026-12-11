@@ -134,6 +134,46 @@ rule admits; `setup.sh` checks that another account is refused.
   its health check fails, `setup.sh` disables it with a warning and the panel
   keeps the one-shot broker.
 
+## Broker-only refresh for servers with live websites
+
+A full `setup.sh` run upgrades packages, restarts MySQL and may upgrade Docker
+and ProxySQL. When a release raises the broker protocol on a server that already
+hosts websites, refresh only the root broker from a root-owned checkout of that
+release, then update the panel:
+
+```bash
+git clone --depth 1 --branch <branch> https://github.com/mehebub648/Panelavo.git /root/panelavo-src
+cd /root/panelavo-src && PANELAVO_BROKER_ONLY=true bash setup.sh
+```
+
+This runs only step 8: the bridge and its gates, the broker sudo rule and the
+CloudPanel `clpctlWrapper` boundary, the Panelavo Cloud SSH transport user and
+its validated `sshd` drop-in (a reload keeps existing connections), and the
+long-lived broker. It installs no packages and leaves CloudPanel, Node.js,
+MySQL, ProxySQL, Docker, the application, PM2, the firewall and certificates
+alone. It needs an existing installation with `node` and `php` on root's
+`PATH`, and it warns rather than fails when the database gateway was never
+provisioned. The boundary stops site users from running CloudPanel's wrapper
+through `sudo`; check that no site automation depends on it before the first run.
+
+From that moment until the update finishes, the running panel cannot use the
+broker (the protocol must match exactly), so panel actions fail for a few
+minutes; websites are not affected. Start the in-panel updater right away as
+the panel user. `sudo` resets `PATH`, so pass the `PATH` of the running panel
+process (`/proc/<pid>/environ`), which finds the panel's own `node` and `pm2`.
+A transient unit keeps the build from competing with websites:
+
+```bash
+systemd-run --unit=panelavo-update --uid=<panel-user> --gid=<panel-user> \
+  --working-directory=<app-root> --setenv=PATH=<panel PATH> \
+  -p Nice=10 -p CPUWeight=20 -p IOWeight=20 -p MemoryMax=3G \
+  /usr/bin/bash <copy of scripts/self-update.sh> <repository> <branch> <app-root>
+```
+
+If the build fails, nothing is deployed; restore the previous
+`/usr/local/libexec/panelavo` files and `systemctl disable --now panelavo-broker`
+so the old panel can use its broker again, or fix the cause and rerun the updater.
+
 ---
 
 ## Managed website Operations

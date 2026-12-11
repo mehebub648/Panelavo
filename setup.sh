@@ -15,6 +15,14 @@
 #   sudo bash setup.sh
 #
 # Optional environment overrides:
+#   PANELAVO_BROKER_ONLY=true        On an existing installation, refresh only
+#                                    step 8: the root-owned broker, its sudo
+#                                    rules, the Cloud SSH transport and the
+#                                    long-lived broker service. Packages,
+#                                    CloudPanel, Node.js, MySQL, ProxySQL,
+#                                    Docker, the app, PM2, firewall and SSL are
+#                                    left alone, so nothing a website uses is
+#                                    restarted. Then run the in-panel updater.
 #   PANEL_ADDRESS_MODE=sslip|custom address mode (inferred when omitted)
 #   PANEL_BASE_DOMAIN=example.com    custom base domain; sslip mode uses sslip.io
 #                                    (site-<id>.<ip>.<base>); reconfigurable
@@ -66,6 +74,15 @@ die()  { echo -e "\033[1;31m${LOG_PREFIX}\033[0m $*" >&2; exit 1; }
 [ "$(id -u)" = "0" ] || die "Run this script as root: sudo bash setup.sh"
 [ -f "${SRC_DIR}/package.json" ] || die "Run setup.sh from the application directory (package.json not found)."
 [[ "${SITE_USER}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "PANEL_SITE_USER must be a valid Linux user name."
+# Fail closed: a mistyped value must never fall through to a full provisioning run.
+BROKER_ONLY="${PANELAVO_BROKER_ONLY:-false}"
+case "${BROKER_ONLY}" in true|false) ;; *) die "PANELAVO_BROKER_ONLY must be true or false." ;; esac
+if [ "${BROKER_ONLY}" = "true" ]; then
+  id "${SITE_USER}" >/dev/null 2>&1 \
+    || die "PANELAVO_BROKER_ONLY needs an existing installation; site user ${SITE_USER} was not found."
+  command -v node >/dev/null 2>&1 && command -v php >/dev/null 2>&1 \
+    || die "PANELAVO_BROKER_ONLY needs node and php on PATH; run the full setup instead."
+fi
 
 # Protect the connection running this installer. Mobile/carrier NAT addresses
 # can change during a session, so allowlisting one source address is not a
@@ -134,6 +151,9 @@ elif [ "${FAIL2BAN_SSHD_PREPAUSED:-false}" = "true" ] && command -v fail2ban-cli
 fi
 
 export DEBIAN_FRONTEND=noninteractive
+
+# PANELAVO_BROKER_ONLY=true skips steps 1-7b and stops after step 8.
+if [ "${BROKER_ONLY}" != "true" ]; then
 
 # ---------------------------------------------------------------------------
 # 1. OS detection
@@ -933,6 +953,8 @@ cat > /etc/logrotate.d/panelavo-database-gateway <<'LOGROTATE'
 LOGROTATE
 log "Private database gateway provisioned for *.${DATABASE_GATEWAY_SUFFIX}."
 
+fi # end of the steps PANELAVO_BROKER_ONLY=true skips
+
 # ---------------------------------------------------------------------------
 # 8. Root-owned CloudPanel broker and narrow sudo access
 # ---------------------------------------------------------------------------
@@ -1077,11 +1099,17 @@ while IFS=: read -r CLOUDPANEL_UNIX_USER _ _ _ _ CLOUDPANEL_UNIX_HOME _; do
 done < <(getent passwd)
 
 BROKER_HEALTH="$(printf '{\"protocolVersion\":%s,\"action\":\"broker-health\"}' "${BROKER_PROTOCOL_VERSION}" | sudo -u "${SITE_USER}" sudo -n "${BROKER_PATH}")" || die "The installed CloudPanel broker did not start."
-BROKER_HEALTH="${BROKER_HEALTH}" BROKER_PROTOCOL_VERSION="${BROKER_PROTOCOL_VERSION}" node <<'NODE' || die "The installed CloudPanel broker failed its protocol health check."
+BROKER_HEALTH="${BROKER_HEALTH}" BROKER_PROTOCOL_VERSION="${BROKER_PROTOCOL_VERSION}" BROKER_ONLY="${BROKER_ONLY}" node <<'NODE' || die "The installed CloudPanel broker failed its protocol health check."
 const result = JSON.parse(process.env.BROKER_HEALTH || '{}');
 const data = result.data || {};
-if (!result.ok || data.protocolVersion !== Number(process.env.BROKER_PROTOCOL_VERSION) || data.privileged !== true || data.cloudPanelAvailable !== true || data.directClpctlDenied !== true || data.databaseGatewayReady !== true) process.exit(1);
+// A broker-only refresh skips step 7b, so it cannot require the database gateway.
+const gatewayRequired = process.env.BROKER_ONLY !== 'true';
+if (!result.ok || data.protocolVersion !== Number(process.env.BROKER_PROTOCOL_VERSION) || data.privileged !== true || data.cloudPanelAvailable !== true || data.directClpctlDenied !== true || (gatewayRequired && data.databaseGatewayReady !== true)) process.exit(1);
 NODE
+if [ "${BROKER_ONLY}" = "true" ] \
+  && ! BROKER_HEALTH="${BROKER_HEALTH}" node -e 'process.exit(JSON.parse(process.env.BROKER_HEALTH).data.databaseGatewayReady === true ? 0 : 1)'; then
+  warn "The private database gateway is not provisioned; its endpoints stay closed until a full setup run."
+fi
 
 # Long-lived broker: boots CloudPanel once and forks a worker per request on a
 # root-owned socket that only root and the panel user may open (ACL), the same
@@ -1152,6 +1180,11 @@ if grep -Eq 'NOPASSWD:.*(/usr/bin/php|/usr/bin/clpctl)([ ,]|$)' "${SUDOERS_FILE}
   die "Unsafe raw PHP or clpctl sudo access remains in ${SUDOERS_FILE}."
 fi
 log "Root-owned CloudPanel broker installed and verified for ${SITE_USER}."
+
+if [ "${BROKER_ONLY}" = "true" ]; then
+  log "Broker-only refresh complete: protocol ${BROKER_PROTOCOL_VERSION} is installed; steps 1-7b and 9-12 were skipped. Update the panel now with the in-panel updater."
+  exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # 9. Deploy the application
