@@ -281,9 +281,10 @@ describe("MCP role-aware tool surface", () => {
       getServerInfo: vi.fn(),
       getServerResources: vi.fn(),
     });
-    mocks.confirmationRequire.mockResolvedValue({
-      content: [{ type: "text", text: "Confirmation required." }],
-      isError: true,
+    // Stands for the connection guard refusing a protected call, so tests
+    // can see that it runs before any writer.
+    mocks.confirmationRequire.mockImplementation(() => {
+      throw new Error("Refused by the test connection guard.");
     });
   });
 
@@ -370,36 +371,19 @@ describe("MCP role-aware tool surface", () => {
     expect(toolNames(await scopedAdmin.listTools())).toEqual(expect.arrayContaining(ADMIN_TOOLS));
   });
 
-  it("shows every non-secret administration argument in the bound confirmation prompt", async () => {
+  it("checks the connection binding before any administration write runs", async () => {
     const client = await connect(createPanelavoMcpServer(actor("super-admin"), { scopes: ["panelavo:access", "panelavo:server-admin"] }));
     connected.push(client);
-    const userInput = {
+    const result = await client.callTool("panelavo_manage_user", {
       action: "update",
       username: "requested-user",
       role: "manager",
       status: true,
-      sites: ["one.example.test", "two.example.test"],
-    };
-    await client.callTool("panelavo_manage_user", userInput);
-    const settingsInput = {
-      security: {
-        sessionLifetimeMinutes: 240,
-        passwordMinLength: 18,
-        requireUppercase: true,
-        requireLowercase: true,
-        requireNumber: true,
-        requireSymbol: true,
-      },
-    };
-    await client.callTool("panelavo_update_panel_settings", settingsInput);
+      sites: ["one.example.test"],
+    });
 
-    const prompts = mocks.confirmationRequire.mock.calls.map(([request]) => String(request.message));
-    expect(prompts[0]).toContain(JSON.stringify(userInput, null, 2));
-    expect(prompts[0]).toContain("requested-user");
-    expect(prompts[0]).toContain("manager");
-    expect(prompts[0]).toContain("two.example.test");
-    expect(prompts[1]).toContain(JSON.stringify(settingsInput, null, 2));
-    expect(prompts.join("\n")).not.toMatch(/password(?:Value|Secret)|recovery|privateKey|webhookUrl|smtpPassword/i);
+    expect(result.isError).toBe(true);
+    expect(mocks.confirmationRequire).toHaveBeenCalledTimes(1);
   });
 
   it("runs direct file and terminal calls without client elicitation", async () => {
@@ -444,7 +428,7 @@ describe("MCP role-aware tool surface", () => {
     );
   });
 
-  it("requires native confirmation before backup recovery reaches the live site writer", async () => {
+  it("checks the connection binding before backup recovery reaches the live site writer", async () => {
     const panelActor = actor("admin");
     const client = await connect(createPanelavoMcpServer(panelActor));
     connected.push(client);
@@ -456,16 +440,7 @@ describe("MCP role-aware tool surface", () => {
     });
 
     expect(response.isError).toBe(true);
-    expect(mocks.confirmationRequire).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tool: "panelavo_manage_site_section",
-        arguments: {
-          domain: "site.example.test",
-          section: "backups",
-          operation: { action: "recover", id: "recovery-123" },
-        },
-      }),
-    );
+    expect(mocks.confirmationRequire).toHaveBeenCalledTimes(1);
     expect(mocks.manageSiteSectionForActor).not.toHaveBeenCalled();
   });
   it.each(["user", "admin", "manager", "super-admin"] as PanelRole[])(
@@ -561,14 +536,11 @@ describe("MCP role-aware tool surface", () => {
   it.each([
     ["panelavo_run_site_operation", { domain: "site.example.test", command: "node-install" }],
     ["panelavo_start_site_job", { domain: "site.example.test", timeoutSeconds: 600, job: { kind: "operation", command: "node-install" } }],
-  ])("accepts the advertised node-install arguments for %s before requesting confirmation", async (name, args) => {
+  ])("accepts the advertised node-install arguments for %s up to the connection check", async (name, args) => {
     const client = await connect(createPanelavoMcpServer(actor("admin")));
     connected.push(client);
     await client.callTool(name, args);
-    expect(mocks.confirmationRequire).toHaveBeenCalledWith(expect.objectContaining({
-      tool: name,
-      arguments: expect.objectContaining(args),
-    }));
+    expect(mocks.confirmationRequire).toHaveBeenCalledTimes(1);
     expect(mocks.manageSiteSectionForActor).not.toHaveBeenCalled();
   });
 

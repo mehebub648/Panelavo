@@ -2,14 +2,6 @@ import type { ServerContext } from "@modelcontextprotocol/server";
 import type { PanelActor } from "@/server/auth/site-access";
 import { AppError } from "@/server/cloudpanel/errors";
 
-export type McpConfirmationRequest = {
-  context: ServerContext;
-  tool: string;
-  arguments: unknown;
-  message: string;
-  confirmationPhrase?: string;
-};
-
 type ActorBinding = {
   actorId: string;
   credentialId: string;
@@ -49,6 +41,12 @@ function validateRequestBinding(
     );
 }
 
+/**
+ * Protected actions get no server-side confirmation round trip: the AI asks
+ * the user in chat before calling (conversation policy). What remains binds
+ * each protected call to this connection's live subject and rejects the
+ * retired continuations (request state and input responses).
+ */
 export function createMcpConfirmationManager(actor: PanelActor) {
   const binding = actorBinding(actor);
 
@@ -61,7 +59,7 @@ export function createMcpConfirmationManager(actor: PanelActor) {
         409,
       );
     },
-    async require({ context }: McpConfirmationRequest) {
+    require(context: ServerContext) {
       validateRequestBinding(context, binding);
       const inputResponses = context.mcpReq.inputResponses;
       if (
@@ -74,7 +72,6 @@ export function createMcpConfirmationManager(actor: PanelActor) {
           "Panelavo no longer accepts a server confirmation response. Ask the user in chat, then submit the protected action as a fresh request.",
           409,
         );
-      return undefined;
     },
   };
 }

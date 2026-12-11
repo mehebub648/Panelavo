@@ -47,20 +47,12 @@ function context({
   } as unknown as ServerContext;
 }
 
-function request(requestContext = context()) {
-  return {
-    context: requestContext,
-    tool: "panelavo_deploy_site",
-    arguments: { domain: "example.com", plan: "node" },
-    message: "Deploy this website?",
-  };
-}
 
 describe("MCP website action confirmation", () => {
-  it("allows a fresh protected call without server elicitation", async () => {
+  it("allows a fresh protected call without server elicitation", () => {
     const manager = createMcpConfirmationManager(actor);
 
-    await expect(manager.require(request())).resolves.toBeUndefined();
+    expect(() => manager.require(context())).not.toThrow();
   });
 
   it("requires an authenticated MCP actor and credential", () => {
@@ -75,54 +67,43 @@ describe("MCP website action confirmation", () => {
     ).toThrow(/active AI connection/i);
   });
 
-  it("requires the current MCP client and the same live actor binding", async () => {
+  it("requires the current MCP client and the same live actor binding", () => {
     const manager = createMcpConfirmationManager(actor);
 
-    await expect(
-      manager.require(request(context({ clientId: "" }))),
-    ).rejects.toThrow(/current AI connection/i);
-    await expect(
+    expect(() => manager.require(context({ clientId: "" }))).toThrow(
+      /current AI connection/i,
+    );
+    expect(() =>
       manager.require(
-        request(
-          context({
-            activeActor: { ...actor, credentialId: "grant-2" },
-          }),
-        ),
+        context({ activeActor: { ...actor, credentialId: "grant-2" } }),
       ),
-    ).rejects.toThrow(/current AI connection/i);
-    await expect(
+    ).toThrow(/current AI connection/i);
+    expect(() =>
       manager.require(
-        request(
-          context({
-            activeActor: {
-              ...actor,
-              user: { ...actor.user, id: "99" },
-            },
-          }),
-        ),
+        context({
+          activeActor: { ...actor, user: { ...actor.user, id: "99" } },
+        }),
       ),
-    ).rejects.toThrow(/current AI connection/i);
+    ).toThrow(/current AI connection/i);
   });
 
   it("rejects legacy server-confirmation continuations", async () => {
     const manager = createMcpConfirmationManager(actor);
     const legacyState = { version: 1, tool: "panelavo_deploy_site" };
 
-    await expect(
+    expect(() =>
       manager.require(
-        request(
-          context({
-            requestState: legacyState,
-            inputResponses: {
-              panelavo_confirmation: {
-                action: "accept",
-                content: { confirm: true },
-              },
+        context({
+          requestState: legacyState,
+          inputResponses: {
+            panelavo_confirmation: {
+              action: "accept",
+              content: { confirm: true },
             },
-          }),
-        ),
+          },
+        }),
       ),
-    ).rejects.toThrow(/no longer accepts a server confirmation response/i);
+    ).toThrow(/no longer accepts a server confirmation response/i);
     await expect(
       manager.verifyRequestState("legacy-state", context()),
     ).rejects.toThrow(/submit the protected action as a fresh request/i);

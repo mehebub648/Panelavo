@@ -79,13 +79,7 @@ describe("legacy HTTP sessions", () => {
         "deploy",
         { inputSchema: {} },
         async (_args, context) => {
-          const approval = await confirmations.require({
-            context,
-            tool: "deploy",
-            arguments: {},
-            message: "Deploy test site?",
-          });
-          if (approval) return approval;
+          confirmations.require(context);
           execute();
           return { content: [{ type: "text", text: "deployed" }] };
         },
