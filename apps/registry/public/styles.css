@@ -3489,3 +3489,408 @@ h1.page-heading { display: block; margin: 3px 0 7px; font-size: clamp(30px, 3.3v
 .policy-save-bar[hidden] { display: none; }
 .policy-save-error { color: var(--danger, #b42318); }
 form[aria-busy="true"] { opacity: .75; }
+
+/* Home page (v0.1.311): AI-first story, steps, assistants, FAQ and CTA. */
+.home-hero {
+  padding-bottom: 70px;
+}
+.assistant-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.assistant-chips li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+.assistant-chips .icon {
+  width: 15px;
+  height: 15px;
+  color: var(--green-600);
+}
+.chat-preview {
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  padding: 22px;
+  background: #fff;
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 14px;
+}
+.chat-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.chat-preview-servers {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 650;
+}
+.chat-preview-servers .icon {
+  width: 15px;
+  height: 15px;
+}
+.chat-bubble {
+  max-width: 88%;
+  padding: 13px 16px;
+  border-radius: 18px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.chat-bubble p {
+  margin: 0 0 8px;
+}
+.chat-user {
+  justify-self: end;
+  background: var(--green-600);
+  color: #fff;
+  border-bottom-right-radius: 6px;
+}
+.chat-assistant {
+  justify-self: start;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-bottom-left-radius: 6px;
+}
+.chat-assistant ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.chat-assistant li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chat-assistant .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--green-600);
+  flex: none;
+}
+.chat-policy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--green-50);
+  color: var(--green-700);
+  font-size: 13px;
+}
+.chat-policy .icon {
+  flex: none;
+}
+.home-section {
+  width: min(1180px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 80px 0;
+}
+.section-intro {
+  max-width: 640px;
+}
+.section-intro h2,
+.cta-band h2 {
+  font-size: 36px;
+  letter-spacing: -0.035em;
+  margin: 12px 0 16px;
+}
+.step-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 18px;
+  margin: 22px 0 28px;
+  padding: 0;
+  list-style: none;
+}
+.step-grid li {
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: #fff;
+}
+.step-number {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--green-600);
+  color: #fff;
+  font-weight: 800;
+}
+.step-grid h3 {
+  margin: 18px 0 8px;
+  font-size: 17px;
+}
+.step-grid p,
+.faq-item p,
+.cta-band p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.assistant-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+.assistant-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-raised);
+  color: var(--ink);
+  text-decoration: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.assistant-card:hover,
+.assistant-card:focus-visible {
+  border-color: var(--green-200);
+  box-shadow: var(--shadow-soft);
+}
+.assistant-card .section-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+}
+.assistant-card > span:nth-child(2) {
+  display: grid;
+  flex: 1;
+}
+.assistant-card small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.assistant-card > .icon:last-child {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+.feature-grid-six {
+  grid-template-columns: repeat(3, 1fr);
+}
+.feature-grid .section-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+}
+.feature-grid .section-icon .icon {
+  width: 22px;
+  height: 22px;
+}
+.security-section {
+  display: grid;
+  grid-template-columns: 1fr 0.9fr;
+  gap: 60px;
+  align-items: center;
+}
+.security-section .lede {
+  font-size: 17px;
+  margin-bottom: 20px;
+}
+.faq-section {
+  padding-top: 20px;
+}
+.faq-list {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin-top: 22px;
+}
+.faq-item {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  padding: 0 18px;
+  align-self: start;
+}
+.faq-item summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 0;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+.faq-item summary::-webkit-details-marker {
+  display: none;
+}
+.faq-item summary .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--green-600);
+  flex: none;
+  transition: transform 0.15s;
+}
+.faq-item[open] summary .icon {
+  transform: rotate(45deg);
+}
+.faq-item p {
+  padding-bottom: 16px;
+}
+.cta-band {
+  width: min(1180px, calc(100% - 40px));
+  margin: 0 auto 80px;
+  padding: 40px;
+  border-radius: 24px;
+  background: linear-gradient(135deg, var(--green-50), var(--sage));
+  border: 1px solid var(--green-200);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 30px;
+}
+.cta-band h2 {
+  margin-top: 0;
+  font-size: 28px;
+}
+.cta-band .hero-actions {
+  margin: 0;
+  flex: none;
+}
+
+/* AI assistants page: Claude setup */
+.setup-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+  margin-top: 18px;
+}
+.setup-column h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+.setup-column h3 .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--green-600);
+}
+.setup-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.setup-steps strong {
+  color: var(--ink);
+}
+.copy-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.copy-field:hover,
+.copy-field:focus-visible {
+  border-color: var(--green-500);
+}
+.copy-field code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+}
+.copy-field-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  color: var(--green-700);
+  font-size: 12px;
+  font-weight: 700;
+}
+.copy-field-action .icon {
+  width: 15px;
+  height: 15px;
+}
+.claude-setup {
+  scroll-margin-top: 90px;
+}
+
+@media (max-width: 980px) {
+  .step-grid,
+  .feature-grid-six {
+    grid-template-columns: 1fr 1fr;
+  }
+  .assistant-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .security-section {
+    grid-template-columns: 1fr;
+    gap: 30px;
+  }
+}
+@media (max-width: 680px) {
+  .step-grid,
+  .feature-grid-six,
+  .assistant-grid,
+  .faq-list,
+  .setup-columns {
+    grid-template-columns: 1fr;
+  }
+  .home-section {
+    padding: 56px 0;
+  }
+  .section-intro h2 {
+    font-size: 28px;
+  }
+  .cta-band {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 28px;
+  }
+  .cta-band .hero-actions {
+    flex-wrap: wrap;
+  }
+  .chat-bubble {
+    max-width: 100%;
+  }
+}
+.claude-setup .form-note {
+  text-align: left;
+}

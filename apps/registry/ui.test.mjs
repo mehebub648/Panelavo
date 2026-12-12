@@ -351,3 +351,23 @@ test("rendered ChatGPT settings progressively enhance without changing or submit
   assert.equal(sshOverride.elements.namedItem("mode").value, "allow");
   dom.window.close();
 });
+
+test("home page and AI assistants page cover ChatGPT, Claude and Claude Code", async () => {
+  const { renderHome } = await import("./views.mjs");
+  const home = new JSDOM(renderHome()).window.document;
+  assert.match(home.querySelector("h1").textContent, /ChatGPT or Claude/);
+  assert.deepEqual([...home.querySelectorAll(".assistant-chips li")].map((item) => item.textContent), ["ChatGPT", "Codex", "Claude", "Claude Code"]);
+  assert.equal(home.querySelectorAll(".step-grid li").length, 3);
+  assert.ok(home.querySelectorAll(".faq-item").length >= 5);
+  assert.ok(home.querySelector('a.assistant-card[href="/chatgpt#claude"]'));
+
+  for (const page of [renderChatgpt({}), renderChatgpt({ account: { id: "a", username: "member" }, csrf: "c" })]) {
+    const document = new JSDOM(page).window.document;
+    assert.equal(document.querySelector("h1").textContent, "AI assistants");
+    const claude = document.getElementById("claude");
+    assert.ok(claude, "Claude setup is shown signed in and signed out");
+    const copies = [...claude.querySelectorAll("[data-copy]")].map((item) => item.getAttribute("data-copy"));
+    assert.deepEqual(copies, ["https://panelavo.cloud/mcp", "claude mcp add --transport http panelavo https://panelavo.cloud/mcp"]);
+    assert.ok(document.querySelector('nav a[href="/chatgpt"]').textContent.includes("AI assistants"));
+  }
+});
