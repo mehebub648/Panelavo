@@ -22,6 +22,9 @@ export function DomainManager() {
   const [selected, setSelected] = useState<Zone | null>(null);
   const [records, setRecords] = useState<Record[]>([]);
   const [busy, setBusy] = useState(true);
+  // Until the first load finishes we do not know whether an account is
+  // connected; render neither the connect prompt nor the zone browser.
+  const [loaded, setLoaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [addingCredential, setAddingCredential] = useState(false);
   const [addingRecord, setAddingRecord] = useState(false);
@@ -48,6 +51,7 @@ export function DomainManager() {
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not load domains");
     } finally {
+      setLoaded(true);
       setBusy(false);
     }
   }
@@ -233,7 +237,12 @@ export function DomainManager() {
         </div>
       )}
 
-      {!credentials.length && !busy ? (
+      {!loaded ? (
+        <div role="status" className="animate-pulse space-y-4">
+          <p className="text-sm text-slate-500">Loading Cloudflare accounts...</p>
+          <div className="h-56 rounded-2xl bg-slate-100" />
+        </div>
+      ) : !credentials.length ? (
         <EmptyState
           className="bg-white py-16"
           icon={Cloud}
