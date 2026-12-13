@@ -4814,6 +4814,24 @@ function portRepairCapability(
 // lockfiles, runtimes, managers, and the Compose capability. The same
 // snapshot backs the preflight response and every execution precondition, so
 // what the UI shows and what the server enforces can never drift apart.
+// Any pm2 command starts the user's PM2 daemon when none runs, and that daemon
+// never exits. Reading a process list must not leave one behind for a website
+// with no PM2 apps, so look for the daemon in /proc (root reads only /proc,
+// never a path in the site home) and skip pm2 when it is not running: then
+// the user has no PM2 processes.
+function sitePm2DaemonRunning(Site $site): bool
+{
+    $account = function_exists('posix_getpwnam') ? posix_getpwnam((string) $site->getUser()) : false;
+    $uid = is_array($account) ? (int) ($account['uid'] ?? -1) : -1;
+    if ($uid < 1) return false;
+    foreach (glob('/proc/[0-9]*') ?: [] as $directory) {
+        if (@fileowner($directory) !== $uid) continue;
+        $title = (string) @file_get_contents($directory . '/cmdline');
+        if (str_starts_with($title, 'PM2 v') && str_contains($title, 'God Daemon')) return true;
+    }
+    return false;
+}
+
 function operationsState(Site $site, User $user): array
 {
     $root = siteRootPath($site);
@@ -4845,12 +4863,15 @@ function operationsState(Site $site, User $user): array
         $tools[$id] = ['id' => $id, 'label' => $label, 'available' => $path !== null];
     }
     $pm2ProcessNames = [];
-    if ($ecosystem === null && $composeFile === null && !empty($package['scripts']['start']) && $tools['pm2']['available'] && is_dir($root)) {
+    $pm2List = null;
+    $pm2Running = $tools['pm2']['available'] && sitePm2DaemonRunning($site);
+    if ($ecosystem === null && $composeFile === null && !empty($package['scripts']['start']) && $pm2Running && is_dir($root)) {
         $processResult = runSiteCommand($site, ['pm2', 'jlist'], 20);
         preg_match('/(\[(?:\{.*\}|\s*)\])\s*$/s', $processResult['stdout'], $processMatch);
         $processList = isset($processMatch[1]) ? json_decode($processMatch[1], true) : null;
         if ($processResult['code'] !== 0 || !is_array($processList)) respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'The application process list could not be read. Check PM2 before deploying.']);
         $pm2ProcessNames = array_values(array_filter(array_column($processList, 'name'), 'is_string'));
+        $pm2List = $processList;
     }
     $nodeBin = nodeBinPath($home);
     if ($nodeBin && preg_match('#/node/v?([0-9.]+)/bin$#', $nodeBin, $match)) $tools['node']['version'] = $match[1];
@@ -4913,6 +4934,8 @@ function operationsState(Site $site, User $user): array
         'venvPython' => $venvPython,
         'composeProject' => is_array($compose) ? ($compose['_projectName'] ?? null) : null,
         'pm2Available' => $tools['pm2']['available'],
+        'pm2Running' => $pm2Running,
+        '_pm2List' => $pm2List,
         'dockerAvailable' => $tools['docker']['available'],
     ];
 }
@@ -4948,10 +4971,13 @@ function actionsSection(Site $site, User $user): array
     if (empty($state['hasCompose']) && !empty($state['expectedPort']) && array_key_exists('PORT', $configuredEnv)) $configuredEnv['PORT'] = (string) $state['expectedPort'];
 
     $processes = [];
-    if ($state['pm2Available'] && is_dir($state['path'])) {
-        $pm2 = runSiteCommand($site, ['pm2', 'jlist'], 20);
-        $start = strpos($pm2['stdout'], '[');
-        $list = $start === false ? null : json_decode(substr($pm2['stdout'], $start), true);
+    if (!empty($state['pm2Running']) && is_dir($state['path'])) {
+        $list = $state['_pm2List'];
+        if (!is_array($list)) {
+            $pm2 = runSiteCommand($site, ['pm2', 'jlist'], 20);
+            $start = strpos($pm2['stdout'], '[');
+            $list = $start === false ? null : json_decode(substr($pm2['stdout'], $start), true);
+        }
         foreach (is_array($list) ? $list : [] as $proc) {
             if (!is_array($proc)) continue;
             $env = is_array($proc['pm2_env'] ?? null) ? $proc['pm2_env'] : [];
@@ -5044,7 +5070,7 @@ function actionsSection(Site $site, User $user): array
         'checkedAt' => gmdate(DATE_ATOM),
     ];
     if (is_array($state['compose'] ?? null)) $state['migration'] = migrationStatus($site, $state['compose']);
-    unset($state['ecosystemFile'], $state['venvPython'], $state['composeProject'], $state['_rootlessEnv']);
+    unset($state['ecosystemFile'], $state['venvPython'], $state['composeProject'], $state['_rootlessEnv'], $state['_pm2List']);
     if (is_array($state['compose'] ?? null)) unset($state['compose']['_runtimeConfig'], $state['compose']['_resolvedConfig'], $state['compose']['_socketBinding'], $state['compose']['_projectName'], $state['compose']['_configDigest']);
     return $state + ['pm2' => $processes, 'runtime' => $runtime];
 }
