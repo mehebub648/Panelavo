@@ -1084,3 +1084,42 @@ describe("normalizeOperationsData", () => {
     expect(data.permissions?.hostAdmin).toBe(true);
   });
 });
+
+describe("delivery", () => {
+  it("treats plain PHP and static files as served directly, with no add-files advice", () => {
+    const php = normalizeOperationsData({ ...base, type: "php" });
+    expect(php.plan).toBeUndefined();
+    expect(php.delivery.mode).toBe("direct");
+    expect(
+      php.guidance?.recommendations.some((item) => item.id === "add-files"),
+    ).toBe(false);
+    const html = normalizeOperationsData({
+      ...base,
+      type: "static",
+      hasIndexHtml: true,
+    });
+    expect(html.delivery.mode).toBe("direct");
+  });
+
+  it("names build, process, container and proxy delivery", () => {
+    expect(
+      normalizeOperationsData({
+        ...base,
+        type: "php",
+        hasComposer: true,
+        hasComposerLock: true,
+      }).delivery.mode,
+    ).toBe("build");
+    expect(normalizeOperationsData(base).delivery.mode).toBe("process");
+    expect(
+      normalizeOperationsData({ ...base, type: "docker" }).delivery.mode,
+    ).toBe("containers");
+    const proxy = normalizeOperationsData({
+      ...base,
+      type: "reverse-proxy",
+      reverseProxyUrl: "http://127.0.0.1:8080",
+    });
+    expect(proxy.delivery.mode).toBe("proxy");
+    expect(proxy.delivery.detail).toContain("http://127.0.0.1:8080");
+  });
+});

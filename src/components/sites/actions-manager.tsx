@@ -535,10 +535,15 @@ export function ActionsManager({
           ? "border-red-200 bg-red-50 text-red-700"
           : "border-amber-200 bg-amber-50 text-amber-800";
   const siteBase = `/sites/${encodeURIComponent(domain)}`;
+  // Direct (plain PHP or static files) and proxy websites have no build plan;
+  // their deployment is only the backup, optional Git pull and health check.
+  const directDelivery = ["direct", "proxy"].includes(data.delivery?.mode);
   const deploymentBlocked = blockingChecks.length
     ? `${blockingChecks.map((check) => check.label).join(", ")} must be resolved in Prepare.`
     : !data.plan
-      ? "No automated deployment plan is available for this website. Review the detected files and website type."
+      ? directDelivery
+        ? undefined
+        : "No automated deployment plan is available for this website. Review the detected files and website type."
       : !isActionReady(data.plan.status)
         ? data.plan.blockedBy.join(" ") ||
           "The suggested deployment plan is not ready."
@@ -671,6 +676,14 @@ export function ActionsManager({
             <h3 className="text-lg font-bold text-ink">{architecture.label}</h3>
             <StatusBadge status={data.preflight.status} />
           </div>
+          {data.delivery && (
+            <p className="mt-3 rounded-xl bg-slate-50 p-3 text-sm leading-6 text-slate-700">
+              <span className="font-semibold text-ink">
+                {data.delivery.title}.
+              </span>{" "}
+              {data.delivery.detail}
+            </p>
+          )}
           <p className="mt-2 text-sm leading-6 text-slate-600">
             {data.guidance?.summary ??
               `Detected from ${architecture.evidence.join(", ") || "the configured website type"}.`}
@@ -894,6 +907,19 @@ export function ActionsManager({
         )}
       </div>
       <div hidden={workflowStep !== 2} className="space-y-5">
+        {!data.plan && directDelivery && data.delivery && (
+          <section
+            aria-label="No build step"
+            className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm leading-6 text-emerald-900"
+          >
+            <h3 className="font-semibold">
+              {data.delivery.mode === "proxy"
+                ? "Nothing to build on this server"
+                : "No build step: changes are already live"}
+            </h3>
+            <p className="mt-1">{data.delivery.detail}</p>
+          </section>
+        )}
         {data.plan && (
           <details open className="rounded-2xl border bg-white p-4">
             <summary className="cursor-pointer text-sm font-medium">

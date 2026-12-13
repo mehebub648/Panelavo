@@ -166,4 +166,24 @@ describe("website overview", () => {
       screen.getByRole("link", { name: "26003.mehebub.com" }),
     ).toHaveAttribute("href", "/sites/26003.mehebub.com/overview");
   });
+  it("says a deployment is not needed for websites served from their files", () => {
+    const base = overview();
+    render(
+      <SiteOverview
+        overview={{
+          ...base,
+          issues: [],
+          deployment: undefined,
+          site: { ...base.site, type: "php" },
+        }}
+        canWrite
+        now={NOW}
+      />,
+    );
+    const deployment = tile("Deployment");
+    expect(within(deployment).getByText("Not needed")).toBeVisible();
+    expect(
+      within(deployment).getByText(/changes are live once saved/),
+    ).toBeVisible();
+  });
 });
