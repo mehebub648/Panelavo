@@ -13,8 +13,8 @@ export type ServerIdentity = {
 const editHref = "/settings#server-identity";
 
 /**
- * Header block that says which server this panel belongs to. Phones show the
- * nickname and IP; the location joins them from medium widths.
+ * Header block that says which server this panel belongs to: its nickname and
+ * physical location. The IP shows only on hover, or when no location is known.
  */
 export function ServerIdentityBar({
   server,
@@ -27,6 +27,7 @@ export function ServerIdentityBar({
   return (
     <section
       aria-label="Current server"
+      title={server.ip ? `Server IP ${server.ip}` : undefined}
       className="flex min-w-0 items-center gap-3"
     >
       <span className="hidden h-10 w-10 shrink-0 place-items-center rounded-xl bg-panel-50 text-panel-700 ring-1 ring-panel-100 sm:grid">
@@ -65,36 +66,30 @@ export function ServerIdentityBar({
             </Link>
           ) : null}
         </p>
-        <p className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-slate-500">
-          <span className="shrink-0 font-mono text-slate-700">
+        {server.location ? (
+          <p
+            className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-slate-500"
+            title={server.locationEstimated ? estimate : undefined}
+          >
+            <MapPin
+              className="h-3 w-3 shrink-0 text-slate-400"
+              aria-hidden="true"
+            />
+            <span className="truncate">
+              <span className="sr-only">Location: </span>
+              {server.location}
+              {server.locationEstimated ? (
+                <span className="sr-only"> (estimated from its IP address)</span>
+              ) : null}
+            </span>
+          </p>
+        ) : (
+          // Without a location the IP is the only other clue to the server.
+          <p className="mt-0.5 truncate font-mono text-xs text-slate-500">
             <span className="sr-only">Server IP: </span>
             {server.ip || "IP unknown"}
-          </span>
-          {server.location ? (
-            <span
-              className="hidden min-w-0 items-center gap-1 md:flex"
-              title={server.locationEstimated ? estimate : undefined}
-            >
-              <span aria-hidden="true" className="text-slate-300">
-                ·
-              </span>
-              <MapPin
-                className="h-3 w-3 shrink-0 text-slate-400"
-                aria-hidden="true"
-              />
-              <span className="truncate">
-                <span className="sr-only">Location: </span>
-                {server.location}
-                {server.locationEstimated ? (
-                  <span className="sr-only">
-                    {" "}
-                    (estimated from its IP address)
-                  </span>
-                ) : null}
-              </span>
-            </span>
-          ) : null}
-        </p>
+          </p>
+        )}
       </div>
     </section>
   );

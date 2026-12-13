@@ -15,11 +15,12 @@ const server = {
 };
 
 describe("current server identity", () => {
-  it("names the server nickname, IP and physical location", () => {
+  it("names the server nickname and physical location, keeping the IP for hover", () => {
     render(<ServerIdentityBar server={server} canEdit={false} />);
     const bar = screen.getByRole("region", { name: "Current server" });
     expect(bar).toHaveTextContent("Server nickname: Server 2");
-    expect(bar).toHaveTextContent("Server IP: 203.0.113.10");
+    expect(bar).not.toHaveTextContent("203.0.113.10");
+    expect(bar).toHaveAttribute("title", "Server IP 203.0.113.10");
     expect(bar).toHaveTextContent(
       "Location: Mumbai, Maharashtra, India (estimated from its IP address)",
     );
@@ -39,6 +40,9 @@ describe("current server identity", () => {
       screen.getByRole("link", { name: "Set a nickname" }),
     ).toHaveAttribute("href", "/settings#server-identity");
     expect(screen.queryByText(/Location:/)).toBeNull();
+    expect(
+      screen.getByRole("region", { name: "Current server" }),
+    ).toHaveTextContent("Server IP: 203.0.113.10");
   });
 
   it("links a Super Admin to edit a named server", () => {
