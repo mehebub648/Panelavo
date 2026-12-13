@@ -47,10 +47,6 @@ export type DashboardServerDetails = Pick<
   | "ipv4Addresses"
   | "ipv6Addresses"
   | "os"
-  | "kernel"
-  | "arch"
-  | "cpuModel"
-  | "cpuCores"
   | "memoryTotalBytes"
   | "diskTotalBytes"
   | "uptimeSeconds"
@@ -276,8 +272,6 @@ function DetailsCard({ details }: { details: DashboardServerDetails }) {
     ["IPv4", details.ipv4Addresses.join(", ") || "Not available"],
     ["IPv6", details.ipv6Addresses.join(", ") || "Not available"],
     ["Operating system", details.os],
-    ["Kernel", `${details.kernel} · ${details.arch}`],
-    ["Processor", `${details.cpuModel} · ${details.cpuCores} cores`],
     ["Memory", formatBytes(details.memoryTotalBytes)],
     ["Disk", formatBytes(details.diskTotalBytes)],
     ["Uptime", formatUptime(details.uptimeSeconds)],

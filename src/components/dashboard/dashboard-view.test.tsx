@@ -139,10 +139,6 @@ describe("dashboard", () => {
             ipv4Addresses: ["203.0.113.10"],
             ipv6Addresses: [],
             os: "Ubuntu 24.04.1 LTS",
-            kernel: "6.8.0",
-            arch: "x86_64",
-            cpuModel: "Example CPU",
-            cpuCores: 4,
             memoryTotalBytes: 8 * 1024 ** 3,
             diskTotalBytes: 100 * 1024 ** 3,
             uptimeSeconds: 3600,
@@ -160,6 +156,8 @@ describe("dashboard", () => {
     expect(screen.getAllByText("203.0.113.10")[0]).toBeVisible();
     expect(screen.getAllByText("Ubuntu 24.04.1 LTS")[0]).toBeVisible();
     expect(screen.getAllByText("Not available")[0]).toBeVisible();
+    expect(screen.queryByText("Processor")).toBeNull();
+    expect(screen.queryByText("Kernel")).toBeNull();
     expect(screen.getByRole("link", { name: "More" })).toHaveAttribute(
       "href",
       "/information",
