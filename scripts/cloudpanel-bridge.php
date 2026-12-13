@@ -7092,6 +7092,20 @@ function configureDatabaseGatewayProxy(array $endpoint, string $password): void
     $qDatabase = $pdo->quote($database);
     $qPassword = $pdo->quote(databaseGatewayPasswordHash($password));
     $comment = $pdo->quote('panelavo database endpoint ' . (string) $endpoint['hostname']);
+    // Reconciliation calls this for every endpoint every five minutes. When the
+    // running user and both rules already match, skip the rewrite and the
+    // SAVE ... TO DISK it would cost.
+    // A failed check only means the full rewrite below runs.
+    try {
+        $current = $pdo->query('SELECT COUNT(*) FROM runtime_mysql_users WHERE username = ' . $qUser
+            . ' AND password = ' . $qPassword . ' AND default_schema = ' . $qDatabase
+            . ' AND active = 1 AND use_ssl = 1 AND default_hostgroup = 10 AND schema_locked = 1')->fetchColumn();
+        $rules = $pdo->query('SELECT COUNT(*) FROM runtime_mysql_query_rules WHERE active = 1 AND username = ' . $qUser
+            . ' AND ((rule_id = ' . $allowRule . ' AND proxy_port = ' . $proxyPort . ' AND destination_hostgroup = 10)'
+            . ' OR (rule_id = ' . $denyRule . ' AND proxy_port IS NULL AND error_msg IS NOT NULL))')->fetchColumn();
+        if ((int) $current > 0 && (int) $rules === 2) return;
+    } catch (Throwable) {
+    }
     $pdo->exec('DELETE FROM mysql_users WHERE username = ' . $qUser);
     $pdo->exec("INSERT INTO mysql_users (username,password,active,use_ssl,default_hostgroup,default_schema,schema_locked,transaction_persistent,fast_forward,backend,frontend,max_connections,attributes,comment) VALUES ({$qUser},{$qPassword},1,1,10,{$qDatabase},1,1,0,1,1,20,'',{$comment})");
     $pdo->exec('DELETE FROM mysql_query_rules WHERE rule_id IN (' . $allowRule . ',' . $denyRule . ') OR comment = ' . $comment);
@@ -7152,13 +7166,19 @@ function writeDatabaseGatewayStream(array $endpoint, bool $enabled): void
             . "        access_log /var/log/nginx/panelavo-database-gateway.log panelavo_database;\n"
             . $access
             . "}\n";
+        // Reconciliation rewrites every endpoint every five minutes: an
+        // unchanged file needs no Nginx test or reload.
+        if ($previous === $content) return;
         $temporary = $path . '.tmp-' . bin2hex(random_bytes(4));
         if (file_put_contents($temporary, $content) === false || !rename($temporary, $path)) {
             @unlink($temporary);
             throw new RuntimeException('The database endpoint configuration could not be written.');
         }
         chmod($path, 0644);
-    } else @unlink($path);
+    } else {
+        if ($previous === null) return;
+        @unlink($path);
+    }
     $test = resourceCommand(['/usr/sbin/nginx', '-t'], 15);
     if ($test['code'] !== 0) {
         if ($previous === null) @unlink($path); else file_put_contents($path, $previous);
@@ -7607,7 +7627,7 @@ function manageDatabaseGateway($manager, Site $site, array $operation): array
 function reconcileDatabaseGateway($manager): array
 {
     $state = databaseGatewayState();
-    if (!databaseGatewayReady($state) || !databaseGatewayServiceReady()) return ['ready' => false, 'checkedAt' => gmdate(DATE_ATOM), 'repaired' => 0, 'degraded' => count((array) $state['endpoints'])];
+    if (!databaseGatewayReady($state) || !databaseGatewayServiceReady()) return ['ready' => false, 'checkedAt' => gmdate(DATE_ATOM), 'repaired' => 0, 'degraded' => count((array) $state['endpoints']), 'endpoints' => count((array) $state['endpoints'])];
     $repaired = 0;
     $degraded = 0;
     foreach ((array) $state['endpoints'] as $key => $endpoint) {
@@ -7635,7 +7655,7 @@ function reconcileDatabaseGateway($manager): array
         }
     }
     saveDatabaseGatewayState($state);
-    return ['ready' => $degraded === 0, 'checkedAt' => gmdate(DATE_ATOM), 'repaired' => $repaired, 'degraded' => $degraded];
+    return ['ready' => $degraded === 0, 'checkedAt' => gmdate(DATE_ATOM), 'repaired' => $repaired, 'degraded' => $degraded, 'endpoints' => count((array) $state['endpoints'])];
 }
 
 function resourceDirectoryUsage(array $paths, int $seconds = 240): array

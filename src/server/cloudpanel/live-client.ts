@@ -459,6 +459,8 @@ export async function runDatabaseGatewayReconcile() {
     checkedAt: string;
     repaired: number;
     degraded: number;
+    /** Public endpoints in the gateway state (absent from older bridges). */
+    endpoints?: number;
   };
 }
 
@@ -1429,6 +1431,10 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         90_000,
       );
       if (!result.ok) throw siteSectionBridgeError(result);
+      // An endpoint may now exist: return the gateway check to five minutes.
+      void import("@/server/system/database-gateway-scheduler")
+        .then((module) => module.wakeDatabaseGatewayScheduler())
+        .catch(() => undefined);
       return result.data;
     } else if (
       section === "databases" &&
