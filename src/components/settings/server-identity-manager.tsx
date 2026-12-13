@@ -67,7 +67,7 @@ export function ServerIdentityManager({
             className="mt-1.5"
           />
           <p className="mt-1.5 text-xs text-slate-500">
-            Shown in the sidebar so you always know which server you are in.
+            Shown at the top of every page so you always know which server you are in.
             {value.cloudLabel
               ? ` Leave it empty to use the Panelavo Cloud label, “${value.cloudLabel}”.`
               : " Leave it empty to use this server's label in Panelavo Cloud."}

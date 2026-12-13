@@ -16,7 +16,7 @@ import {
 import type { CloudPanelUser } from "@/types/cloudpanel";
 import { Brand } from "@/components/brand";
 import { ServerSwitchDropdown } from "./server-switch-dropdown";
-import { ServerIdentityCard, type ServerIdentity } from "./server-identity";
+import { ServerIdentityBar, type ServerIdentity } from "./server-identity";
 import { CommandPalette } from "./command-palette";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -142,12 +142,6 @@ export function AppShell({
       <div className="flex h-20 items-center border-b border-slate-100 px-6">
         <Brand />
       </div>
-      {server && (
-        <ServerIdentityCard
-          server={server}
-          canEdit={user.panelRole === "super-admin"}
-        />
-      )}
       <nav
         className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-4"
         aria-label="Main navigation"
@@ -194,7 +188,7 @@ export function AppShell({
         </div>
       )}
       <div className="min-w-0 lg:pl-64">
-        <header className="sticky top-0 z-20 flex min-h-20 flex-wrap items-center justify-between gap-y-2 border-b border-slate-200/80 bg-white/95 px-4 py-3 backdrop-blur sm:px-8">
+        <header className="sticky top-0 z-20 flex min-h-16 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 py-2.5 backdrop-blur sm:px-8 lg:min-h-20">
           <div className="flex min-w-0 items-center gap-3">
             <Button
               variant="ghost"
@@ -205,49 +199,14 @@ export function AppShell({
             >
               {open ? <X /> : <Menu />}
             </Button>
-            <nav aria-label="Breadcrumb" className="min-w-0">
-              <ol className="flex min-w-0 items-center gap-1.5 text-sm">
-                {trail.map((crumb, index) => {
-                  const last = index === trail.length - 1;
-                  return (
-                    <li
-                      key={`${index}:${crumb.label}`}
-                      className={cn(
-                        "min-w-0 items-center gap-1.5",
-                        last ? "flex" : "hidden sm:flex",
-                      )}
-                    >
-                      {index > 0 && (
-                        <ChevronRight
-                          aria-hidden
-                          className="hidden h-3.5 w-3.5 shrink-0 text-slate-300 sm:block"
-                        />
-                      )}
-                      {crumb.item ? (
-                        <Link
-                          href={crumb.item.href}
-                          className="truncate font-medium text-slate-500 hover:text-slate-900"
-                        >
-                          {crumb.label}
-                        </Link>
-                      ) : (
-                        <span
-                          aria-current={last ? "page" : undefined}
-                          className={cn(
-                            "truncate",
-                            last ? "font-semibold text-ink" : "text-slate-400",
-                          )}
-                        >
-                          {crumb.label}
-                        </span>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-            </nav>
+            {server && (
+              <ServerIdentityBar
+                server={server}
+                canEdit={user.panelRole === "super-admin"}
+              />
+            )}
           </div>
-          <div className="flex items-center gap-1 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
@@ -318,6 +277,45 @@ export function AppShell({
           currentDomain={siteFromPath(pathname)}
         />
         <main className="min-w-0 overflow-x-clip px-4 py-6 sm:px-8 sm:py-9">
+          {/* Pages name themselves in their own heading; the trail only
+              appears where it leads somewhere, such as back to Websites. */}
+          {trail.some((crumb) => crumb.item) && (
+            <nav aria-label="Breadcrumb" className="-mt-2 mb-4 sm:-mt-4">
+              <ol className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm">
+                {trail.map((crumb, index) => {
+                  const last = index === trail.length - 1;
+                  return (
+                    <li
+                      key={`${index}:${crumb.label}`}
+                      className="flex min-w-0 items-center gap-1.5"
+                    >
+                      {index > 0 && (
+                        <ChevronRight
+                          aria-hidden
+                          className="h-3.5 w-3.5 shrink-0 text-slate-300"
+                        />
+                      )}
+                      {crumb.item ? (
+                        <Link
+                          href={crumb.item.href}
+                          className="truncate font-medium text-slate-500 hover:text-slate-900"
+                        >
+                          {crumb.label}
+                        </Link>
+                      ) : (
+                        <span
+                          aria-current={last ? "page" : undefined}
+                          className="truncate font-semibold text-ink"
+                        >
+                          {crumb.label}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            </nav>
+          )}
           {children}
         </main>
       </div>

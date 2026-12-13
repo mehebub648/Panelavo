@@ -10,11 +10,13 @@ export type ServerIdentity = {
   locationEstimated?: boolean;
 };
 
+const editHref = "/settings#server-identity";
+
 /**
- * Compact sidebar block that says which server this panel belongs to. The
- * sidebar is also the mobile menu, so this one block serves both layouts.
+ * Header block that says which server this panel belongs to. Phones show the
+ * nickname and IP; the location joins them from medium widths.
  */
-export function ServerIdentityCard({
+export function ServerIdentityBar({
   server,
   canEdit,
 }: {
@@ -25,69 +27,75 @@ export function ServerIdentityCard({
   return (
     <section
       aria-label="Current server"
-      className="mx-3 mt-3 flex items-start gap-2.5 rounded-xl border border-panel-100 bg-panel-50/60 px-3 py-2.5"
+      className="flex min-w-0 items-center gap-3"
     >
-      <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white text-panel-700 ring-1 ring-panel-100">
-        <Server className="h-4 w-4" aria-hidden="true" />
+      <span className="hidden h-10 w-10 shrink-0 place-items-center rounded-xl bg-panel-50 text-panel-700 ring-1 ring-panel-100 sm:grid">
+        <Server className="h-[18px] w-[18px]" aria-hidden="true" />
       </span>
-      <dl className="min-w-0 flex-1 text-xs leading-snug">
-        <dt className="sr-only">Server nickname</dt>
-        <dd className="flex min-w-0 items-center gap-1">
+      <div className="min-w-0 leading-tight">
+        <p className="flex min-w-0 items-center gap-1">
+          <span className="sr-only">Server nickname: </span>
           {server.nickname ? (
             <span
-              className="truncate text-sm font-bold text-ink"
+              className="truncate text-sm font-bold text-ink sm:text-base"
               title={server.nickname}
             >
               {server.nickname}
             </span>
           ) : canEdit ? (
             <Link
-              href="/settings#server-identity"
-              className="truncate text-sm font-semibold text-panel-700 hover:underline"
+              href={editHref}
+              className="truncate text-sm font-semibold text-panel-700 hover:underline sm:text-base"
             >
               Set a nickname
             </Link>
           ) : (
-            <span className="truncate text-sm font-medium text-slate-400">
+            <span className="truncate text-sm font-semibold text-slate-400 sm:text-base">
               Unnamed server
             </span>
           )}
           {canEdit && server.nickname ? (
             <Link
-              href="/settings#server-identity"
+              href={editHref}
               aria-label="Edit server identity"
               title="Edit server identity"
-              className="grid h-5 w-5 shrink-0 place-items-center rounded text-slate-400 hover:bg-white hover:text-panel-700"
+              className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-panel-700"
             >
-              <Pencil className="h-3 w-3" aria-hidden="true" />
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           ) : null}
-        </dd>
-        <dt className="sr-only">Server IP</dt>
-        <dd className="mt-0.5 font-mono text-slate-700">
-          {server.ip || "IP unknown"}
-        </dd>
-        {server.location ? (
-          <>
-            <dt className="sr-only">Location</dt>
-            <dd
-              className="mt-0.5 flex items-start gap-1 text-slate-500"
+        </p>
+        <p className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-slate-500">
+          <span className="shrink-0 font-mono text-slate-700">
+            <span className="sr-only">Server IP: </span>
+            {server.ip || "IP unknown"}
+          </span>
+          {server.location ? (
+            <span
+              className="hidden min-w-0 items-center gap-1 md:flex"
               title={server.locationEstimated ? estimate : undefined}
             >
+              <span aria-hidden="true" className="text-slate-300">
+                ·
+              </span>
               <MapPin
-                className="mt-px h-3 w-3 shrink-0 text-slate-400"
+                className="h-3 w-3 shrink-0 text-slate-400"
                 aria-hidden="true"
               />
-              <span className="min-w-0">
+              <span className="truncate">
+                <span className="sr-only">Location: </span>
                 {server.location}
                 {server.locationEstimated ? (
-                  <span className="sr-only"> (estimated from its IP address)</span>
+                  <span className="sr-only">
+                    {" "}
+                    (estimated from its IP address)
+                  </span>
                 ) : null}
               </span>
-            </dd>
-          </>
-        ) : null}
-      </dl>
+            </span>
+          ) : null}
+        </p>
+      </div>
     </section>
   );
 }
