@@ -461,10 +461,10 @@ export function SiteList({ user, initialSites }: { user: CloudPanelUser; initial
                           </Button>
                           <Button variant="ghost" size="icon" asChild>
                             <a
-                              href={site.url}
+                              href={`https://${primaryDomain(site)}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              aria-label={`Open ${site.domain}`}
+                              aria-label={`Open ${primaryDomain(site)}`}
                             >
                               <ExternalLink className="h-4 w-4" />
                             </a>
@@ -537,7 +537,7 @@ export function SiteList({ user, initialSites }: { user: CloudPanelUser; initial
                       <Settings className="h-4 w-4" /> Manage
                     </Link>
                     <a
-                      href={site.url}
+                      href={`https://${primaryDomain(site)}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex h-11 items-center justify-center gap-2 text-sm font-semibold text-slate-600 active:bg-slate-100"

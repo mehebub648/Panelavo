@@ -34,7 +34,7 @@ describe("website list domains", () => {
               {
                 id: "1",
                 domain: "site-20000.192.0.2.1.sslip.io",
-                url: "https://customer.example",
+                url: "https://site-20000.192.0.2.1.sslip.io",
                 type: "static",
                 rootDirectory: "customer.example",
                 siteUser: "site-20000",
@@ -57,6 +57,10 @@ describe("website list domains", () => {
       screen.getAllByRole("button", { name: "Copy customer.example" })[0],
     );
     expect(writeText).toHaveBeenCalledWith("customer.example");
+    for (const link of screen.getAllByRole("link", {
+      name: /Open (site|customer\.example)/,
+    }))
+      expect(link).toHaveAttribute("href", "https://customer.example");
   });
 
   it("renders server-provided sites without a client request", async () => {
