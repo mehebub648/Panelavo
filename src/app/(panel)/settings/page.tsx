@@ -62,7 +62,6 @@ export default async function SettingsPage() {
       registration={registration}
       accountConnectUrl={accountConnectUrl.toString()}
       serverProfile={serverProfile}
-      panelDomain={panelDomain ?? ""}
     />
   );
 }

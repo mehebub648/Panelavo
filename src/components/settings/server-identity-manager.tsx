@@ -13,11 +13,9 @@ import type { ServerProfile } from "@/server/settings/store";
 export function ServerIdentityManager({
   initialProfile,
   serverIp,
-  address,
 }: {
   initialProfile: ServerProfile;
   serverIp: string;
-  address: string;
 }) {
   const router = useRouter();
   const [value, setValue] = useState(initialProfile);
@@ -29,7 +27,11 @@ export function ServerIdentityManager({
       const response = await fetch("/api/settings/server", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(value),
+        body: JSON.stringify({
+          nickname: value.nickname,
+          expiresOn: value.expiresOn,
+          location: value.location,
+        }),
       });
       const result = await response.json();
       if (!result.success)
@@ -57,7 +59,7 @@ export function ServerIdentityManager({
           <Input
             id="server-nickname"
             maxLength={60}
-            placeholder="Production EU"
+            placeholder={value.cloudLabel || "Production EU"}
             value={value.nickname}
             onChange={(event) =>
               setValue({ ...value, nickname: event.target.value })
@@ -65,8 +67,29 @@ export function ServerIdentityManager({
             className="mt-1.5"
           />
           <p className="mt-1.5 text-xs text-slate-500">
-            Shown in the sidebar and header so you always know which server you
-            are in.
+            Shown in the sidebar so you always know which server you are in.
+            {value.cloudLabel
+              ? ` Leave it empty to use the Panelavo Cloud label, “${value.cloudLabel}”.`
+              : " Leave it empty to use this server's label in Panelavo Cloud."}
+          </p>
+        </div>
+        <div className="sm:col-span-2">
+          <Label htmlFor="server-location">Location</Label>
+          <Input
+            id="server-location"
+            maxLength={120}
+            placeholder={value.cloudLocation || "Frankfurt, Germany"}
+            value={value.location}
+            onChange={(event) =>
+              setValue({ ...value, location: event.target.value })
+            }
+            className="mt-1.5"
+          />
+          <p className="mt-1.5 text-xs text-slate-500">
+            Where the server physically is.
+            {value.cloudLocation
+              ? ` Leave it empty to use Panelavo Cloud's estimate from the IP address, “${value.cloudLocation}”.`
+              : " Leave it empty to use Panelavo Cloud's estimate from the IP address once this server is connected there."}
           </p>
         </div>
         <div className="sm:col-span-2">
@@ -101,12 +124,6 @@ export function ServerIdentityManager({
           <p className="text-sm font-semibold text-slate-700">Server IP</p>
           <p className="mt-1 font-mono text-sm text-slate-600">
             {serverIp || "Unknown"}
-          </p>
-        </div>
-        <div>
-          <p className="text-sm font-semibold text-slate-700">Server address</p>
-          <p className="mt-1 break-all font-mono text-sm text-slate-600">
-            {address || "Unknown"}
           </p>
         </div>
       </CardBody>

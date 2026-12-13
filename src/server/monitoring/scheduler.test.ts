@@ -26,6 +26,9 @@ vi.mock("./store", () => ({
 vi.mock("@/server/settings/store", () => ({
   getServerProfile: vi.fn(async () => ({ nickname: "", expiresOn: "" })),
   claimServerExpiryAlert: vi.fn(async () => true),
+  serverDisplayIdentity: (profile: { nickname: string; cloudLabel?: string }) => ({
+    nickname: profile.nickname || profile.cloudLabel || "",
+  }),
 }));
 vi.mock("./uptime-history", () => ({
   recordUptimeChecks: vi.fn(async () => undefined),
@@ -181,12 +184,15 @@ it("alerts once per stage as the server expiry date approaches", async () => {
   vi.mocked(getServerProfile).mockResolvedValue({
     nickname: "Staging",
     expiresOn: "2026-12-23",
+    location: "",
+    cloudLabel: "Server 2",
+    cloudLocation: "",
   });
   await checkServerExpiry(now);
   expect(claimServerExpiryAlert).toHaveBeenCalledWith("2026-12-23", "critical");
   expect(sendNotification).toHaveBeenCalledWith(
     expect.objectContaining({
-      title: "Server Staging expires in 10 days",
+      title: "Staging expires in 10 days",
       severity: "critical",
       event: "server.expiry.critical",
     }),
@@ -198,6 +204,9 @@ it("alerts once per stage as the server expiry date approaches", async () => {
   vi.mocked(getServerProfile).mockResolvedValue({
     nickname: "",
     expiresOn: "2027-06-01",
+    location: "",
+    cloudLabel: "",
+    cloudLocation: "",
   });
   await checkServerExpiry(now);
   expect(sendNotification).not.toHaveBeenCalled();

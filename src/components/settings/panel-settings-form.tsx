@@ -52,7 +52,6 @@ export function PanelSettingsForm({
   registration,
   accountConnectUrl,
   serverProfile,
-  panelDomain,
 }: {
   baseDomain: string;
   addressMode: "sslip" | "custom";
@@ -68,7 +67,6 @@ export function PanelSettingsForm({
   registration: PublicRegistrationState;
   accountConnectUrl: string;
   serverProfile: ServerProfile;
-  panelDomain: string;
 }) {
   const panelAddress = `panel.${serverIp}.${baseDomain}`;
 
@@ -88,7 +86,6 @@ export function PanelSettingsForm({
         <ServerIdentityManager
           initialProfile={serverProfile}
           serverIp={serverIp}
-          address={panelDomain}
         />
       </CollapsibleCard>
       <CollapsibleCard

@@ -7,6 +7,7 @@ import { trackSchedulerCycle } from "@/server/health/scheduler-progress";
 import {
   claimServerExpiryAlert,
   getServerProfile,
+  serverDisplayIdentity,
 } from "@/server/settings/store";
 import { describeServerExpiry, serverExpiry } from "@/lib/server-expiry";
 import { recordUptimeChecks, type UptimeCheck } from "./uptime-history";
@@ -238,11 +239,13 @@ async function checkHostMaintenance() {
 // (14 days) and expired stages for the configured date; a renewal that moves
 // the date starts over.
 export async function checkServerExpiry(now = Date.now()) {
-  const { expiresOn, nickname } = await getServerProfile();
+  const profile = await getServerProfile();
+  const { expiresOn } = profile;
+  const { nickname } = serverDisplayIdentity(profile);
   const expiry = serverExpiry(expiresOn, now);
   if (!expiry || expiry.level === "ok") return;
   if (!(await claimServerExpiryAlert(expiry.date, expiry.level))) return;
-  const name = nickname ? `Server ${nickname}` : "This server";
+  const name = nickname || "This server";
   await sendNotification({
     title:
       expiry.level === "expired"

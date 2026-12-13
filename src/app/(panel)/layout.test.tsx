@@ -29,9 +29,10 @@ vi.mock("@/server/updates/panel-updater", () => ({
 }));
 vi.mock("@/server/settings/store", () => ({
   getServerProfile: vi.fn(async () => ({ nickname: "Staging" })),
+  serverDisplayIdentity: (profile: { nickname: string }) => profile,
 }));
-vi.mock("@/server/sites/panel-self", () => ({
-  getPanelPublicDomain: () => "panel.example.com",
+vi.mock("@/server/auth/panelavo-account-servers", () => ({
+  refreshCloudServerIdentity: vi.fn(),
 }));
 vi.mock("@/server/network/system-status", () => ({
   getSystemStatus: mocks.status,

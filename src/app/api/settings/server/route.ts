@@ -17,6 +17,14 @@ const schema = z.object({
     .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), {
       message: "Use a single-line nickname.",
     }),
+  location: z
+    .string()
+    .trim()
+    .max(120, "Use at most 120 characters.")
+    .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), {
+      message: "Use a single-line location.",
+    })
+    .default(""),
   expiresOn: z.string().refine((value) => value === "" || isExpiryDate(value), {
     message: "Use a valid expiry date.",
   }),

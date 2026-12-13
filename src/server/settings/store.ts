@@ -12,17 +12,37 @@ type StoredSettings = {
   addressMode?: AddressMode;
   updateRepository?: string;
   security?: Partial<SecuritySettings>;
-  server?: Partial<ServerProfile>;
+  server?: Partial<ServerProfileInput>;
+  /** What Panelavo Cloud last said about this server: its label and IP-estimated location. */
+  cloudServer?: { label?: string | null; region?: string | null };
   /** The expiry alert last sent, so each threshold notifies once per date. */
   serverExpiryAlert?: { expiresOn: string; level: ServerExpiryLevel };
 };
 
 /** How operators tell this server apart from their others. */
-export type ServerProfile = {
+export type ServerProfileInput = {
   nickname: string;
   /** YYYY-MM-DD the server is paid until, or "" when not tracked. */
   expiresOn: string;
+  /** Where the server physically is, typed by an operator; "" uses Cloud's estimate. */
+  location: string;
 };
+
+export type ServerProfile = ServerProfileInput & {
+  /** The server's label in Panelavo Cloud, or "". */
+  cloudLabel: string;
+  /** Panelavo Cloud's IP-based location estimate, or "". */
+  cloudLocation: string;
+};
+
+/** The name and location to show: an operator's own values win over Cloud's. */
+export function serverDisplayIdentity(profile: ServerProfile) {
+  return {
+    nickname: profile.nickname || profile.cloudLabel,
+    location: profile.location || profile.cloudLocation,
+    locationEstimated: !profile.location && Boolean(profile.cloudLocation),
+  };
+}
 
 export type SecuritySettings = {
   sessionLifetimeMinutes: number;
@@ -110,15 +130,36 @@ export async function setUpdateRepository(updateRepository: string) {
 
 export async function getServerProfile(): Promise<ServerProfile> {
   const stored = await store.load();
-  const { nickname, expiresOn } = stored.server ?? {};
+  const { nickname, expiresOn, location } = stored.server ?? {};
+  const text = (value: unknown) => (typeof value === "string" ? value : "");
   return {
-    nickname: typeof nickname === "string" ? nickname : "",
+    nickname: text(nickname),
     expiresOn:
       typeof expiresOn === "string" && isExpiryDate(expiresOn) ? expiresOn : "",
+    location: text(location),
+    cloudLabel: text(stored.cloudServer?.label),
+    cloudLocation: text(stored.cloudServer?.region),
   };
 }
 
-export async function setServerProfile(value: ServerProfile) {
+/** Remembers this server's Cloud label and location; unchanged values are not rewritten. */
+export async function recordCloudServerIdentity(value: {
+  label: string | null;
+  region: string | null;
+}) {
+  await store.mutate((stored) => {
+    const label = value.label?.trim() || null;
+    const region = value.region?.trim() || null;
+    if (
+      (stored.cloudServer?.label ?? null) === label &&
+      (stored.cloudServer?.region ?? null) === region
+    )
+      return;
+    stored.cloudServer = { label, region };
+  });
+}
+
+export async function setServerProfile(value: ServerProfileInput) {
   await store.mutate((stored) => {
     stored.server = { ...stored.server, ...value };
   });

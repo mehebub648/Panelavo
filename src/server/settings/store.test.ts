@@ -5,8 +5,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   getPanelSettings,
   getSecuritySettings,
+  getServerProfile,
   passwordPolicyError,
+  recordCloudServerIdentity,
+  serverDisplayIdentity,
   setAddressSettings,
+  setServerProfile,
 } from "./store";
 
 describe("panel settings defaults", () => {
@@ -55,6 +59,35 @@ describe("panel settings defaults", () => {
     await expect(getPanelSettings()).resolves.toMatchObject({
       addressMode: "custom",
       baseDomain: "example.com",
+    });
+  });
+
+  it("uses the Cloud label and location until an operator sets their own", async () => {
+    await recordCloudServerIdentity({
+      label: "Server 2",
+      region: "Mumbai, Maharashtra, India",
+    });
+    expect(serverDisplayIdentity(await getServerProfile())).toEqual({
+      nickname: "Server 2",
+      location: "Mumbai, Maharashtra, India",
+      locationEstimated: true,
+    });
+    await setServerProfile({
+      nickname: "Staging",
+      expiresOn: "",
+      location: "Mumbai DC 2",
+    });
+    const profile = await getServerProfile();
+    expect(profile.cloudLabel).toBe("Server 2");
+    expect(serverDisplayIdentity(profile)).toEqual({
+      nickname: "Staging",
+      location: "Mumbai DC 2",
+      locationEstimated: false,
+    });
+    await recordCloudServerIdentity({ label: null, region: null });
+    expect(await getServerProfile()).toMatchObject({
+      cloudLabel: "",
+      cloudLocation: "",
     });
   });
 });

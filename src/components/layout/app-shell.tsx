@@ -16,11 +16,7 @@ import {
 import type { CloudPanelUser } from "@/types/cloudpanel";
 import { Brand } from "@/components/brand";
 import { ServerSwitchDropdown } from "./server-switch-dropdown";
-import {
-  ServerIdentityCard,
-  ServerIdentityChip,
-  type ServerIdentity,
-} from "./server-identity";
+import { ServerIdentityCard, type ServerIdentity } from "./server-identity";
 import { CommandPalette } from "./command-palette";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -252,7 +248,6 @@ export function AppShell({
             </nav>
           </div>
           <div className="flex items-center gap-1 sm:gap-2">
-            {server && <ServerIdentityChip server={server} />}
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}

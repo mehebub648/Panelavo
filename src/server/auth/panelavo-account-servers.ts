@@ -8,6 +8,7 @@ import {
 import { isMcpCloudInterfaceGrantActive } from "@/server/mcp/oauth";
 import { getPanelPublicDomain } from "@/server/sites/panel-self";
 import { AppError } from "@/server/cloudpanel/errors";
+import { recordCloudServerIdentity } from "@/server/settings/store";
 
 const ENDPOINT = "https://panelavo.cloud/api/account/servers";
 const UUID = z.string().uuid();
@@ -285,14 +286,39 @@ async function fetchAccountServers(
       "The connected server list does not match this Panelavo account.",
       403,
     );
-  return {
-    state: "ready",
-    account: { username: body.username },
-    servers: body.servers.map((server) => ({
-      ...server,
-      current: server.origin === nativeOrigin,
-    })),
-  };
+  const servers = body.servers.map((server) => ({
+    ...server,
+    current: server.origin === nativeOrigin,
+  }));
+  const current = servers.find((server) => server.current);
+  if (current) await rememberCloudIdentity(current.label ?? null, current.region);
+  return { state: "ready", account: { username: body.username }, servers };
+}
+
+async function rememberCloudIdentity(label: string | null, region: string | null) {
+  try {
+    await recordCloudServerIdentity({ label, region });
+  } catch (error) {
+    console.error("Could not save this server's Panelavo Cloud label:", error);
+  }
+}
+
+const REFRESH_MS = 15 * 60_000;
+const refreshedAt: Map<string, number> = ((
+  globalThis as { __panelCloudIdentityRefresh?: Map<string, number> }
+).__panelCloudIdentityRefresh ??= new Map());
+
+/**
+ * Refreshes this server's Cloud label and location in the background, at most
+ * every 15 minutes per user, using the signed-in user's linked account.
+ * Failures are ignored: the last saved values stay on screen.
+ */
+export function refreshCloudServerIdentity(input: AccountServersInput) {
+  if (input.session.record.twoFactorPending) return;
+  const last = refreshedAt.get(input.localUserId) ?? 0;
+  if (Date.now() - last < REFRESH_MS) return;
+  refreshedAt.set(input.localUserId, Date.now());
+  void loadPanelavoAccountServers(input).catch(() => undefined);
 }
 
 export async function updatePanelavoAccountServerLabel(
@@ -374,5 +400,7 @@ export async function updatePanelavoAccountServerLabel(
       "Panelavo Cloud did not confirm the saved label. Refresh and try again.",
       503,
     );
+  const edited = servers.servers.find((server) => server.id === connectionId);
+  if (edited?.current) await rememberCloudIdentity(result.data.label, edited.region);
   return result.data;
 }
