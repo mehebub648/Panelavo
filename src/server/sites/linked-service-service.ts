@@ -182,11 +182,11 @@ export async function listLinkedServicesForActor(
   actor: PanelActor,
   requestedParentDomain: string,
 ) {
-  const {
-    site: parent,
-    sites,
-    client,
-  } = await accessibleSiteForActor(actor, requestedParentDomain);
+  const { site: parent, client } = await accessibleSiteForActor(
+    actor,
+    requestedParentDomain,
+  );
+  const sites = await client.listSites(actor.cloudPanel);
   const parentDomain = parent.domain.toLowerCase();
   const children = await getLinkedServiceMeta(parentDomain);
   const canInspectPorts = canWriteSites(actor.user);
@@ -214,10 +214,11 @@ export async function listProjectPortsForActor(
   actor: PanelActor,
   requestedParentDomain: string,
 ) {
-  const { site, sites, client } = await writableSiteForActor(
+  const { site, client } = await writableSiteForActor(
     actor,
     requestedParentDomain,
   );
+  const sites = await client.listSites(actor.cloudPanel);
   const parentDomain = site.domain.toLowerCase();
   assertParentMeta(await getSiteMeta(parentDomain));
   const [result, allMeta] = await Promise.all([
@@ -325,11 +326,11 @@ export async function createLinkedServiceForActor(
     onPrepared?: (details: LinkedServicePreparedDetails) => void;
   },
 ) {
-  const {
-    site: parent,
-    sites,
-    client,
-  } = await writableSiteForActor(actor, requestedParentDomain);
+  const { site: parent, client } = await writableSiteForActor(
+    actor,
+    requestedParentDomain,
+  );
+  const sites = await client.listSites(actor.cloudPanel);
   const parentDomain = parent.domain.toLowerCase();
   options.onAuthorized?.();
   const input = createLinkedServiceSchema.parse(submitted);
@@ -436,11 +437,11 @@ async function endpointAccess(
   requestedParentDomain: string,
   requestedEndpointDomain: string,
 ) {
-  const {
-    site: parent,
-    sites,
-    client,
-  } = await writableSiteForActor(actor, requestedParentDomain);
+  const { site: parent, client } = await writableSiteForActor(
+    actor,
+    requestedParentDomain,
+  );
+  const sites = await client.listSites(actor.cloudPanel);
   const parentDomain = parent.domain.toLowerCase();
   const endpointDomain = requestedEndpointDomain.toLowerCase();
   const meta = assertEndpointMeta(

@@ -45,10 +45,12 @@ export async function accessibleSiteForActor(
   domain: string,
 ) {
   const client = getCloudPanelClient();
-  const sites = await client.listSites(actor.cloudPanel);
-  const site = findSite(sites, domain);
+  // Live authority for this one website, without loading the whole list.
+  const site = client.getSite
+    ? await client.getSite(actor.cloudPanel, domain)
+    : findSite(await client.listSites(actor.cloudPanel), domain);
   if (!site) throw new AppError("SITE_NOT_FOUND", "Website not found.", 404);
-  return { actor, site, sites, client };
+  return { actor, site, client };
 }
 
 export async function writableSiteForActor(actor: PanelActor, domain: string) {

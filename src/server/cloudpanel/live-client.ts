@@ -832,6 +832,15 @@ const readForRender = cache(
     }),
 );
 
+// The same per-request memo for one website: several checks in one request
+// share one broker read, and any write clears it with the identity reads.
+const readSiteForRender = cache(async (username: string, domain: string) =>
+  scopedRead(`site:${username}:${domain}`, async () => {
+    await checkCloudPanelBroker();
+    return invokeBroker({ action: "site", username, domain });
+  }),
+);
+
 // Bridge actions that cannot change accounts, roles or site assignments. Any
 // other privileged call clears the request's memoized identity reads.
 const IDENTITY_NEUTRAL_ACTIONS = new Set(["site-section"]);
@@ -992,6 +1001,29 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         503,
       );
     return result.sites;
+  }
+
+  async getSite(session: CloudPanelSession, domain: string) {
+    const result = await readSiteForRender(
+      this.sessionUser(session),
+      domain.toLowerCase(),
+    );
+    // A bridge from before this action: search the full list instead.
+    if (!result.ok && result.code === "INVALID_ACTION") {
+      const normalized = domain.toLowerCase();
+      return (
+        (await this.listSites(session)).find(
+          (site) => site.domain.toLowerCase() === normalized,
+        ) ?? null
+      );
+    }
+    if (!result.ok)
+      throw new AppError(
+        "CLOUDPANEL_UNAVAILABLE",
+        "The server could not read this website.",
+        503,
+      );
+    return ((result as { site?: CloudPanelSite | null }).site ?? null) || null;
   }
 
   async listUsers(session: CloudPanelSession) {

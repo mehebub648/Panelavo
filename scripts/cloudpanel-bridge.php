@@ -13116,6 +13116,22 @@ try {
                 : $user->getSites()->toArray();
             respond(['ok' => true, 'sites' => array_map('publicSite', $sites)]);
 
+        // One website the user may open, with the same authority as 'sites':
+        // authorizing a single-site request no longer loads every website and
+        // its settings. A site the user cannot see answers like a missing one.
+        case 'site':
+            $domain = strtolower(trim((string) ($input['domain'] ?? '')));
+            if ($domain === '' || strlen($domain) > 253) respond(['ok' => true, 'site' => null]);
+            $found = null;
+            if (in_array($user->getRole(), [User::ROLE_ADMIN, User::ROLE_SITE_MANAGER], true)) {
+                $found = $manager->getRepository(Site::class)->findOneBy(['domainName' => $domain]);
+            } else {
+                foreach ($user->getSites() as $assigned) {
+                    if (strtolower((string) $assigned->getDomainName()) === $domain) { $found = $assigned; break; }
+                }
+            }
+            respond(['ok' => true, 'site' => $found instanceof Site ? publicSite($found) : null]);
+
         case 'users':
             if ($user->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);
             respond(['ok' => true, 'data' => ['users' => array_map('publicUser', $manager->getRepository(User::class)->findBy([], ['userName' => 'ASC']))]]);

@@ -463,6 +463,14 @@ export interface CloudPanelClient {
   }): Promise<CloudPanelLoginResult>;
   getCurrentUser(session: CloudPanelSession): Promise<CloudPanelUser>;
   listSites(session: CloudPanelSession): Promise<CloudPanelSite[]>;
+  /**
+   * One website the session may open, or null. Same authority as listSites;
+   * callers without it fall back to searching listSites.
+   */
+  getSite?(
+    session: CloudPanelSession,
+    domain: string,
+  ): Promise<CloudPanelSite | null>;
   listUsers(session: CloudPanelSession): Promise<CloudPanelUser[]>;
   manageUser(
     session: CloudPanelSession,

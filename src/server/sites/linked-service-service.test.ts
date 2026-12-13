@@ -66,6 +66,8 @@ const actor: PanelActor = {
 };
 
 const client = {
+  // Site access now authorizes one website; port checks load the list.
+  listSites: vi.fn(),
   createSite: mocks.createSite,
   assignSite: mocks.assignSite,
   deleteSite: mocks.deleteSite,
@@ -92,6 +94,7 @@ describe("actor-aware linked services", () => {
     };
     mocks.accessibleSiteForActor.mockResolvedValue(access);
     mocks.writableSiteForActor.mockResolvedValue(access);
+    client.listSites.mockResolvedValue(access.sites);
     mocks.getBaseDomain.mockResolvedValue("sslip.io");
     mocks.getLinkedServiceMeta.mockResolvedValue({});
     mocks.getSiteMeta.mockResolvedValue(null);
@@ -319,9 +322,11 @@ describe("actor-aware linked services", () => {
     };
     mocks.writableSiteForActor.mockResolvedValue({
       site: { id: "parent-1", domain: "parent.example.test" },
-      sites: [{ id: "parent-1", domain: "parent.example.test", appPort: 22001 }],
       client,
     });
+    client.listSites.mockResolvedValue([
+      { id: "parent-1", domain: "parent.example.test", appPort: 22001 },
+    ]);
     mocks.getSiteMeta.mockResolvedValue(pendingMeta);
     mocks.getAllSiteMeta.mockResolvedValue({
       "parent.example.test": {
