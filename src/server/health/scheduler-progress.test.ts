@@ -93,3 +93,31 @@ describe("scheduler progress", () => {
     ).toMatchObject({ status: "stale" });
   });
 });
+
+describe("scheduler progress persistence", () => {
+  it("rewrites the file only for changes that matter after a restart", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "panelavo-progress-io-"));
+    process.env.PANEL_DATA_DIR = directory;
+    const file = join(directory, "scheduler-progress.json");
+    try {
+      await trackSchedulerCycle("database-gateway", async () => undefined);
+      const first = await readFile(file, "utf8");
+      expect(first).toContain("database-gateway");
+      expect(first).not.toContain("runningSince");
+
+      // A second healthy cycle inside the flush window stays in memory.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await trackSchedulerCycle("database-gateway", async () => undefined);
+      expect(await readFile(file, "utf8")).toBe(first);
+
+      // A failure is written at once.
+      await trackSchedulerCycle("database-gateway", async () => {
+        throw new Error("down");
+      }).catch(() => undefined);
+      expect(await readFile(file, "utf8")).toContain("lastFailureAt");
+    } finally {
+      delete process.env.PANEL_DATA_DIR;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
