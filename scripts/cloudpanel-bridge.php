@@ -11595,15 +11595,19 @@ function vpnGlobalIpv6(string $address): bool
         && $lower !== '::1';
 }
 
+// The VPN page asks for status every minute. When the default route already
+// leaves from a global address, that is the public address: answer without an
+// outside lookup. Only a server behind NAT asks a public echo service.
 function vpnPublicIpv4(string $fallback): string
 {
+    if (vpnGlobalIpv4($fallback)) return $fallback;
     $curl = vpnExecutable(['/usr/bin/curl', '/bin/curl']);
     if ($curl) {
         $result = vpnCommand([$curl, '-4', '-fsS', '--max-time', '5', 'https://api.ipify.org'], 7);
         $address = trim($result['stdout']);
         if (vpnGlobalIpv4($address)) return $address;
     }
-    return vpnGlobalIpv4($fallback) ? $fallback : '';
+    return '';
 }
 
 function vpnGlobalIpv4(string $address): bool

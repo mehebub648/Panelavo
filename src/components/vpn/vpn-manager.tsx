@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -30,6 +30,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { usePolling } from "@/lib/use-polling";
 import type {
   VpnManageInput,
   VpnManageResult,
@@ -161,12 +162,9 @@ export function VpnManager({
     }
   }
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void refresh(true);
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+  // Each refresh runs the root VPN status and preflight checks; once a minute
+  // keeps device handshakes current without running them twice as often.
+  usePolling(() => refresh(true), true, { intervalMs: 60_000 });
 
   function requestInstall() {
     const port = Number(listenPort);
