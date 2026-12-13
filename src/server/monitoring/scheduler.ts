@@ -4,6 +4,11 @@ import { sendNotification } from "@/server/notifications/send";
 import { getUpdateState } from "@/server/updates/panel-updater";
 import { getHostMaintenanceStatus } from "@/server/cloudpanel/live-client";
 import { trackSchedulerCycle } from "@/server/health/scheduler-progress";
+import {
+  claimServerExpiryAlert,
+  getServerProfile,
+} from "@/server/settings/store";
+import { describeServerExpiry, serverExpiry } from "@/lib/server-expiry";
 import { recordUptimeChecks, type UptimeCheck } from "./uptime-history";
 import {
   claimDueUptime,
@@ -229,6 +234,26 @@ async function checkHostMaintenance() {
   }
 }
 
+// Notifies once as the server enters each of the warning (60 days), critical
+// (14 days) and expired stages for the configured date; a renewal that moves
+// the date starts over.
+export async function checkServerExpiry(now = Date.now()) {
+  const { expiresOn, nickname } = await getServerProfile();
+  const expiry = serverExpiry(expiresOn, now);
+  if (!expiry || expiry.level === "ok") return;
+  if (!(await claimServerExpiryAlert(expiry.date, expiry.level))) return;
+  const name = nickname ? `Server ${nickname}` : "This server";
+  await sendNotification({
+    title:
+      expiry.level === "expired"
+        ? `${name} has expired`
+        : `${name} expires in ${expiry.days} day${expiry.days === 1 ? "" : "s"}`,
+    message: `${describeServerExpiry(expiry)} (expiry date ${expiry.date}). Renew it, then update the date in Panel settings → Server identity.`,
+    severity: expiry.level === "warning" ? "warning" : "critical",
+    event: `server.expiry.${expiry.level}`,
+  });
+}
+
 export async function runMonitoringScheduler() {
   if (state.running) return;
   state.running = true;
@@ -238,6 +263,7 @@ export async function runMonitoringScheduler() {
       const checks = await Promise.allSettled([
         checkUpdates(),
         checkHostMaintenance(),
+        checkServerExpiry(),
       ]);
       if (checks.some((result) => result.status === "rejected"))
         throw new Error("One or more monitoring checks failed.");

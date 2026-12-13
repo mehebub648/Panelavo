@@ -69,6 +69,34 @@ export function ServerIdentityManager({
             are in.
           </p>
         </div>
+        <div className="sm:col-span-2">
+          <Label htmlFor="server-expiry">Server expiry date</Label>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            <Input
+              id="server-expiry"
+              type="date"
+              value={value.expiresOn}
+              onChange={(event) =>
+                setValue({ ...value, expiresOn: event.target.value })
+              }
+              className="w-auto"
+            />
+            {value.expiresOn ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setValue({ ...value, expiresOn: "" })}
+              >
+                Clear
+              </Button>
+            ) : null}
+          </div>
+          <p className="mt-1.5 text-xs text-slate-500">
+            The last day this server is paid for. The dashboard counts down to
+            it, warns in the last 60 days and alerts in the last 14. Move it
+            when you renew.
+          </p>
+        </div>
         <div>
           <p className="text-sm font-semibold text-slate-700">Server IP</p>
           <p className="mt-1 font-mono text-sm text-slate-600">

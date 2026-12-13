@@ -1,4 +1,8 @@
 import { jsonStore } from "@/server/storage/json-store";
+import {
+  isExpiryDate,
+  type ServerExpiryLevel,
+} from "@/lib/server-expiry";
 
 // Panel-wide settings. Environment values seed fresh/manual deployments;
 // persisted values remain authoritative after an operator changes them.
@@ -9,11 +13,15 @@ type StoredSettings = {
   updateRepository?: string;
   security?: Partial<SecuritySettings>;
   server?: Partial<ServerProfile>;
+  /** The expiry alert last sent, so each threshold notifies once per date. */
+  serverExpiryAlert?: { expiresOn: string; level: ServerExpiryLevel };
 };
 
 /** How operators tell this server apart from their others. */
 export type ServerProfile = {
   nickname: string;
+  /** YYYY-MM-DD the server is paid until, or "" when not tracked. */
+  expiresOn: string;
 };
 
 export type SecuritySettings = {
@@ -102,8 +110,12 @@ export async function setUpdateRepository(updateRepository: string) {
 
 export async function getServerProfile(): Promise<ServerProfile> {
   const stored = await store.load();
-  const nickname = stored.server?.nickname;
-  return { nickname: typeof nickname === "string" ? nickname : "" };
+  const { nickname, expiresOn } = stored.server ?? {};
+  return {
+    nickname: typeof nickname === "string" ? nickname : "",
+    expiresOn:
+      typeof expiresOn === "string" && isExpiryDate(expiresOn) ? expiresOn : "",
+  };
 }
 
 export async function setServerProfile(value: ServerProfile) {
@@ -111,6 +123,29 @@ export async function setServerProfile(value: ServerProfile) {
     stored.server = { ...stored.server, ...value };
   });
   return getServerProfile();
+}
+
+/**
+ * Records `level` as alerted for the current expiry date and reports whether
+ * it is new, so the scheduler notifies once per threshold and renewal.
+ */
+export async function claimServerExpiryAlert(
+  expiresOn: string,
+  level: ServerExpiryLevel,
+) {
+  const order: ServerExpiryLevel[] = ["ok", "warning", "critical", "expired"];
+  let fresh = false;
+  await store.mutate((stored) => {
+    const previous =
+      stored.serverExpiryAlert?.expiresOn === expiresOn
+        ? stored.serverExpiryAlert.level
+        : "ok";
+    if (order.indexOf(level) > order.indexOf(previous)) {
+      stored.serverExpiryAlert = { expiresOn, level };
+      fresh = true;
+    }
+  });
+  return fresh;
 }
 
 export async function getSecuritySettings(): Promise<SecuritySettings> {

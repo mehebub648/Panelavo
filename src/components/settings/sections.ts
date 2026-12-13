@@ -18,7 +18,8 @@ export const settingsSections = {
   server: {
     icon: Server,
     title: "Server identity",
-    description: "A nickname that tells this server apart from your others.",
+    description:
+      "A nickname that tells this server apart from your others, and when it expires.",
   },
   cloud: {
     icon: Cloud,

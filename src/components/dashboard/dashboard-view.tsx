@@ -1,5 +1,19 @@
 import Link from "next/link";
-import { Activity, BellRing, CircleCheck, Globe2, Plus } from "lucide-react";
+import {
+  Activity,
+  BellRing,
+  CalendarClock,
+  CircleCheck,
+  Globe2,
+  Plus,
+} from "lucide-react";
+import { Badge, type BadgeTone } from "@/components/ui/badge";
+import {
+  describeServerExpiry,
+  serverExpiry,
+  type ServerExpiry,
+  type ServerExpiryLevel,
+} from "@/lib/server-expiry";
 import { IssueList } from "@/components/dashboard/issue-list";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
@@ -15,6 +29,16 @@ export type DashboardServer = {
   point?: ResourceHistoryPoint;
   /** Alert thresholds, in percent. */
   limits: { cpu: number; memory: number; disk: number };
+  /** YYYY-MM-DD the server is paid until, or "" when not tracked. */
+  expiresOn?: string;
+  canEditExpiry?: boolean;
+};
+
+const EXPIRY_TONES: Record<ServerExpiryLevel, [BadgeTone, string]> = {
+  ok: ["success", "Active"],
+  warning: ["warning", "Renew soon"],
+  critical: ["danger", "Renew now"],
+  expired: ["danger", "Expired"],
 };
 
 const cardLink =
@@ -36,6 +60,7 @@ export function DashboardView({
 }) {
   const issues = summary?.issues ?? [];
   const unmonitored = summary ? summary.sites - summary.monitored : 0;
+  const expiry = server ? serverExpiry(server.expiresOn, now) : null;
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
       <PageHeader
@@ -52,6 +77,9 @@ export function DashboardView({
           ) : undefined
         }
       />
+      {expiry && expiry.level !== "ok" ? (
+        <ExpiryBanner expiry={expiry} />
+      ) : null}
       <div className="grid items-start gap-5 lg:grid-cols-3">
         <Card className="overflow-hidden lg:col-span-2">
           <CardHeader
@@ -113,10 +141,107 @@ export function DashboardView({
               ) : null}
             </CardBody>
           </Card>
+          {server ? (
+            <ExpiryCard
+              expiry={expiry}
+              canEdit={Boolean(server.canEditExpiry)}
+            />
+          ) : null}
           {server ? <ServerCard server={server} now={now} /> : null}
         </div>
       </div>
     </div>
+  );
+}
+
+const dateFormat = new Intl.DateTimeFormat("en", {
+  dateStyle: "medium",
+  timeZone: "UTC",
+});
+
+function expiryDate(expiry: ServerExpiry) {
+  return dateFormat.format(new Date(`${expiry.date}T00:00:00Z`));
+}
+
+function ExpiryBanner({ expiry }: { expiry: ServerExpiry }) {
+  const warning = expiry.level === "warning";
+  return (
+    <div
+      role={warning ? "status" : "alert"}
+      className={cn(
+        "flex items-start gap-3 rounded-2xl border p-4 text-sm",
+        warning
+          ? "border-amber-200 bg-amber-50 text-amber-900"
+          : "border-red-200 bg-red-50 text-red-800",
+      )}
+    >
+      <CalendarClock className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+      <p>
+        <span className="font-semibold">
+          {expiry.level === "expired"
+            ? "This server has expired."
+            : `This server expires in ${expiry.days} day${expiry.days === 1 ? "" : "s"}.`}
+        </span>{" "}
+        Expiry date {expiryDate(expiry)}. Renew it, then update the date in
+        Settings.
+      </p>
+    </div>
+  );
+}
+
+function ExpiryCard({
+  expiry,
+  canEdit,
+}: {
+  expiry: ServerExpiry | null;
+  canEdit: boolean;
+}) {
+  const [tone, label] = expiry ? EXPIRY_TONES[expiry.level] : [];
+  return (
+    <Card className="overflow-hidden">
+      <CardHeader
+        icon={CalendarClock}
+        title="Server expiry"
+        actions={
+          canEdit ? (
+            <Link href="/settings#server-identity" className={cardLink}>
+              {expiry ? "Renew date" : "Set date"}
+            </Link>
+          ) : undefined
+        }
+      />
+      <CardBody>
+        {expiry ? (
+          <div className="flex items-end justify-between gap-3">
+            <div>
+              <p
+                className={cn(
+                  "text-2xl font-bold tabular-nums",
+                  expiry.level === "ok"
+                    ? "text-ink"
+                    : expiry.level === "warning"
+                      ? "text-amber-700"
+                      : "text-red-600",
+                )}
+              >
+                {describeServerExpiry(expiry)}
+              </p>
+              <p className="mt-1 text-sm text-slate-500">
+                Expiry date {expiryDate(expiry)}
+              </p>
+            </div>
+            <Badge tone={tone}>{label}</Badge>
+          </div>
+        ) : (
+          <p className="text-sm text-slate-500">
+            No expiry date is set.{" "}
+            {canEdit
+              ? "Add the date this server is paid until to get a countdown and renewal alerts."
+              : "A Super Admin can add it in Settings."}
+          </p>
+        )}
+      </CardBody>
+    </Card>
   );
 }
 

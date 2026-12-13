@@ -7,6 +7,7 @@ import { fail, ok } from "@/server/http";
 import { audit } from "@/server/security/log";
 import { assertWriteRequest } from "@/server/security/request";
 import { getServerProfile, setServerProfile } from "@/server/settings/store";
+import { isExpiryDate } from "@/lib/server-expiry";
 
 const schema = z.object({
   nickname: z
@@ -16,6 +17,9 @@ const schema = z.object({
     .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), {
       message: "Use a single-line nickname.",
     }),
+  expiresOn: z.string().refine((value) => value === "" || isExpiryDate(value), {
+    message: "Use a valid expiry date.",
+  }),
 });
 
 async function requireSuperAdmin() {

@@ -320,7 +320,7 @@ Restore remains deliberately honest: it overwrites files in place rather than re
 
 ### Notifications
 
-Every page shows which server you are in: the sidebar names the **server nickname**, **server IP** and **server address** (the panel hostname), and wide screens repeat the nickname and IP in the header. Super Admins set the nickname in **Panel settings → Server identity**; it is stored in `.data/panel-settings.json`.
+Every page shows which server you are in: the sidebar names the **server nickname**, **server IP** and **server address** (the panel hostname), and wide screens repeat the nickname and IP in the header. Super Admins set the nickname and the **server expiry date** (the last day the server is paid for) in **Panel settings → Server identity**; both are stored in `.data/panel-settings.json`. Managers and Super Admins see a countdown on the Dashboard: it turns amber with a banner in the last 60 days, red with an alert in the last 14 days and after expiry, and the monitoring scheduler sends one email/webhook notification as each stage begins (topic "Server expiry date approaching"). Moving the date on renewal resets the countdown and its alerts.
 
 Super Admins can configure panel-wide SMTP email and a generic HTTPS webhook from Settings. Webhook payloads include generic fields plus Slack-compatible `text` and Discord-compatible `content`. SMTP passwords and webhook URLs are stored in the AES-256-GCM encrypted `.data/notification-settings.enc` store; saved passwords are never returned to the browser. The Settings card can send a live test before monitoring rules are enabled.
 

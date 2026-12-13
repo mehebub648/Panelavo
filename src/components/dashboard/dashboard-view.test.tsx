@@ -86,4 +86,42 @@ describe("dashboard", () => {
       "could not be loaded from CloudPanel",
     );
   });
+
+  it("counts down to the server expiry date and alerts in the last 14 days", () => {
+    const view = (expiresOn: string) =>
+      render(
+        <DashboardView
+          now={NOW}
+          canCreateSites={false}
+          summary={{ sites: 0, monitored: 0, down: 0, issues: [] }}
+          server={{
+            limits: { cpu: 90, memory: 90, disk: 75 },
+            expiresOn,
+            canEditExpiry: true,
+          }}
+        />,
+      );
+    view("2027-03-11");
+    expect(screen.getByText("90 days left")).toBeVisible();
+    expect(screen.getByText("Active")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    cleanup();
+    view("2027-01-20");
+    expect(screen.getByText("Renew soon")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "This server expires in 40 days.",
+    );
+    cleanup();
+    view("2026-12-20");
+    expect(screen.getByText("Renew now")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "This server expires in 9 days.",
+    );
+    cleanup();
+    view("");
+    expect(screen.getByRole("link", { name: "Set date" })).toHaveAttribute(
+      "href",
+      "/settings#server-identity",
+    );
+  });
 });
