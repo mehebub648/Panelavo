@@ -35,7 +35,10 @@ let version = 'unknown'; try { version = JSON.parse(fs.readFileSync(process.env.
 const next = { ...old, status: process.env.STATUS, currentVersion: version, repository: process.env.REPOSITORY, branch: process.env.BRANCH, logFile: process.env.APP_ROOT + '/.data/update.log' };
 if (process.env.ERROR_TEXT) next.error = process.env.ERROR_TEXT; else delete next.error;
 if (process.env.STATUS === 'updating') {
-  next.startedAt ||= new Date().toISOString();
+  // Keep the time only when the panel just queued this run: it identifies the
+  // run by it. A run started by hand must not inherit an old run's time, or
+  // the panel's one-hour stall check marks it failed at once.
+  if (old.status !== 'queued' || !old.startedAt) next.startedAt = new Date().toISOString();
   delete next.completedAt; delete next.recoveryStatus; delete next.recoveryError;
 }
 if (process.env.STATUS === 'complete' || process.env.STATUS === 'failed') next.completedAt = new Date().toISOString();
