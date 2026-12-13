@@ -132,11 +132,25 @@ async function recordAttempt(name: SchedulerName, now: Date) {
   );
 }
 
+/**
+ * An outcome's time, kept strictly after the opposite outcome's: the failing
+ * state compares the two, and a failure in the same millisecond as the last
+ * success would otherwise read as healthy and skip its immediate save.
+ */
+function after(other: string | undefined, now: Date) {
+  const previous = Date.parse(other ?? "");
+  return new Date(
+    Number.isFinite(previous) && previous >= now.getTime()
+      ? previous + 1
+      : now.getTime(),
+  ).toISOString();
+}
+
 async function recordSuccess(name: SchedulerName, now: Date) {
   await mutate(
     name,
     (record) => {
-      record.lastSuccessAt = now.toISOString();
+      record.lastSuccessAt = after(record.lastFailureAt, now);
       delete record.runningSince;
     },
     { persist: true },
@@ -147,7 +161,7 @@ async function recordFailure(name: SchedulerName, now: Date) {
   await mutate(
     name,
     (record) => {
-      record.lastFailureAt = now.toISOString();
+      record.lastFailureAt = after(record.lastSuccessAt, now);
       delete record.runningSince;
     },
     { persist: true },

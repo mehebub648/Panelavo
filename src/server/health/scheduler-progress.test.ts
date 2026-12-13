@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getSchedulerProgress,
   trackSchedulerCycle,
@@ -115,7 +115,38 @@ describe("scheduler progress persistence", () => {
         throw new Error("down");
       }).catch(() => undefined);
       expect(await readFile(file, "utf8")).toContain("lastFailureAt");
+      expect(
+        (await getSchedulerProgress()).find(
+          (item) => item.name === "database-gateway",
+        ),
+      ).toMatchObject({ status: "failed" });
     } finally {
+      delete process.env.PANEL_DATA_DIR;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("scheduler outcomes in the same millisecond", () => {
+  it("still records a failure right after a success", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "panelavo-progress-ms-"));
+    process.env.PANEL_DATA_DIR = directory;
+    vi.useFakeTimers({ now: Date.parse("2026-12-14T00:00:00.000Z") });
+    try {
+      await trackSchedulerCycle("storage-hygiene", async () => undefined);
+      await trackSchedulerCycle("storage-hygiene", async () => {
+        throw new Error("down");
+      }).catch(() => undefined);
+      expect(
+        await readFile(join(directory, "scheduler-progress.json"), "utf8"),
+      ).toContain("lastFailureAt");
+      expect(
+        (await getSchedulerProgress()).find(
+          (item) => item.name === "storage-hygiene",
+        ),
+      ).toMatchObject({ status: "failed" });
+    } finally {
+      vi.useRealTimers();
       delete process.env.PANEL_DATA_DIR;
       await rm(directory, { recursive: true, force: true });
     }
