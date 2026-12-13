@@ -16,8 +16,15 @@ const ECHO_SERVICES = [
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 
-let pending: Promise<string | null> | undefined;
-let cache: { ip: string; at: number } | null = null;
+// Shared by both Next.js module copies so the lookup runs once per day.
+const ipState = ((
+  globalThis as typeof globalThis & {
+    __panelServerIp?: {
+      pending?: Promise<string | null>;
+      cache: { ip: string; at: number } | null;
+    };
+  }
+).__panelServerIp ??= { cache: null });
 
 function fromInterfaces(): string | null {
   for (const addresses of Object.values(networkInterfaces())) {
@@ -51,16 +58,17 @@ export async function getServerPublicIp(fallback?: string): Promise<string> {
   const override = process.env.SERVER_PUBLIC_IP?.trim();
   if (override) return override;
 
-  if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.ip;
+  if (ipState.cache && Date.now() - ipState.cache.at < CACHE_TTL_MS)
+    return ipState.cache.ip;
 
-  pending ??= fromEcho()
+  ipState.pending ??= fromEcho()
     .then((ip) => ip ?? fromInterfaces())
     .finally(() => {
-      pending = undefined;
+      ipState.pending = undefined;
     });
-  const detected = await pending;
+  const detected = await ipState.pending;
   if (detected) {
-    cache = { ip: detected, at: Date.now() };
+    ipState.cache = { ip: detected, at: Date.now() };
     return detected;
   }
   return fallback?.trim() || "";

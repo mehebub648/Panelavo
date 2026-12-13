@@ -40,9 +40,9 @@ describe("site section navigation", () => {
       "Overview",
       "Deploy",
       "Files",
+      "Terminal",
       "Data",
       "Domains",
-      "Access",
       "Advanced",
     ]);
     const deploy = within(groups).getByRole("link", { name: "Deploy" });
@@ -102,7 +102,7 @@ describe("site section navigation", () => {
     const groups = screen.getByRole("navigation", {
       name: "service.example.test tools",
     });
-    expect(linkText(groups)).toEqual(["Overview", "Domains", "Access"]);
+    expect(linkText(groups)).toEqual(["Overview", "Domains", "Advanced"]);
     expect(screen.getByRole("link", { name: "SSH/FTP" })).toHaveAttribute(
       "aria-current",
       "page",

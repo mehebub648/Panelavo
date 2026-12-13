@@ -4814,6 +4814,24 @@ function portRepairCapability(
 // lockfiles, runtimes, managers, and the Compose capability. The same
 // snapshot backs the preflight response and every execution precondition, so
 // what the UI shows and what the server enforces can never drift apart.
+// Any pm2 command starts the user's PM2 daemon when none runs, and that daemon
+// never exits. Reading a process list must not leave one behind for a website
+// with no PM2 apps, so look for the daemon in /proc (root reads only /proc,
+// never a path in the site home) and skip pm2 when it is not running: then
+// the user has no PM2 processes.
+function sitePm2DaemonRunning(Site $site): bool
+{
+    $account = function_exists('posix_getpwnam') ? posix_getpwnam((string) $site->getUser()) : false;
+    $uid = is_array($account) ? (int) ($account['uid'] ?? -1) : -1;
+    if ($uid < 1) return false;
+    foreach (glob('/proc/[0-9]*') ?: [] as $directory) {
+        if (@fileowner($directory) !== $uid) continue;
+        $title = (string) @file_get_contents($directory . '/cmdline');
+        if (str_starts_with($title, 'PM2 v') && str_contains($title, 'God Daemon')) return true;
+    }
+    return false;
+}
+
 function operationsState(Site $site, User $user): array
 {
     $root = siteRootPath($site);
@@ -4845,12 +4863,15 @@ function operationsState(Site $site, User $user): array
         $tools[$id] = ['id' => $id, 'label' => $label, 'available' => $path !== null];
     }
     $pm2ProcessNames = [];
-    if ($ecosystem === null && $composeFile === null && !empty($package['scripts']['start']) && $tools['pm2']['available'] && is_dir($root)) {
+    $pm2List = null;
+    $pm2Running = $tools['pm2']['available'] && sitePm2DaemonRunning($site);
+    if ($ecosystem === null && $composeFile === null && !empty($package['scripts']['start']) && $pm2Running && is_dir($root)) {
         $processResult = runSiteCommand($site, ['pm2', 'jlist'], 20);
         preg_match('/(\[(?:\{.*\}|\s*)\])\s*$/s', $processResult['stdout'], $processMatch);
         $processList = isset($processMatch[1]) ? json_decode($processMatch[1], true) : null;
         if ($processResult['code'] !== 0 || !is_array($processList)) respond(['ok' => false, 'code' => 'ACTION_UNAVAILABLE', 'message' => 'The application process list could not be read. Check PM2 before deploying.']);
         $pm2ProcessNames = array_values(array_filter(array_column($processList, 'name'), 'is_string'));
+        $pm2List = $processList;
     }
     $nodeBin = nodeBinPath($home);
     if ($nodeBin && preg_match('#/node/v?([0-9.]+)/bin$#', $nodeBin, $match)) $tools['node']['version'] = $match[1];
@@ -4913,6 +4934,8 @@ function operationsState(Site $site, User $user): array
         'venvPython' => $venvPython,
         'composeProject' => is_array($compose) ? ($compose['_projectName'] ?? null) : null,
         'pm2Available' => $tools['pm2']['available'],
+        'pm2Running' => $pm2Running,
+        '_pm2List' => $pm2List,
         'dockerAvailable' => $tools['docker']['available'],
     ];
 }
@@ -4948,10 +4971,13 @@ function actionsSection(Site $site, User $user): array
     if (empty($state['hasCompose']) && !empty($state['expectedPort']) && array_key_exists('PORT', $configuredEnv)) $configuredEnv['PORT'] = (string) $state['expectedPort'];
 
     $processes = [];
-    if ($state['pm2Available'] && is_dir($state['path'])) {
-        $pm2 = runSiteCommand($site, ['pm2', 'jlist'], 20);
-        $start = strpos($pm2['stdout'], '[');
-        $list = $start === false ? null : json_decode(substr($pm2['stdout'], $start), true);
+    if (!empty($state['pm2Running']) && is_dir($state['path'])) {
+        $list = $state['_pm2List'];
+        if (!is_array($list)) {
+            $pm2 = runSiteCommand($site, ['pm2', 'jlist'], 20);
+            $start = strpos($pm2['stdout'], '[');
+            $list = $start === false ? null : json_decode(substr($pm2['stdout'], $start), true);
+        }
         foreach (is_array($list) ? $list : [] as $proc) {
             if (!is_array($proc)) continue;
             $env = is_array($proc['pm2_env'] ?? null) ? $proc['pm2_env'] : [];
@@ -5044,7 +5070,7 @@ function actionsSection(Site $site, User $user): array
         'checkedAt' => gmdate(DATE_ATOM),
     ];
     if (is_array($state['compose'] ?? null)) $state['migration'] = migrationStatus($site, $state['compose']);
-    unset($state['ecosystemFile'], $state['venvPython'], $state['composeProject'], $state['_rootlessEnv']);
+    unset($state['ecosystemFile'], $state['venvPython'], $state['composeProject'], $state['_rootlessEnv'], $state['_pm2List']);
     if (is_array($state['compose'] ?? null)) unset($state['compose']['_runtimeConfig'], $state['compose']['_resolvedConfig'], $state['compose']['_socketBinding'], $state['compose']['_projectName'], $state['compose']['_configDigest']);
     return $state + ['pm2' => $processes, 'runtime' => $runtime];
 }
@@ -6762,6 +6788,15 @@ function readMeminfo(): array
 // header percentage and the per-user rows are the same quantity and add up.
 // ps's %cpu is a per-process LIFETIME average, which made idle machines show
 // busy users — never use it for "current" CPU.
+//
+// Each scan stores its tick readings (root-owned, in /var/lib/panelavo), so the
+// next scan within five minutes measures the window since then (an average over
+// the page's one-minute refresh) instead of sleeping 500 ms for a second pass.
+function sampleCpuStateFile(): string
+{
+    return '/var/lib/panelavo/resource-cpu.json';
+}
+
 function sampleCpu(): array
 {
     $readStat = function (): ?array {
@@ -6788,13 +6823,41 @@ function sampleCpu(): array
         return $ticks;
     };
 
-    $statA = $readStat();
-    $procA = $readProcs();
-    $t0 = microtime(true);
-    usleep(500000);
+    $previous = @json_decode((string) @file_get_contents(sampleCpuStateFile()), true);
+    $now = microtime(true);
+    if (
+        is_array($previous)
+        && is_numeric($previous['at'] ?? null)
+        && $now - (float) $previous['at'] >= 5
+        && $now - (float) $previous['at'] <= 300
+        && is_array($previous['stat'] ?? null)
+        && is_array($previous['procs'] ?? null)
+    ) {
+        $statA = array_map('intval', $previous['stat']);
+        $procA = [];
+        foreach ($previous['procs'] as $pid => $entry) {
+            if (is_array($entry) && count($entry) === 2) $procA[(int) $pid] = [(int) $entry[0], (int) $entry[1]];
+        }
+        $t0 = (float) $previous['at'];
+    } else {
+        $statA = $readStat();
+        $procA = $readProcs();
+        $t0 = microtime(true);
+        usleep(500000);
+    }
     $statB = $readStat();
     $procB = $readProcs();
-    $elapsed = max(0.05, microtime(true) - $t0);
+    $t1 = microtime(true);
+    $elapsed = max(0.05, $t1 - $t0);
+    if ($statB) {
+        $directory = dirname(sampleCpuStateFile());
+        if (!is_dir($directory)) @mkdir($directory, 0711, true);
+        $temporary = sampleCpuStateFile() . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        if (@file_put_contents($temporary, json_encode(['at' => $t1, 'stat' => $statB, 'procs' => $procB]), LOCK_EX) !== false) {
+            @chmod($temporary, 0600);
+            @rename($temporary, sampleCpuStateFile());
+        }
+    }
 
     $usedPercent = 0.0;
     if ($statA && $statB && $statB[0] > $statA[0]) {
@@ -6808,7 +6871,8 @@ function sampleCpu(): array
     $byUid = [];
     $byPid = [];
     foreach ($procB as $pid => [$uid, $t]) {
-        if (!isset($procA[$pid])) continue;
+        // A PID reused by another user since the stored reading is not compared.
+        if (!isset($procA[$pid]) || $procA[$pid][0] !== $uid) continue;
         $delta = $t - $procA[$pid][1];
         if ($delta <= 0) continue;
         $percent = $delta / $hertz / $elapsed * 100;
@@ -7028,6 +7092,20 @@ function configureDatabaseGatewayProxy(array $endpoint, string $password): void
     $qDatabase = $pdo->quote($database);
     $qPassword = $pdo->quote(databaseGatewayPasswordHash($password));
     $comment = $pdo->quote('panelavo database endpoint ' . (string) $endpoint['hostname']);
+    // Reconciliation calls this for every endpoint every five minutes. When the
+    // running user and both rules already match, skip the rewrite and the
+    // SAVE ... TO DISK it would cost.
+    // A failed check only means the full rewrite below runs.
+    try {
+        $current = $pdo->query('SELECT COUNT(*) FROM runtime_mysql_users WHERE username = ' . $qUser
+            . ' AND password = ' . $qPassword . ' AND default_schema = ' . $qDatabase
+            . ' AND active = 1 AND use_ssl = 1 AND default_hostgroup = 10 AND schema_locked = 1')->fetchColumn();
+        $rules = $pdo->query('SELECT COUNT(*) FROM runtime_mysql_query_rules WHERE active = 1 AND username = ' . $qUser
+            . ' AND ((rule_id = ' . $allowRule . ' AND proxy_port = ' . $proxyPort . ' AND destination_hostgroup = 10)'
+            . ' OR (rule_id = ' . $denyRule . ' AND proxy_port IS NULL AND error_msg IS NOT NULL))')->fetchColumn();
+        if ((int) $current > 0 && (int) $rules === 2) return;
+    } catch (Throwable) {
+    }
     $pdo->exec('DELETE FROM mysql_users WHERE username = ' . $qUser);
     $pdo->exec("INSERT INTO mysql_users (username,password,active,use_ssl,default_hostgroup,default_schema,schema_locked,transaction_persistent,fast_forward,backend,frontend,max_connections,attributes,comment) VALUES ({$qUser},{$qPassword},1,1,10,{$qDatabase},1,1,0,1,1,20,'',{$comment})");
     $pdo->exec('DELETE FROM mysql_query_rules WHERE rule_id IN (' . $allowRule . ',' . $denyRule . ') OR comment = ' . $comment);
@@ -7088,13 +7166,19 @@ function writeDatabaseGatewayStream(array $endpoint, bool $enabled): void
             . "        access_log /var/log/nginx/panelavo-database-gateway.log panelavo_database;\n"
             . $access
             . "}\n";
+        // Reconciliation rewrites every endpoint every five minutes: an
+        // unchanged file needs no Nginx test or reload.
+        if ($previous === $content) return;
         $temporary = $path . '.tmp-' . bin2hex(random_bytes(4));
         if (file_put_contents($temporary, $content) === false || !rename($temporary, $path)) {
             @unlink($temporary);
             throw new RuntimeException('The database endpoint configuration could not be written.');
         }
         chmod($path, 0644);
-    } else @unlink($path);
+    } else {
+        if ($previous === null) return;
+        @unlink($path);
+    }
     $test = resourceCommand(['/usr/sbin/nginx', '-t'], 15);
     if ($test['code'] !== 0) {
         if ($previous === null) @unlink($path); else file_put_contents($path, $previous);
@@ -7543,7 +7627,7 @@ function manageDatabaseGateway($manager, Site $site, array $operation): array
 function reconcileDatabaseGateway($manager): array
 {
     $state = databaseGatewayState();
-    if (!databaseGatewayReady($state) || !databaseGatewayServiceReady()) return ['ready' => false, 'checkedAt' => gmdate(DATE_ATOM), 'repaired' => 0, 'degraded' => count((array) $state['endpoints'])];
+    if (!databaseGatewayReady($state) || !databaseGatewayServiceReady()) return ['ready' => false, 'checkedAt' => gmdate(DATE_ATOM), 'repaired' => 0, 'degraded' => count((array) $state['endpoints']), 'endpoints' => count((array) $state['endpoints'])];
     $repaired = 0;
     $degraded = 0;
     foreach ((array) $state['endpoints'] as $key => $endpoint) {
@@ -7571,7 +7655,7 @@ function reconcileDatabaseGateway($manager): array
         }
     }
     saveDatabaseGatewayState($state);
-    return ['ready' => $degraded === 0, 'checkedAt' => gmdate(DATE_ATOM), 'repaired' => $repaired, 'degraded' => $degraded];
+    return ['ready' => $degraded === 0, 'checkedAt' => gmdate(DATE_ATOM), 'repaired' => $repaired, 'degraded' => $degraded, 'endpoints' => count((array) $state['endpoints'])];
 }
 
 function resourceDirectoryUsage(array $paths, int $seconds = 240): array
@@ -8093,7 +8177,11 @@ function resourceDiskUsage(array $sites): array
         $priority = array_merge(array_slice($priority, $cursor), array_slice($priority, 0, $cursor));
         $scanRoots = array_values(array_unique(array_merge($priority, $roots)));
         $du = is_executable('/usr/bin/du') ? '/usr/bin/du' : '/bin/du';
-        $scan = resourceCommand(array_merge([$du, '-sb', '--one-file-system', '--'], $scanRoots), 3);
+        // Low CPU and idle I/O priority, like the other directory walks.
+        $prefix = [];
+        if (is_executable('/usr/bin/nice')) array_push($prefix, '/usr/bin/nice', '-n', '15');
+        if (is_executable('/usr/bin/ionice')) array_push($prefix, '/usr/bin/ionice', '-c', '3');
+        $scan = resourceCommand(array_merge($prefix, [$du, '-sb', '--one-file-system', '--'], $scanRoots), 3);
         $completed = 0;
         foreach (preg_split('/\R/', trim($scan['stdout'])) ?: [] as $line) {
             if (preg_match('/^(\d+)\s+(.+)$/', $line, $match)) { $cache['bytes'][$match[2]] = (int) $match[1]; $completed++; }
@@ -11569,15 +11657,19 @@ function vpnGlobalIpv6(string $address): bool
         && $lower !== '::1';
 }
 
+// The VPN page asks for status every minute. When the default route already
+// leaves from a global address, that is the public address: answer without an
+// outside lookup. Only a server behind NAT asks a public echo service.
 function vpnPublicIpv4(string $fallback): string
 {
+    if (vpnGlobalIpv4($fallback)) return $fallback;
     $curl = vpnExecutable(['/usr/bin/curl', '/bin/curl']);
     if ($curl) {
         $result = vpnCommand([$curl, '-4', '-fsS', '--max-time', '5', 'https://api.ipify.org'], 7);
         $address = trim($result['stdout']);
         if (vpnGlobalIpv4($address)) return $address;
     }
-    return vpnGlobalIpv4($fallback) ? $fallback : '';
+    return '';
 }
 
 function vpnGlobalIpv4(string $address): bool
@@ -13023,6 +13115,22 @@ try {
                 ? $manager->getRepository(Site::class)->findBy([], ['domainName' => 'ASC'])
                 : $user->getSites()->toArray();
             respond(['ok' => true, 'sites' => array_map('publicSite', $sites)]);
+
+        // One website the user may open, with the same authority as 'sites':
+        // authorizing a single-site request no longer loads every website and
+        // its settings. A site the user cannot see answers like a missing one.
+        case 'site':
+            $domain = strtolower(trim((string) ($input['domain'] ?? '')));
+            if ($domain === '' || strlen($domain) > 253) respond(['ok' => true, 'site' => null]);
+            $found = null;
+            if (in_array($user->getRole(), [User::ROLE_ADMIN, User::ROLE_SITE_MANAGER], true)) {
+                $found = $manager->getRepository(Site::class)->findOneBy(['domainName' => $domain]);
+            } else {
+                foreach ($user->getSites() as $assigned) {
+                    if (strtolower((string) $assigned->getDomainName()) === $domain) { $found = $assigned; break; }
+                }
+            }
+            respond(['ok' => true, 'site' => $found instanceof Site ? publicSite($found) : null]);
 
         case 'users':
             if ($user->getRole() !== User::ROLE_ADMIN) respond(['ok' => false, 'code' => 'FORBIDDEN']);

@@ -103,6 +103,13 @@ export async function buildPanelavoPluginZip(connection: {
     }),
   );
 
+  return storedZip(files, packageName);
+}
+
+function storedZip(
+  files: { name: string; data: Buffer }[],
+  packageName: string,
+) {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;
@@ -121,4 +128,69 @@ export async function buildPanelavoPluginZip(connection: {
   end.writeUInt32LE(central.length, 12);
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...localParts, central, end]);
+}
+
+const CLAUDE_PACKAGE = "panelavo-claude";
+const CLAUDE_MARKETPLACE = "panelavo-local";
+const CLAUDE_PLUGIN = "panelavo";
+
+/**
+ * Claude Code plugin: a one-plugin local marketplace that reuses the portable
+ * plugin's metadata and skill, and points at this panel's hosted OAuth gateway.
+ * Claude Code registers itself through dynamic client registration; the archive
+ * carries no credentials.
+ */
+export async function buildPanelavoClaudePluginZip(connection: {
+  origin: string;
+  resource: string;
+}) {
+  const source = path.join(process.cwd(), "plugins", "panelavo");
+  const portable = JSON.parse(
+    await readFile(path.join(source, "plugin.json"), "utf8"),
+  ) as {
+    version: string;
+    description: string;
+    author: { name: string };
+    repository?: string;
+    keywords?: string[];
+  };
+  const skill = await readFile(
+    path.join(source, "skills", "panelavo", "SKILL.md"),
+  );
+  const homepage = `${connection.origin}/connect`;
+  const pluginRoot = `plugins/${CLAUDE_PLUGIN}`;
+  const jsonFile = (name: string, value: unknown) => ({
+    name,
+    data: Buffer.from(`${JSON.stringify(value, null, 2)}\n`),
+  });
+  return storedZip(
+    [
+      jsonFile(".claude-plugin/marketplace.json", {
+        name: CLAUDE_MARKETPLACE,
+        owner: { name: portable.author.name },
+        plugins: [
+          {
+            name: CLAUDE_PLUGIN,
+            source: `./${pluginRoot}`,
+            description: portable.description,
+            version: portable.version,
+          },
+        ],
+      }),
+      jsonFile(`${pluginRoot}/.claude-plugin/plugin.json`, {
+        name: CLAUDE_PLUGIN,
+        version: portable.version,
+        description: portable.description,
+        author: portable.author,
+        homepage,
+        ...(portable.repository ? { repository: portable.repository } : {}),
+        ...(portable.keywords ? { keywords: portable.keywords } : {}),
+      }),
+      jsonFile(`${pluginRoot}/.mcp.json`, {
+        mcpServers: { panelavo: { type: "http", url: connection.resource } },
+      }),
+      { name: `${pluginRoot}/skills/panelavo/SKILL.md`, data: skill },
+    ],
+    CLAUDE_PACKAGE,
+  );
 }

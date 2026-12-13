@@ -2088,7 +2088,13 @@ function guidanceFor(
         : "The running application uses older environment values. Restart it after reviewing the saved configuration.",
       section: "env",
     });
-  if (!rootManifest && !raw.structure?.candidates.length)
+  // Plain PHP needs no manifest (PHP runs its files) and a reverse proxy
+  // serves nothing from disk, so "no manifest" is normal for them.
+  if (
+    !rootManifest &&
+    !raw.structure?.candidates.length &&
+    !["php", "reverse-proxy"].includes(type)
+  )
     recommendations.push({
       id: "add-files",
       title: "Add the website files or choose the correct folder",
@@ -2128,6 +2134,7 @@ export function normalizeOperationsData(
   const checks = preflightChecks(normalizedRaw, type);
   const blocked = checks.some((item) => item.blocker);
   const warned = checks.some((item) => item.status === "warning");
+  const plan = planFor(normalizedRaw, type, checks);
   return {
     ...normalizedRaw,
     schemaVersion: 1,
@@ -2146,7 +2153,54 @@ export function normalizeOperationsData(
       checkedAt: raw.checkedAt ?? new Date().toISOString(),
       checks,
     },
-    plan: planFor(normalizedRaw, type, checks),
+    plan,
+    delivery: deliveryFor(normalizedRaw, type, plan),
     groups: actionGroups(normalizedRaw, type),
+  };
+}
+
+// Mirrors the bridge's manageDeployment(): PHP and static websites without a
+// dependency or build manifest, and reverse proxies, have no plan; their
+// deployment is the recovery backup, an optional Git pull and the health check.
+function deliveryFor(
+  raw: RawOperationsData,
+  type: string,
+  plan: DeploymentPlan | undefined,
+): OperationsData["delivery"] {
+  if (plan?.id === "compose" || (!plan && type === "docker"))
+    return {
+      mode: "containers",
+      title: "Runs as containers",
+      detail:
+        "A deployment validates the Compose file, builds and starts its services as the site user, then checks the website responds.",
+    };
+  if (
+    plan?.id === "node" ||
+    plan?.id === "python" ||
+    (!plan && ["nodejs", "python"].includes(type))
+  )
+    return {
+      mode: "process",
+      title: "Runs as an application process",
+      detail:
+        "A deployment installs dependencies, builds when declared, restarts the process and checks it answers on the website port. An app started another way keeps serving until you deploy.",
+    };
+  if (plan)
+    return {
+      mode: "build",
+      title: "Served from its files after a build",
+      detail:
+        "The website server runs the files directly, but this project declares dependencies or a build. A deployment installs them and builds assets in place, then checks the website responds.",
+    };
+  if (type === "reverse-proxy")
+    return {
+      mode: "proxy",
+      title: "Forwards traffic to another server",
+      detail: `Requests go to ${raw.reverseProxyUrl || "the configured upstream"}. There is nothing to build here; deploy the upstream application where it runs. A deployment only checks that the website responds.`,
+    };
+  return {
+    mode: "direct",
+    title: "Served directly from its files",
+    detail: `${type === "static" ? "The web server sends these files" : "PHP runs these files"} as they are, so a change is live as soon as it is saved in Files or pulled from Git. No deployment is needed. Deploying is optional: it takes a recovery backup, pulls Git when you choose latest changes, and checks the website responds.`,
   };
 }

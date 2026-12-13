@@ -118,6 +118,16 @@ function withPanelRoles(inner: CloudPanelClient): CloudPanelClient {
           (site) => !isPanelInfrastructureDomain(site.domain),
         ),
       ),
+    getSite: async (session, domain) => {
+      if (isPanelInfrastructureDomain(domain)) return null;
+      const site = inner.getSite
+        ? await inner.getSite(session, domain)
+        : ((await inner.listSites(session)).find(
+            (candidate) =>
+              candidate.domain.toLowerCase() === domain.toLowerCase(),
+          ) ?? null);
+      return site ? ((await withSiteTypes([site]))[0] ?? null) : null;
+    },
     manageUser: inner.manageUser.bind(inner),
     getSiteCreationOptions: inner.getSiteCreationOptions.bind(inner),
     createSite: async (session, input) => {

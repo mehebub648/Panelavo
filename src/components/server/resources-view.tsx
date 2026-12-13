@@ -2,7 +2,7 @@
 
 import { formatBytes, formatUptime } from "@/lib/format";
 import React from "react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Cpu,
@@ -269,6 +269,22 @@ function StatCard({
   );
 }
 
+// One poll a minute matches the sampler and the server's 55-second snapshot
+// cache; the history limits match the sampler's (24 hours, 30 days).
+const POLL_MS = 60_000;
+const MAX_MINUTE_POINTS = 1_440;
+const MAX_HOURLY_POINTS = 720;
+
+function mergePoints(
+  points: ResourceHistoryPoint[],
+  next: ResourceHistoryPoint[],
+  max: number,
+) {
+  if (!next.length) return points;
+  const first = next[0].t;
+  return [...points.filter((point) => point.t < first), ...next].slice(-max);
+}
+
 export function ResourcesView({
   initialData,
   initialHistory,
@@ -303,11 +319,23 @@ export function ResourcesView({
   const [lastCleanup, setLastCleanup] =
     useState<ServerStorageCleanupResult | null>(null);
 
+  // The newest points this page holds; polls ask only for newer ones.
+  const newest = useRef({ minute: 0, hour: 0 });
+  useEffect(() => {
+    newest.current = {
+      minute: history.at(-1)?.t ?? 0,
+      hour: hourly.at(-1)?.t ?? 0,
+    };
+  }, [history, hourly]);
+
   const refresh = useCallback(
     async (silent = false) => {
       if (!silent) setBusy(true);
       try {
-        const result = await fetch("/api/server/resources", {
+        const { minute, hour } = newest.current;
+        const query =
+          minute || hour ? `?since=${minute}&hourlySince=${hour}` : "";
+        const result = await fetch(`/api/server/resources${query}`, {
           cache: "no-store",
         }).then((r) => r.json());
         if (!result.success)
@@ -315,8 +343,15 @@ export function ResourcesView({
             result.error?.message || "Resources could not be loaded.",
           );
         setData(result.data.resources as ServerResources);
-        setHistory((result.data.history ?? []) as ResourceHistoryPoint[]);
-        setHourly((result.data.hourly ?? []) as ResourceHistoryPoint[]);
+        const nextHistory = (result.data.history ?? []) as ResourceHistoryPoint[];
+        const nextHourly = (result.data.hourly ?? []) as ResourceHistoryPoint[];
+        if (result.data.delta) {
+          setHistory((points) => mergePoints(points, nextHistory, MAX_MINUTE_POINTS));
+          setHourly((points) => mergePoints(points, nextHourly, MAX_HOURLY_POINTS));
+        } else {
+          setHistory(nextHistory);
+          setHourly(nextHourly);
+        }
         setLoaded(true);
         setLoadError("");
       } catch (error) {
@@ -397,7 +432,7 @@ export function ResourcesView({
     if (!loaded) void refresh(true);
     const interval = setInterval(() => {
       if (!document.hidden) void refresh(true);
-    }, 30_000);
+    }, POLL_MS);
     return () => clearInterval(interval);
   }, [loaded, refresh]);
 
@@ -574,58 +609,20 @@ export function ResourcesView({
   );
 
   const active = detail ? metricConfig[detail] : null;
-
-  if (!loaded) {
-    return (
-      <div className="w-full space-y-5">
-        <PageHeader
-          title="Server resources"
-          description="Website usage loads separately so this page stays available while the server is measured."
-        />
-        <section className="grid min-h-56 place-items-center rounded-2xl border border-white/60 bg-white/70 p-8 text-center shadow-card backdrop-blur-md">
-          {loadError ? (
-            <div className="max-w-md">
-              <p className="font-semibold text-slate-700">
-                Resource data is temporarily unavailable.
-              </p>
-              <p className="mt-1 text-sm text-slate-500">{loadError}</p>
-              <Button
-                className="mt-4"
-                onClick={() => void refresh()}
-                disabled={busy}
-              >
-                {busy ? (
-                  <LoaderCircle className="h-4 w-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-4 w-4" />
-                )}{" "}
-                Try again
-              </Button>
-            </div>
-          ) : (
-            <div>
-              <LoaderCircle className="mx-auto h-7 w-7 animate-spin text-panel-600" />
-              <p className="mt-3 font-semibold text-slate-700">
-                Measuring website usage…
-              </p>
-              <p className="mt-1 text-sm text-slate-500">
-                The page is ready; the first accurate process sample can take a
-                moment.
-              </p>
-            </div>
-          )}
-        </section>
-      </div>
-    );
-  }
+  const latestSample = history.at(-1);
 
   return (
     <div className="w-full space-y-5">
       <PageHeader
         title="Server resources"
-        description="Live server totals with conservative, evidence-based usage for each website."
+        description={
+          loaded
+            ? "Live server totals with conservative, evidence-based usage for each website."
+            : "Showing the latest sampled totals and history while website usage is measured."
+        }
         actions={
           <>
+          {loaded && (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
             <span className="relative flex h-2 w-2">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
@@ -633,6 +630,7 @@ export function ResourcesView({
             </span>
             Live
           </span>
+          )}
           <Button
             variant="outline"
             onClick={() => void refresh()}
@@ -649,38 +647,64 @@ export function ResourcesView({
         }
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          icon={Cpu}
-          label="CPU"
-          value={`${data.cpu.usedPercent}% of ${data.cpu.cores} cores`}
-          detail={`Load ${data.cpu.load1} / ${data.cpu.load5} / ${data.cpu.load15}`}
-          percent={data.cpu.usedPercent}
-          onClick={() => setDetail("cpu")}
-        />
-        <StatCard
-          icon={MemoryStick}
-          label="Memory"
-          value={`${formatBytes(data.memory.usedBytes)} used`}
-          detail={`${formatBytes(data.memory.availableBytes)} available of ${formatBytes(data.memory.totalBytes)}`}
-          percent={data.memory.usedPercent}
-          onClick={() => setDetail("memory")}
-        />
-        <StatCard
-          icon={HardDrive}
-          label={`Disk (${data.disk.mount})`}
-          value={`${formatBytes(data.disk.usedBytes)} used`}
-          detail={`${formatBytes(data.disk.availableBytes)} free of ${formatBytes(data.disk.totalBytes)}`}
-          percent={data.disk.usedPercent}
-          onClick={() => setDetail("disk")}
-        />
-        <StatCard
-          icon={Timer}
-          label="Uptime"
-          value={formatUptime(data.uptimeSeconds)}
-          detail={`Since ${new Date(Date.now() - data.uptimeSeconds * 1000).toLocaleDateString()}`}
-        />
-      </div>
+      {loaded ? (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard
+            icon={Cpu}
+            label="CPU"
+            value={`${data.cpu.usedPercent}% of ${data.cpu.cores} cores`}
+            detail={`Load ${data.cpu.load1} / ${data.cpu.load5} / ${data.cpu.load15}`}
+            percent={data.cpu.usedPercent}
+            onClick={() => setDetail("cpu")}
+          />
+          <StatCard
+            icon={MemoryStick}
+            label="Memory"
+            value={`${formatBytes(data.memory.usedBytes)} used`}
+            detail={`${formatBytes(data.memory.availableBytes)} available of ${formatBytes(data.memory.totalBytes)}`}
+            percent={data.memory.usedPercent}
+            onClick={() => setDetail("memory")}
+          />
+          <StatCard
+            icon={HardDrive}
+            label={`Disk (${data.disk.mount})`}
+            value={`${formatBytes(data.disk.usedBytes)} used`}
+            detail={`${formatBytes(data.disk.availableBytes)} free of ${formatBytes(data.disk.totalBytes)}`}
+            percent={data.disk.usedPercent}
+            onClick={() => setDetail("disk")}
+          />
+          <StatCard
+            icon={Timer}
+            label="Uptime"
+            value={formatUptime(data.uptimeSeconds)}
+            detail={`Since ${new Date(Date.now() - data.uptimeSeconds * 1000).toLocaleDateString()}`}
+          />
+        </div>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {(
+            [
+              [Cpu, "CPU", latestSample?.cpu],
+              [MemoryStick, "Memory", latestSample?.mem],
+              [HardDrive, "Disk", latestSample?.disk],
+            ] as const
+          ).map(([icon, label, value]) => (
+            <StatCard
+              key={label}
+              icon={icon}
+              label={label}
+              value={value === undefined ? "Measuring…" : `${Math.round(value)}% used`}
+              detail={
+                latestSample
+                  ? `Sampled ${new Date(latestSample.t).toLocaleTimeString()}`
+                  : "Waiting for the first sample"
+              }
+              percent={value === undefined ? undefined : Math.round(value)}
+            />
+          ))}
+          <StatCard icon={Timer} label="Uptime" value="Measuring…" detail="Loads with live values" />
+        </div>
+      )}
 
       <section className="rounded-2xl border border-white/60 bg-white/70 p-5 shadow-card backdrop-blur-md sm:p-6">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -747,6 +771,8 @@ export function ResourcesView({
         </div>
       </section>
 
+      {loaded ? (
+        <>
       <section className="overflow-hidden rounded-2xl border border-white/60 bg-white/70 shadow-card backdrop-blur-md">
         <div className="border-b border-slate-200/70 px-5 py-4">
           <div className="flex items-start gap-3">
@@ -969,6 +995,42 @@ export function ResourcesView({
           {data.attribution.note}
         </p>
       </section>
+        </>
+      ) : (
+      <section className="grid min-h-56 place-items-center rounded-2xl border border-white/60 bg-white/70 p-8 text-center shadow-card backdrop-blur-md">
+        {loadError ? (
+          <div className="max-w-md">
+            <p className="font-semibold text-slate-700">
+              Resource data is temporarily unavailable.
+            </p>
+            <p className="mt-1 text-sm text-slate-500">{loadError}</p>
+            <Button
+              className="mt-4"
+              onClick={() => void refresh()}
+              disabled={busy}
+            >
+              {busy ? (
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="h-4 w-4" />
+              )}{" "}
+              Try again
+            </Button>
+          </div>
+        ) : (
+          <div>
+            <LoaderCircle className="mx-auto h-7 w-7 animate-spin text-panel-600" />
+            <p className="mt-3 font-semibold text-slate-700">
+              Measuring website usage…
+            </p>
+            <p className="mt-1 text-sm text-slate-500">
+              Totals and history are shown above; per-website usage can take a
+              moment.
+            </p>
+          </div>
+        )}
+      </section>
+      )}
 
       {active &&
         detail &&

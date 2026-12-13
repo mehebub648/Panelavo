@@ -96,7 +96,17 @@ export function createdSiteFromBridge(
   return site;
 }
 
-let brokerHealth: { checkedAt: number; promise: Promise<void> } | undefined;
+// Next.js loads server modules twice (instrumentation and routes); keep these
+// caches on globalThis so both copies share one broker health check and one
+// server inventory instead of each collecting its own.
+type LiveClientCaches = {
+  brokerHealth?: { checkedAt: number; promise: Promise<void> };
+  serverInfo?: { value: ServerInfo; expiresAt: number };
+  pendingServerInfo?: Promise<ServerInfo>;
+};
+const caches = ((
+  globalThis as typeof globalThis & { __panelLiveClientCaches?: LiveClientCaches }
+).__panelLiveClientCaches ??= {});
 
 function parseBrokerOutput(output: string): BridgeResult {
   try {
@@ -449,6 +459,8 @@ export async function runDatabaseGatewayReconcile() {
     checkedAt: string;
     repaired: number;
     degraded: number;
+    /** Public endpoints in the gateway state (absent from older bridges). */
+    endpoints?: number;
   };
 }
 
@@ -495,7 +507,7 @@ export async function getHostMaintenanceStatus() {
 
 export async function checkCloudPanelBroker() {
   const now = Date.now();
-  if (!brokerHealth || now - brokerHealth.checkedAt > 60_000) {
+  if (!caches.brokerHealth || now - caches.brokerHealth.checkedAt > 60_000) {
     const promise = invokeBroker({ action: "broker-health" }).then((result) => {
       const data = result.data as
         | {
@@ -520,12 +532,12 @@ export async function checkCloudPanelBroker() {
         );
       }
     });
-    brokerHealth = { checkedAt: now, promise };
+    caches.brokerHealth = { checkedAt: now, promise };
   }
   try {
-    await brokerHealth.promise;
+    await caches.brokerHealth.promise;
   } catch (error) {
-    brokerHealth = undefined;
+    caches.brokerHealth = undefined;
     throw error;
   }
 }
@@ -820,6 +832,15 @@ const readForRender = cache(
     }),
 );
 
+// The same per-request memo for one website: several checks in one request
+// share one broker read, and any write clears it with the identity reads.
+const readSiteForRender = cache(async (username: string, domain: string) =>
+  scopedRead(`site:${username}:${domain}`, async () => {
+    await checkCloudPanelBroker();
+    return invokeBroker({ action: "site", username, domain });
+  }),
+);
+
 // Bridge actions that cannot change accounts, roles or site assignments. Any
 // other privileged call clears the request's memoized identity reads.
 const IDENTITY_NEUTRAL_ACTIONS = new Set(["site-section"]);
@@ -827,8 +848,9 @@ const IDENTITY_NEUTRAL_ACTIONS = new Set(["site-section"]);
 // Matches MAX_BATCHED_SITE_SECTIONS in the bridge.
 const MAX_BATCHED_SITE_SECTIONS = 4;
 
-let serverInfoSnapshot: { value: ServerInfo; expiresAt: number } | undefined;
-let pendingServerInfo: Promise<ServerInfo> | undefined;
+// Installed versions and maintenance state change rarely, and collecting them
+// runs about 14 host tools.
+const SERVER_INFO_CACHE_MS = 10 * 60_000;
 
 export class LiveCloudPanelClient implements CloudPanelClient {
   private async bridge(
@@ -979,6 +1001,29 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         503,
       );
     return result.sites;
+  }
+
+  async getSite(session: CloudPanelSession, domain: string) {
+    const result = await readSiteForRender(
+      this.sessionUser(session),
+      domain.toLowerCase(),
+    );
+    // A bridge from before this action: search the full list instead.
+    if (!result.ok && result.code === "INVALID_ACTION") {
+      const normalized = domain.toLowerCase();
+      return (
+        (await this.listSites(session)).find(
+          (site) => site.domain.toLowerCase() === normalized,
+        ) ?? null
+      );
+    }
+    if (!result.ok)
+      throw new AppError(
+        "CLOUDPANEL_UNAVAILABLE",
+        "The server could not read this website.",
+        503,
+      );
+    return ((result as { site?: CloudPanelSite | null }).site ?? null) || null;
   }
 
   async listUsers(session: CloudPanelSession) {
@@ -1418,6 +1463,10 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         90_000,
       );
       if (!result.ok) throw siteSectionBridgeError(result);
+      // An endpoint may now exist: return the gateway check to five minutes.
+      void import("@/server/system/database-gateway-scheduler")
+        .then((module) => module.wakeDatabaseGatewayScheduler())
+        .catch(() => undefined);
       return result.data;
     } else if (
       section === "databases" &&
@@ -1742,9 +1791,9 @@ export class LiveCloudPanelClient implements CloudPanelClient {
         "Server information is available to administrators only.",
         403,
       );
-    if (serverInfoSnapshot && serverInfoSnapshot.expiresAt > Date.now())
-      return serverInfoSnapshot.value;
-    pendingServerInfo ??= this.bridge(
+    if (caches.serverInfo && caches.serverInfo.expiresAt > Date.now())
+      return caches.serverInfo.value;
+    caches.pendingServerInfo ??= this.bridge(
       { action: "server-info", username: this.sessionUser(session) },
       60_000,
     )
@@ -1756,13 +1805,16 @@ export class LiveCloudPanelClient implements CloudPanelClient {
             403,
           );
         const value = result.data as ServerInfo;
-        serverInfoSnapshot = { value, expiresAt: Date.now() + 30_000 };
+        caches.serverInfo = {
+          value,
+          expiresAt: Date.now() + SERVER_INFO_CACHE_MS,
+        };
         return value;
       })
       .finally(() => {
-        pendingServerInfo = undefined;
+        caches.pendingServerInfo = undefined;
       });
-    return pendingServerInfo;
+    return caches.pendingServerInfo;
   }
 
   async getVpnState(session: CloudPanelSession) {

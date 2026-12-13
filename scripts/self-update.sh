@@ -21,6 +21,11 @@ PREVIOUS_VERSION=""
 TARGET_COMMIT=""
 
 mkdir -p "${DATA_DIR}"
+# Every update appends its full build output. Keep the log bounded: past 2 MB
+# the current log becomes update.log.1 (replacing the older copy).
+if [ -f "${LOG_FILE}" ] && [ ! -L "${LOG_FILE}" ] && [ "$(stat -c %s "${LOG_FILE}" 2>/dev/null || echo 0)" -gt 2097152 ]; then
+  mv -f "${LOG_FILE}" "${LOG_FILE}.1" || true
+fi
 exec >>"${LOG_FILE}" 2>&1
 write_state() {
   STATUS="$1" ERROR_TEXT="${2:-}" REPOSITORY="${REPOSITORY}" BRANCH="${BRANCH}" APP_ROOT="${APP_ROOT}" STATE_FILE="${STATE_FILE}" node <<'NODE'

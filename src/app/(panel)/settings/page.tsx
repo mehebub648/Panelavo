@@ -8,7 +8,7 @@ import { getUpdateState } from "@/server/updates/panel-updater";
 import { getPublicNotificationSettings } from "@/server/notifications/store";
 import { listDeliveries } from "@/server/notifications/history";
 import { getMonitoringSettings } from "@/server/monitoring/store";
-import { getSecuritySettings } from "@/server/settings/store";
+import { getSecuritySettings, getServerProfile } from "@/server/settings/store";
 import { getRegistration } from "@/server/registration/client";
 import { getPanelPublicDomain } from "@/server/sites/panel-self";
 
@@ -31,6 +31,7 @@ export default async function SettingsPage() {
     monitoring,
     security,
     registration,
+    serverProfile,
   ] = await Promise.all([
     getUpdateState(),
     getPublicNotificationSettings(),
@@ -38,6 +39,7 @@ export default async function SettingsPage() {
     getMonitoringSettings(),
     getSecuritySettings(),
     getRegistration(),
+    getServerProfile(),
   ]);
   const panelDomain = getPanelPublicDomain();
   const accountConnectUrl = new URL("/connect", "https://panelavo.cloud");
@@ -59,6 +61,7 @@ export default async function SettingsPage() {
       security={security}
       registration={registration}
       accountConnectUrl={accountConnectUrl.toString()}
+      serverProfile={serverProfile}
     />
   );
 }

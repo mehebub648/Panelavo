@@ -370,6 +370,16 @@ export type OperationsData = RawOperationsData & {
     checks: OperationCheck[];
   };
   plan?: DeploymentPlan;
+  /**
+   * How this website goes live. `direct` and `proxy` websites have no build
+   * plan: a deployment only takes the recovery backup, optionally pulls Git,
+   * and checks the configured health path.
+   */
+  delivery: {
+    mode: "direct" | "build" | "process" | "containers" | "proxy";
+    title: string;
+    detail: string;
+  };
   groups: OperationActionGroup[];
   guidance?: {
     summary: string;

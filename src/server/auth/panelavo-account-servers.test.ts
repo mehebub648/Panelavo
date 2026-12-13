@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   listLinks: vi.fn(),
   grantActive: vi.fn(),
   panelDomain: vi.fn(),
+  recordCloud: vi.fn(),
 }));
 
 vi.mock("./panelavo-sso-store", () => ({
@@ -15,9 +16,13 @@ vi.mock("@/server/mcp/oauth", () => ({
 vi.mock("@/server/sites/panel-self", () => ({
   getPanelPublicDomain: mocks.panelDomain,
 }));
+vi.mock("@/server/settings/store", () => ({
+  recordCloudServerIdentity: mocks.recordCloud,
+}));
 
 import {
   loadPanelavoAccountServers,
+  refreshCloudServerIdentity,
   updatePanelavoAccountServerLabel,
 } from "./panelavo-account-servers";
 
@@ -83,6 +88,21 @@ beforeEach(() => {
 });
 
 describe("Panelavo account server listing", () => {
+  it("refreshes this server's Cloud label in the background at most every 15 minutes", async () => {
+    const fetcher = vi.fn(async () => Response.json(cloudResponse()));
+    const input = {
+      session: session(linkId),
+      localUserId: "refresh-user",
+      fetcher,
+    };
+    refreshCloudServerIdentity(input);
+    refreshCloudServerIdentity(input);
+    await vi.waitFor(() => expect(mocks.recordCloud).toHaveBeenCalled());
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    refreshCloudServerIdentity({ ...input, session: session(linkId, true), localUserId: "pending-mfa" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it("uses the current SSO session link and returns validated server metadata", async () => {
     const fetcher = vi.fn(async () => Response.json(cloudResponse()));
     const result = await loadPanelavoAccountServers({
@@ -114,6 +134,10 @@ describe("Panelavo account server listing", () => {
         }),
       }),
     );
+    expect(mocks.recordCloud).toHaveBeenCalledWith({
+      label: null,
+      region: "Frankfurt, Germany",
+    });
   });
 
   it("requires an explicit owned account when distinct Panelavo subjects are linked", async () => {

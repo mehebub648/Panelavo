@@ -55,9 +55,11 @@ describe("command palette results", () => {
   it("opens sections of the website being viewed or one the query names", () => {
     expect(summary("files")).toEqual([]);
     // A tab's name lists every section in it.
+    expect(summary("advanced vhost", "shop.example.com")).toEqual([
+      "Website sections | Vhost | shop.example.com | /sites/shop.example.com/vhost",
+    ]);
     expect(summary("files", "shop.example.com")).toEqual([
       "Website sections | Files | shop.example.com | /sites/shop.example.com/file-manager",
-      "Website sections | Terminal | shop.example.com | /sites/shop.example.com/terminal",
     ]);
     expect(summary("blog git", "shop.example.com")).toEqual([
       "Website sections | Git | blog.example.org | /sites/blog-7f3a.example.com/git",

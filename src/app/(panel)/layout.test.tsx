@@ -27,6 +27,13 @@ vi.mock("@/server/auth/require-user", () => ({
 vi.mock("@/server/updates/panel-updater", () => ({
   isPanelUpdateRunning: vi.fn(async () => false),
 }));
+vi.mock("@/server/settings/store", () => ({
+  getServerProfile: vi.fn(async () => ({ nickname: "Staging" })),
+  serverDisplayIdentity: (profile: { nickname: string }) => profile,
+}));
+vi.mock("@/server/auth/panelavo-account-servers", () => ({
+  refreshCloudServerIdentity: vi.fn(),
+}));
 vi.mock("@/server/network/system-status", () => ({
   getSystemStatus: mocks.status,
 }));

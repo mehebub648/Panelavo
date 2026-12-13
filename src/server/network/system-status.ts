@@ -29,35 +29,46 @@ function randomProbe(serverIp: string, baseDomain: string) {
 
 const READY_TTL_MS = 10 * 60_000;
 const NOT_READY_TTL_MS = 30_000;
-let pending: Promise<SystemStatus> | undefined;
-let generation = 0;
-let cached: { status: SystemStatus; at: number } | null = null;
+// Shared by both Next.js module copies, so an invalidation reaches both.
+const statusState = ((
+  globalThis as typeof globalThis & {
+    __panelSystemStatus?: {
+      pending?: Promise<SystemStatus>;
+      generation: number;
+      cached: { status: SystemStatus; at: number } | null;
+    };
+  }
+).__panelSystemStatus ??= { generation: 0, cached: null });
 
 export function invalidateSystemStatus() {
-  generation++;
-  pending = undefined;
-  cached = null;
+  statusState.generation++;
+  statusState.pending = undefined;
+  statusState.cached = null;
 }
 
 export async function getSystemStatus(
   options: { refresh?: boolean } = {},
 ): Promise<SystemStatus> {
-  if (!options.refresh && cached) {
-    const ttl = cached.status.ready ? READY_TTL_MS : NOT_READY_TTL_MS;
-    if (Date.now() - cached.at < ttl) return cached.status;
+  if (!options.refresh && statusState.cached) {
+    const ttl = statusState.cached.status.ready
+      ? READY_TTL_MS
+      : NOT_READY_TTL_MS;
+    if (Date.now() - statusState.cached.at < ttl)
+      return statusState.cached.status;
   }
 
-  if (pending) return pending;
-  const currentGeneration = generation;
+  if (statusState.pending) return statusState.pending;
+  const currentGeneration = statusState.generation;
   const work = loadSystemStatus()
     .then((status) => {
-      if (generation === currentGeneration) cached = { status, at: Date.now() };
+      if (statusState.generation === currentGeneration)
+        statusState.cached = { status, at: Date.now() };
       return status;
     })
     .finally(() => {
-      if (pending === work) pending = undefined;
+      if (statusState.pending === work) statusState.pending = undefined;
     });
-  pending = work;
+  statusState.pending = work;
   return work;
 }
 

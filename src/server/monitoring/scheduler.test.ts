@@ -5,7 +5,15 @@ import {
   updateUptimeState,
 } from "./store";
 import { sendNotification } from "@/server/notifications/send";
-import { probeSite, runMonitoringScheduler } from "./scheduler";
+import {
+  checkServerExpiry,
+  probeSite,
+  runMonitoringScheduler,
+} from "./scheduler";
+import {
+  claimServerExpiryAlert,
+  getServerProfile,
+} from "@/server/settings/store";
 import { recordUptimeChecks } from "./uptime-history";
 
 vi.mock("./store", () => ({
@@ -14,6 +22,13 @@ vi.mock("./store", () => ({
   saveUpdateMonitorState: vi.fn(),
   updateSslState: vi.fn(),
   updateUptimeState: vi.fn(),
+}));
+vi.mock("@/server/settings/store", () => ({
+  getServerProfile: vi.fn(async () => ({ nickname: "", expiresOn: "" })),
+  claimServerExpiryAlert: vi.fn(async () => true),
+  serverDisplayIdentity: (profile: { nickname: string; cloudLabel?: string }) => ({
+    nickname: profile.nickname || profile.cloudLabel || "",
+  }),
 }));
 vi.mock("./uptime-history", () => ({
   recordUptimeChecks: vi.fn(async () => undefined),
@@ -162,4 +177,37 @@ it("bounds a probe and treats an unreachable website as down", async () => {
       signal: expect.any(AbortSignal),
     }),
   );
+});
+
+it("alerts once per stage as the server expiry date approaches", async () => {
+  const now = Date.parse("2026-12-13T12:00:00Z");
+  vi.mocked(getServerProfile).mockResolvedValue({
+    nickname: "Staging",
+    expiresOn: "2026-12-23",
+    location: "",
+    cloudLabel: "Server 2",
+    cloudLocation: "",
+  });
+  await checkServerExpiry(now);
+  expect(claimServerExpiryAlert).toHaveBeenCalledWith("2026-12-23", "critical");
+  expect(sendNotification).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: "Staging expires in 10 days",
+      severity: "critical",
+      event: "server.expiry.critical",
+    }),
+  );
+  vi.mocked(sendNotification).mockClear();
+  vi.mocked(claimServerExpiryAlert).mockResolvedValueOnce(false);
+  await checkServerExpiry(now);
+  expect(sendNotification).not.toHaveBeenCalled();
+  vi.mocked(getServerProfile).mockResolvedValue({
+    nickname: "",
+    expiresOn: "2027-06-01",
+    location: "",
+    cloudLabel: "",
+    cloudLocation: "",
+  });
+  await checkServerExpiry(now);
+  expect(sendNotification).not.toHaveBeenCalled();
 });

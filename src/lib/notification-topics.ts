@@ -47,6 +47,12 @@ export const NOTIFICATION_TOPICS = [
     prefixes: ["server.maintenance"],
   },
   {
+    id: "server-expiry",
+    group: "Server",
+    label: "Server expiry date approaching",
+    prefixes: ["server.expiry"],
+  },
+  {
     id: "database-gateway",
     group: "Server",
     label: "Database gateway degraded",

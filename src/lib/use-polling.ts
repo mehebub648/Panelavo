@@ -15,10 +15,11 @@ export type PollingOptions = {
  * Calls `poll` repeatedly while `enabled`. Each call finishes before the next
  * is scheduled (no overlapping requests), polling pauses while the tab is
  * hidden and runs once as soon as it is visible again, and the delay grows by
- * `backoff` up to `maxIntervalMs`. Re-enabling starts again at `intervalMs`.
+ * `backoff` up to `maxIntervalMs`. Re-enabling starts again at `intervalMs`,
+ * and so does a poll that returns `true` (it saw activity worth watching closely).
  */
 export function usePolling(
-  poll: () => unknown,
+  poll: () => unknown | Promise<unknown>,
   enabled: boolean,
   { intervalMs, maxIntervalMs = intervalMs, backoff = 1 }: PollingOptions,
 ) {
@@ -44,7 +45,7 @@ export function usePolling(
       if (stopped || running) return;
       running = true;
       try {
-        await latest.current();
+        if ((await latest.current()) === true) delay = intervalMs;
       } catch {
         // The poll function owns error reporting; keep polling.
       } finally {

@@ -141,14 +141,28 @@ describe("sidebar navigation", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("names Cloudflare DNS in the trail", () => {
+  it("shows the current server in the header instead of a page trail", () => {
     navigation.pathname = "/domains";
     render(
-      <AppShell user={user("super-admin")}>
+      <AppShell
+        user={user("super-admin")}
+        server={{
+          nickname: "Server 2",
+          ip: "203.0.113.10",
+          location: "Mumbai, Maharashtra, India",
+          locationEstimated: true,
+        }}
+      >
         <p>DNS content</p>
       </AppShell>,
     );
-    expect(current()).toHaveTextContent("Cloudflare DNS");
+    const header = screen.getByRole("banner");
+    expect(
+      within(header).getByRole("region", { name: "Current server" }),
+    ).toHaveTextContent("Server 2");
+    expect(
+      screen.queryByRole("navigation", { name: "Breadcrumb" }),
+    ).not.toBeInTheDocument();
   });
 
   it.each([
@@ -183,11 +197,22 @@ describe("sidebar navigation", () => {
         <p>Audit content</p>
       </AppShell>,
     );
-    // Pages render their own h1; the shell adds only the trail.
+    // Pages render their own h1; a trail without links would only repeat it.
     expect(screen.queryByRole("heading")).not.toBeInTheDocument();
-    expect(trailText()).toEqual(["Administration", "Audit"]);
-    expect(current()).toHaveTextContent("Audit");
+    expect(
+      screen.queryByRole("navigation", { name: "Breadcrumb" }),
+    ).not.toBeInTheDocument();
     audit.unmount();
+
+    navigation.pathname = "/sites/new";
+    const create = render(
+      <AppShell user={user("manager")}>
+        <p>New website</p>
+      </AppShell>,
+    );
+    expect(trailText()).toEqual(["Websites", "Add website"]);
+    expect(current()).toHaveTextContent("Add website");
+    create.unmount();
 
     navigation.pathname = "/sites/shop.example.com/git";
     render(

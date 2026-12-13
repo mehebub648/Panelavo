@@ -7,6 +7,10 @@ import { trackSchedulerCycle } from "@/server/health/scheduler-progress";
 const INTERVAL_MS = 15 * 60_000;
 const MINIMUM_RESERVE = 2_000_000_000;
 const MAXIMUM_RESERVE = 10_000_000_000;
+// The bridge cleans up only from 75% used. Below that, and while growth is not
+// blocked, the local statfs reading is the whole answer: skip the one-shot
+// broker launch (a full PHP and CloudPanel boot) it would otherwise cost.
+const CLEANUP_PERCENT = 75;
 
 type State = {
   timer?: NodeJS.Timeout;
@@ -60,7 +64,11 @@ export async function runStorageHygieneScheduler() {
   state.running = true;
   try {
     await trackSchedulerCycle("storage-hygiene", async () => {
-      const result = await runStorageHygiene();
+      const pressure = await getDiskPressure();
+      const result =
+        pressure.usedPercent < CLEANUP_PERCENT && !pressure.blocked
+          ? { blocked: false, reason: null }
+          : await runStorageHygiene();
       const now = Date.now();
       if (
         result.blocked &&

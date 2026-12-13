@@ -315,7 +315,7 @@ function certificateWhen(expiry: string, days: number) {
 }
 
 function DeploymentTile({
-  overview: { deployment },
+  overview: { deployment, site },
   base,
   canWrite,
   now,
@@ -325,19 +325,30 @@ function DeploymentTile({
   canWrite: boolean;
   now: number;
 }) {
-  if (!deployment)
+  if (!deployment) {
+    // PHP and static websites serve their files as they are, and a reverse
+    // proxy serves another server's, so having no deployment is normal there.
+    const type = site.type;
+    const served = type === "php" || type === "static";
     return (
       <Tile
         icon={Rocket}
         title="Deployment"
         href={`${base}/actions`}
-        linkLabel="Operations"
+        linkLabel="Deploy"
         tone="neutral"
-        state="None yet"
+        state={served || type === "reverse-proxy" ? "Not needed" : "None yet"}
       >
-        <p>No deployment has run from Panelavo.</p>
+        <p>
+          {served
+            ? `${type === "php" ? "PHP runs" : "The web server sends"} this website’s files as they are, so changes are live once saved. Deploy is only for Composer or build steps.`
+            : type === "reverse-proxy"
+              ? "Traffic goes to another server. Deploy the application where it runs."
+              : "No deployment has run from Panelavo. An app started another way still serves traffic; Deploy shows whether it is running."}
+        </p>
       </Tile>
     );
+  }
   const [tone, state] = DEPLOYMENT_STATES[deployment.status] ?? [
     "neutral",
     deployment.status,

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   requireUser: vi.fn(),
   pluginUrls: vi.fn(),
   buildPanelavoPluginZip: vi.fn(),
+  buildPanelavoClaudePluginZip: vi.fn(),
 }));
 
 vi.mock("@/server/auth/require-user", () => ({
@@ -16,6 +17,7 @@ vi.mock("@/server/plugin/config", () => ({
 }));
 vi.mock("@/server/plugin/package", () => ({
   buildPanelavoPluginZip: mocks.buildPanelavoPluginZip,
+  buildPanelavoClaudePluginZip: mocks.buildPanelavoClaudePluginZip,
 }));
 
 import { GET } from "./route";
@@ -29,6 +31,38 @@ describe("Panelavo plugin download", () => {
       resource: "https://selected.panel.example/connect/openai/mcp",
     });
     mocks.buildPanelavoPluginZip.mockResolvedValue(Buffer.from("plugin-zip"));
+    mocks.buildPanelavoClaudePluginZip.mockResolvedValue(
+      Buffer.from("claude-zip"),
+    );
+  });
+
+  it("packages the Claude Code plugin when asked", async () => {
+    const response = await GET(
+      new NextRequest(
+        "https://selected.panel.example/api/profile/panelavo-plugin?client=claude",
+      ),
+    );
+    expect(mocks.requireUser).toHaveBeenCalled();
+    expect(mocks.buildPanelavoClaudePluginZip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resource: "https://selected.panel.example/connect/openai/mcp",
+      }),
+    );
+    expect(mocks.buildPanelavoPluginZip).not.toHaveBeenCalled();
+    expect(response.headers.get("content-disposition")).toContain(
+      "panelavo-claude-plugin.zip",
+    );
+  });
+
+  it("rejects an unknown package client", async () => {
+    const response = await GET(
+      new NextRequest(
+        "https://selected.panel.example/api/profile/panelavo-plugin?client=other",
+      ),
+    );
+    expect(response.status).toBe(400);
+    expect(mocks.buildPanelavoPluginZip).not.toHaveBeenCalled();
+    expect(mocks.buildPanelavoClaudePluginZip).not.toHaveBeenCalled();
   });
 
   it("requires a panel user and packages the selected hosted connection", async () => {

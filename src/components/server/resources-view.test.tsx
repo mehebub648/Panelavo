@@ -109,9 +109,26 @@ describe("ResourcesView", () => {
       json: async () => ({ success: true, data: { resources: resources(), history: [] } }),
     }));
 
-    render(<ResourcesView initialData={null} initialHistory={[]} />);
+    const now = Date.now();
+    render(
+      <ResourcesView
+        initialData={null}
+        initialHistory={[
+          { t: now - 60_000, cpu: 10, mem: 40, disk: 55 },
+          { t: now, cpu: 12.4, mem: 41, disk: 55 },
+        ]}
+      />,
+    );
     expect(screen.getByText("Measuring website usage…")).toBeInTheDocument();
+    // Sampled totals and history show before the live snapshot arrives.
+    expect(screen.getByText("12% used")).toBeInTheDocument();
+    expect(screen.getByText("Last 24 hours")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText("Website resource usage")).toBeInTheDocument());
+    // It asks only for history newer than what the page already has.
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      `/api/server/resources?since=${now}&hourlySince=0`,
+      { cache: "no-store" },
+    );
   });
 
   it("loads complete storage groups only when disk details are opened", async () => {

@@ -25,7 +25,8 @@ import {
 import { MonitoringManager } from "@/components/settings/monitoring-manager";
 import type { MonitoringSettings } from "@/server/monitoring/store";
 import { SecurityPolicyManager } from "@/components/settings/security-policy-manager";
-import type { SecuritySettings } from "@/server/settings/store";
+import type { SecuritySettings, ServerProfile } from "@/server/settings/store";
+import { ServerIdentityManager } from "@/components/settings/server-identity-manager";
 import { PanelAddress } from "@/components/settings/panel-address";
 import { PanelStateBackup } from "@/components/settings/panel-state-backup";
 import { SchedulerHealth } from "@/components/settings/scheduler-health";
@@ -50,6 +51,7 @@ export function PanelSettingsForm({
   security,
   registration,
   accountConnectUrl,
+  serverProfile,
 }: {
   baseDomain: string;
   addressMode: "sslip" | "custom";
@@ -64,6 +66,7 @@ export function PanelSettingsForm({
   security: SecuritySettings;
   registration: PublicRegistrationState;
   accountConnectUrl: string;
+  serverProfile: ServerProfile;
 }) {
   const panelAddress = `panel.${serverIp}.${baseDomain}`;
 
@@ -75,6 +78,16 @@ export function PanelSettingsForm({
       />
 
       <UpdateManager initialState={update} />
+      <CollapsibleCard
+        id="server-identity"
+        defaultOpen={!serverProfile.nickname}
+        {...settingsSections.server}
+      >
+        <ServerIdentityManager
+          initialProfile={serverProfile}
+          serverIp={serverIp}
+        />
+      </CollapsibleCard>
       <CollapsibleCard
         id="panelavo-cloud-registration"
         {...settingsSections.cloud}

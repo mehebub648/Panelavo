@@ -59,38 +59,113 @@ const store = jsonStore<Store>(
   },
 );
 
-function mutate(
+// The minute schedulers used to rewrite this file twice a minute. Progress is
+// read in this process, so it lives in memory (shared by both Next.js module
+// copies) and reaches disk only when it matters after a restart: a failure, a
+// recovery from one, a new scheduler, or a refresh older than FLUSH_MS. Running
+// state stays in memory only. A restart therefore starts at most FLUSH_MS behind,
+// and every scheduler runs a cycle as soon as it starts.
+const FLUSH_MS = 4 * 60_000;
+type Memory = {
+  records?: Store["schedulers"];
+  loading?: Promise<Store["schedulers"]>;
+  persistedAt: Partial<Record<SchedulerName, number>>;
+};
+const memory = ((
+  globalThis as typeof globalThis & { __panelSchedulerProgress?: Memory }
+).__panelSchedulerProgress ??= { persistedAt: {} });
+
+async function records() {
+  if (memory.records) return memory.records;
+  memory.loading ??= store
+    .load()
+    .then((value) => value.schedulers)
+    .catch(() => ({}));
+  memory.records ??= await memory.loading;
+  return memory.records;
+}
+
+function failing(record: SchedulerRecord | undefined) {
+  if (!record?.lastFailureAt) return false;
+  return (
+    !record.lastSuccessAt ||
+    Date.parse(record.lastFailureAt) > Date.parse(record.lastSuccessAt)
+  );
+}
+
+async function mutate(
   name: SchedulerName,
   change: (record: SchedulerRecord) => void,
+  options: { persist: boolean },
 ) {
-  return store.mutate((value) => {
-    const record = (value.schedulers[name] ??= {
-      intervalMs: schedulerDefinitions[name].intervalMs,
-    });
-    change(record);
+  const current = await records();
+  const before = current[name];
+  const record: SchedulerRecord = before
+    ? { ...before }
+    : { intervalMs: schedulerDefinitions[name].intervalMs };
+  change(record);
+  current[name] = record;
+  if (!options.persist) return;
+  const now = Date.now();
+  const due =
+    !before ||
+    failing(before) !== failing(record) ||
+    now - (memory.persistedAt[name] ?? 0) >= FLUSH_MS;
+  if (!due) return;
+  memory.persistedAt[name] = now;
+  const { runningSince: _running, ...saved } = record;
+  void _running;
+  await store.mutate((value) => {
+    value.schedulers[name] = saved;
   });
 }
 
 async function recordAttempt(name: SchedulerName, now: Date) {
-  await mutate(name, (record) => {
-    record.intervalMs = schedulerDefinitions[name].intervalMs;
-    record.lastAttemptAt = now.toISOString();
-    record.runningSince = now.toISOString();
-  });
+  await mutate(
+    name,
+    (record) => {
+      record.intervalMs = schedulerDefinitions[name].intervalMs;
+      record.lastAttemptAt = now.toISOString();
+      record.runningSince = now.toISOString();
+    },
+    { persist: false },
+  );
+}
+
+/**
+ * An outcome's time, kept strictly after the opposite outcome's: the failing
+ * state compares the two, and a failure in the same millisecond as the last
+ * success would otherwise read as healthy and skip its immediate save.
+ */
+function after(other: string | undefined, now: Date) {
+  const previous = Date.parse(other ?? "");
+  return new Date(
+    Number.isFinite(previous) && previous >= now.getTime()
+      ? previous + 1
+      : now.getTime(),
+  ).toISOString();
 }
 
 async function recordSuccess(name: SchedulerName, now: Date) {
-  await mutate(name, (record) => {
-    record.lastSuccessAt = now.toISOString();
-    delete record.runningSince;
-  });
+  await mutate(
+    name,
+    (record) => {
+      record.lastSuccessAt = after(record.lastFailureAt, now);
+      delete record.runningSince;
+    },
+    { persist: true },
+  );
 }
 
 async function recordFailure(name: SchedulerName, now: Date) {
-  await mutate(name, (record) => {
-    record.lastFailureAt = now.toISOString();
-    delete record.runningSince;
-  });
+  await mutate(
+    name,
+    (record) => {
+      record.lastFailureAt = after(record.lastSuccessAt, now);
+      delete record.runningSince;
+    },
+    { persist: true },
+  );
 }
 
 export async function trackSchedulerCycle<T>(
@@ -121,10 +196,10 @@ export type SchedulerProgress = {
 export async function getSchedulerProgress(
   now = new Date(),
 ): Promise<SchedulerProgress[]> {
-  const records = (await store.load()).schedulers;
+  const current = await records();
   return names.map((name) => {
     const definition = schedulerDefinitions[name];
-    const record = records[name];
+    const record = current[name];
     if (!record)
       return {
         name,

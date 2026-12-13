@@ -43,6 +43,27 @@ describe("usePolling", () => {
     expect(poll).toHaveBeenCalledTimes(4);
   });
 
+  it("returns to the base interval after a poll that saw activity", async () => {
+    let active = false;
+    const poll = vi.fn(() => active);
+    renderHook(() =>
+      usePolling(poll, true, {
+        intervalMs: 1000,
+        maxIntervalMs: 8000,
+        backoff: 2,
+      }),
+    );
+    // Quiet polls at 1s, then +2s, then +4s.
+    await act(() => vi.advanceTimersByTimeAsync(7000));
+    expect(poll).toHaveBeenCalledTimes(3);
+    active = true;
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(poll).toHaveBeenCalledTimes(4);
+    // The active poll resets the delay to 1s.
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(poll).toHaveBeenCalledTimes(5);
+  });
+
   it("never overlaps a slow poll", async () => {
     let finish!: () => void;
     const poll = vi.fn(

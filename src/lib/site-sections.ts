@@ -71,11 +71,15 @@ export const SITE_SECTION_GROUPS = [
     label: "Deploy",
     sections: ["actions", "git", "env", "logs"],
   },
-  { id: "files", label: "Files", sections: ["file-manager", "terminal"] },
+  { id: "files", label: "Files", sections: ["file-manager"] },
+  { id: "terminal", label: "Terminal", sections: ["terminal"] },
   { id: "data", label: "Data", sections: ["databases", "backups"] },
   { id: "domains", label: "Domains", sections: ["domains", "certificates"] },
-  { id: "access", label: "Access", sections: ["security", "users"] },
-  { id: "advanced", label: "Advanced", sections: ["vhost", "cron-jobs"] },
+  {
+    id: "advanced",
+    label: "Advanced",
+    sections: ["security", "users", "vhost", "cron-jobs"],
+  },
 ] as const satisfies readonly {
   id: string;
   label: string;
