@@ -9,7 +9,7 @@ import {
   Gauge,
   Globe2,
   Rocket,
-  ShieldCheck,
+  SquareTerminal,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -26,9 +26,9 @@ export const SITE_GROUP_ICONS: Record<SiteSectionGroup["id"], LucideIcon> = {
   overview: Gauge,
   deploy: Rocket,
   files: Files,
+  terminal: SquareTerminal,
   data: Database,
   domains: Globe2,
-  access: ShieldCheck,
   advanced: Code2,
 };
 

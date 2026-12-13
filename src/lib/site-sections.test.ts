@@ -21,6 +21,6 @@ describe("website workspace sections", () => {
     const endpointGroups = SITE_SECTION_GROUPS.filter((group) =>
       group.sections.some((section) => SERVICE_SECTIONS.has(section)),
     ).map((group) => group.id);
-    expect(endpointGroups).toEqual(["overview", "domains", "access"]);
+    expect(endpointGroups).toEqual(["overview", "domains", "advanced"]);
   });
 });
