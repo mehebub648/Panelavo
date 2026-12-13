@@ -6,6 +6,7 @@ import {
   CircleCheck,
   Globe2,
   Plus,
+  Server,
 } from "lucide-react";
 import { Badge, type BadgeTone } from "@/components/ui/badge";
 import {
@@ -17,12 +18,16 @@ import {
 import { IssueList } from "@/components/dashboard/issue-list";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
+import { CopyValue } from "@/components/ui/copy-value";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
-import { formatRelative } from "@/lib/format";
+import { formatBytes, formatRelative, formatUptime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { HealthSummary } from "@/server/health/site-health";
-import type { ResourceHistoryPoint } from "@/types/cloudpanel";
+import type {
+  ResourceHistoryPoint,
+  ServerInformation,
+} from "@/types/cloudpanel";
 
 export type DashboardServer = {
   /** The newest resource sample, if the sampler has taken one. */
@@ -32,7 +37,24 @@ export type DashboardServer = {
   /** YYYY-MM-DD the server is paid until, or "" when not tracked. */
   expiresOn?: string;
   canEditExpiry?: boolean;
+  /** Hostname, addresses, OS and hardware, read locally by the panel. */
+  details?: DashboardServerDetails;
 };
+
+export type DashboardServerDetails = Pick<
+  ServerInformation,
+  | "hostname"
+  | "ipv4Addresses"
+  | "ipv6Addresses"
+  | "os"
+  | "kernel"
+  | "arch"
+  | "cpuModel"
+  | "cpuCores"
+  | "memoryTotalBytes"
+  | "diskTotalBytes"
+  | "uptimeSeconds"
+>;
 
 const EXPIRY_TONES: Record<ServerExpiryLevel, [BadgeTone, string]> = {
   ok: ["success", "Active"],
@@ -81,37 +103,46 @@ export function DashboardView({
         <ExpiryBanner expiry={expiry} />
       ) : null}
       <div className="grid items-start gap-5 lg:grid-cols-3">
-        <Card className="overflow-hidden lg:col-span-2">
-          <CardHeader
-            icon={BellRing}
-            title="Needs attention"
-            description={
-              summary === null
-                ? "Website health could not be checked."
-                : issues.length
-                  ? `${issues.length} item${issues.length === 1 ? "" : "s"}`
-                  : "All clear"
-            }
-          />
-          {summary === null ? (
-            <CardBody>
-              <p role="alert" className="text-sm text-amber-800">
-                The website list could not be loaded from CloudPanel. Refresh
-                this page to try again.
-              </p>
-            </CardBody>
-          ) : issues.length === 0 ? (
-            <CardBody>
-              <EmptyState
-                icon={CircleCheck}
-                title="Nothing needs attention"
-                description="Monitored websites are up, certificates are current, and no recent deployment or scheduled backup has failed."
-              />
-            </CardBody>
-          ) : (
-            <IssueList issues={issues} now={now} />
-          )}
-        </Card>
+        <div className="space-y-5 lg:col-span-2">
+          {server ? (
+            <ExpiryCard
+              expiry={expiry}
+              canEdit={Boolean(server.canEditExpiry)}
+            />
+          ) : null}
+          <Card className="overflow-hidden">
+            <CardHeader
+              icon={BellRing}
+              title="Needs attention"
+              description={
+                summary === null
+                  ? "Website health could not be checked."
+                  : issues.length
+                    ? `${issues.length} item${issues.length === 1 ? "" : "s"}`
+                    : "All clear"
+              }
+            />
+            {summary === null ? (
+              <CardBody>
+                <p role="alert" className="text-sm text-amber-800">
+                  The website list could not be loaded from CloudPanel. Refresh
+                  this page to try again.
+                </p>
+              </CardBody>
+            ) : issues.length === 0 ? (
+              <CardBody>
+                <EmptyState
+                  icon={CircleCheck}
+                  title="Nothing needs attention"
+                  description="Monitored websites are up, certificates are current, and no recent deployment or scheduled backup has failed."
+                />
+              </CardBody>
+            ) : (
+              <IssueList issues={issues} now={now} />
+            )}
+          </Card>
+          {server?.details ? <DetailsCard details={server.details} /> : null}
+        </div>
         <div className="space-y-5">
           <Card className="overflow-hidden">
             <CardHeader
@@ -141,12 +172,6 @@ export function DashboardView({
               ) : null}
             </CardBody>
           </Card>
-          {server ? (
-            <ExpiryCard
-              expiry={expiry}
-              canEdit={Boolean(server.canEditExpiry)}
-            />
-          ) : null}
           {server ? <ServerCard server={server} now={now} /> : null}
         </div>
       </div>
@@ -240,6 +265,48 @@ function ExpiryCard({
               : "A Super Admin can add it in Settings."}
           </p>
         )}
+      </CardBody>
+    </Card>
+  );
+}
+
+function DetailsCard({ details }: { details: DashboardServerDetails }) {
+  const facts = [
+    ["Hostname", details.hostname],
+    ["IPv4", details.ipv4Addresses.join(", ") || "Not available"],
+    ["IPv6", details.ipv6Addresses.join(", ") || "Not available"],
+    ["Operating system", details.os],
+    ["Kernel", `${details.kernel} · ${details.arch}`],
+    ["Processor", `${details.cpuModel} · ${details.cpuCores} cores`],
+    ["Memory", formatBytes(details.memoryTotalBytes)],
+    ["Disk", formatBytes(details.diskTotalBytes)],
+    ["Uptime", formatUptime(details.uptimeSeconds)],
+  ];
+  return (
+    <Card className="overflow-hidden">
+      <CardHeader
+        icon={Server}
+        title="Server details"
+        description="Select any value to copy it."
+        actions={
+          <Link href="/information" className={cardLink}>
+            More
+          </Link>
+        }
+      />
+      <CardBody>
+        <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+          {facts.map(([label, value]) => (
+            <div key={label} className="min-w-0">
+              <dt className="text-xs font-medium text-slate-500">{label}</dt>
+              <dd className="mt-0.5 text-sm font-semibold text-ink">
+                <CopyValue value={value} className="break-all px-1 py-0.5">
+                  {value}
+                </CopyValue>
+              </dd>
+            </div>
+          ))}
+        </dl>
       </CardBody>
     </Card>
   );

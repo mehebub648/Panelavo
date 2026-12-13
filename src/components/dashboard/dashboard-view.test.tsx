@@ -124,4 +124,45 @@ describe("dashboard", () => {
       "/settings#server-identity",
     );
   });
+
+  it("puts expiry above the attention list and shows server details", () => {
+    render(
+      <DashboardView
+        now={NOW}
+        canCreateSites={false}
+        summary={{ sites: 0, monitored: 0, down: 0, issues: [] }}
+        server={{
+          limits: { cpu: 90, memory: 90, disk: 75 },
+          expiresOn: "2027-03-11",
+          details: {
+            hostname: "srv1.example.test",
+            ipv4Addresses: ["203.0.113.10"],
+            ipv6Addresses: [],
+            os: "Ubuntu 24.04.1 LTS",
+            kernel: "6.8.0",
+            arch: "x86_64",
+            cpuModel: "Example CPU",
+            cpuCores: 4,
+            memoryTotalBytes: 8 * 1024 ** 3,
+            diskTotalBytes: 100 * 1024 ** 3,
+            uptimeSeconds: 3600,
+          },
+        }}
+      />,
+    );
+    const expiry = screen.getByText("Server expiry");
+    const attention = screen.getByText("Needs attention");
+    expect(
+      expiry.compareDocumentPosition(attention) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getAllByText("srv1.example.test")[0]).toBeVisible();
+    expect(screen.getAllByText("203.0.113.10")[0]).toBeVisible();
+    expect(screen.getAllByText("Ubuntu 24.04.1 LTS")[0]).toBeVisible();
+    expect(screen.getAllByText("Not available")[0]).toBeVisible();
+    expect(screen.getByRole("link", { name: "More" })).toHaveAttribute(
+      "href",
+      "/information",
+    );
+  });
 });
