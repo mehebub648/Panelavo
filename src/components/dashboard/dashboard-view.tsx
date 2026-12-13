@@ -37,13 +37,12 @@ export type DashboardServer = {
   /** YYYY-MM-DD the server is paid until, or "" when not tracked. */
   expiresOn?: string;
   canEditExpiry?: boolean;
-  /** Hostname, addresses, OS and hardware, read locally by the panel. */
+  /** Addresses, OS and hardware, read locally by the panel. */
   details?: DashboardServerDetails;
 };
 
 export type DashboardServerDetails = Pick<
   ServerInformation,
-  | "hostname"
   | "ipv4Addresses"
   | "ipv6Addresses"
   | "os"
@@ -268,7 +267,6 @@ function ExpiryCard({
 
 function DetailsCard({ details }: { details: DashboardServerDetails }) {
   const facts = [
-    ["Hostname", details.hostname],
     ["IPv4", details.ipv4Addresses.join(", ") || "Not available"],
     ["IPv6", details.ipv6Addresses.join(", ") || "Not available"],
     ["Operating system", details.os],

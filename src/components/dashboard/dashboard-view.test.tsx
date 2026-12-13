@@ -135,7 +135,6 @@ describe("dashboard", () => {
           limits: { cpu: 90, memory: 90, disk: 75 },
           expiresOn: "2027-03-11",
           details: {
-            hostname: "srv1.example.test",
             ipv4Addresses: ["203.0.113.10"],
             ipv6Addresses: [],
             os: "Ubuntu 24.04.1 LTS",
@@ -152,12 +151,12 @@ describe("dashboard", () => {
       expiry.compareDocumentPosition(attention) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(screen.getAllByText("srv1.example.test")[0]).toBeVisible();
     expect(screen.getAllByText("203.0.113.10")[0]).toBeVisible();
     expect(screen.getAllByText("Ubuntu 24.04.1 LTS")[0]).toBeVisible();
     expect(screen.getAllByText("Not available")[0]).toBeVisible();
     expect(screen.queryByText("Processor")).toBeNull();
     expect(screen.queryByText("Kernel")).toBeNull();
+    expect(screen.queryByText("Hostname")).toBeNull();
     expect(screen.getByRole("link", { name: "More" })).toHaveAttribute(
       "href",
       "/information",
