@@ -212,7 +212,7 @@ Protocol 32 adds account-scoped SSH without widening the native MCP or website d
 Website uptime and TLS checks run through four workers instead of a sequential queue. A slow or failing site no longer delays every later site, while the existing twelve-second network limits, failure thresholds and recovery alerts remain in place. HTTPS response bodies are cancelled after checking headers to release resources. Only the Panelavo process needs reloading; hosted applications are unchanged.
 ### Server information
 
-The Information page shows the administrator-only server inventory plus the configured panel origin and non-local address families. Link-local and private IPv6 interfaces are excluded, and missing address families are represented explicitly in the UI.
+The Information page shows the administrator-only server inventory plus the configured panel origin and non-local address families. Link-local and private IPv6 interfaces are excluded, and missing address families are represented explicitly in the UI. `src/server/network/local-server-facts.ts` reads hostname, OS, kernel, CPU, memory, disk and uptime in the panel process so they render first; the bridge `server-info` inventory (software versions and maintenance) streams behind a Suspense boundary, and a failure there shows an inline notice without hiding the rest of the page.
 
 ### PHP website creation ports
 

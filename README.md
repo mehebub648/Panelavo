@@ -332,7 +332,7 @@ Alerts are grouped by topic, and each topic can be switched off:
 
 Test notifications always send. **Recent deliveries** lists the newest notifications with each channel's result and error. A failed channel is tried again after 1 and 5 minutes, and can be retried by hand.
 
-The existing one-minute resource sampler evaluates panel-wide CPU, memory, and root-disk thresholds by default, with disk warning at 75%. A threshold must remain breached for the configured number of samples before an alert is sent; the same debounce applies before a recovery notice. Each website can enable a 1–60 minute HTTPS uptime check from its Settings tab. The sites list shows the last persisted up/down state, and repeated failures plus recovery produce notifications. Enabled checks also inspect the live TLS certificate every six hours and warn before the configured expiry window. Panel update availability and host security-maintenance state are checked every six hours, storage protection checks every fifteen minutes, and scheduled backup failures notify immediately. Monitoring configuration and state survive restarts in `.data/monitoring.json`. The Resources page charts either the last 24 hours of one-minute samples or 30 days of hourly averages.
+The existing one-minute resource sampler evaluates panel-wide CPU, memory, and root-disk thresholds by default, with disk warning at 75%. A threshold must remain breached for the configured number of samples before an alert is sent; the same debounce applies before a recovery notice. Each website can enable a 1–60 minute HTTPS uptime check from its Settings tab. The sites list shows the last persisted up/down state, and repeated failures plus recovery produce notifications. Enabled checks also inspect the live TLS certificate every six hours and warn before the configured expiry window. Panel update availability and host security-maintenance state are checked every six hours, storage protection checks every fifteen minutes, and scheduled backup failures notify immediately. Monitoring configuration and state survive restarts in `.data/monitoring.json`. The Resources page charts either the last 24 hours of one-minute samples or 30 days of hourly averages. It opens at once with the newest sampled CPU, memory and disk percentages and the history charts; live totals and per-website usage fill in when the process snapshot arrives.
 
 ### Site terminal
 
@@ -439,7 +439,7 @@ The v0.1.194 Cloud interface uses compact summary cards, icons and progressive d
 Website uptime and TLS checks run through four workers instead of a sequential queue. A slow or failing site no longer delays every later site, while the existing twelve-second network limits, failure thresholds and recovery alerts remain in place. HTTPS response bodies are cancelled after checking headers to release resources. Only the Panelavo process needs reloading; hosted applications are unchanged.
 ### Complete server information
 
-The Information page shows the copyable panel address, IPv4 and IPv6 addresses, hardware capacity, uptime, operating-system maintenance, and detected software versions.
+The Information page shows the copyable panel address, IPv4 and IPv6 addresses, hardware capacity, uptime, operating-system maintenance, and detected software versions. Hardware, OS and addresses are read by the panel process and render immediately; maintenance and software versions stream in afterwards because they run many host tools.
 
 ### PHP website creation ports
 
