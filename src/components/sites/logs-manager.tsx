@@ -54,7 +54,10 @@ export type LogsData = {
 const PM2_PREFIX = ".pm2/";
 /** Names that CloudPanel's logrotate and pm2-logrotate give older copies. */
 const ROTATED = /\d{4}-\d{2}-\d{2}|\.gz$|\.backup$/;
+// Following reads the log as the site user through the broker. Poll every
+// 3 seconds while entries arrive and slow down to 15 seconds while it is quiet.
 const FOLLOW_INTERVAL_MS = 3000;
+const FOLLOW_IDLE_MS = 15_000;
 
 function filesOf(data: LogsData): LogFile[] {
   return data.files ?? (data.items ?? []).map((name) => ({ name }));
@@ -187,13 +190,18 @@ export function LogsManager({
           current?.name === chunk.name ? appendChunk(current, chunk) : current,
         );
         setViewError("");
+        return chunk.end !== view.end;
       } catch (error) {
         setFollowing(false);
         setViewError(failure(error, "Could not read this log."));
       }
     },
     following && view !== null,
-    { intervalMs: FOLLOW_INTERVAL_MS },
+    {
+      intervalMs: FOLLOW_INTERVAL_MS,
+      maxIntervalMs: FOLLOW_IDLE_MS,
+      backoff: 1.5,
+    },
   );
 
   async function clear(name: string) {
@@ -322,7 +330,9 @@ export function LogsManager({
         shown?.count !== null && shown?.count !== undefined
           ? `${shown.count} matching line${shown.count === 1 ? "" : "s"}`
           : null,
-        following ? "new entries appear every few seconds" : null,
+        following
+          ? "checking for new entries every few seconds, less often while the log is quiet"
+          : null,
         view.skipped ? "entries were skipped to catch up" : null,
       ]
         .filter(Boolean)
