@@ -6788,6 +6788,15 @@ function readMeminfo(): array
 // header percentage and the per-user rows are the same quantity and add up.
 // ps's %cpu is a per-process LIFETIME average, which made idle machines show
 // busy users — never use it for "current" CPU.
+//
+// Each scan stores its tick readings (root-owned, in /var/lib/panelavo), so the
+// next scan within five minutes measures the window since then (an average over
+// the page's one-minute refresh) instead of sleeping 500 ms for a second pass.
+function sampleCpuStateFile(): string
+{
+    return '/var/lib/panelavo/resource-cpu.json';
+}
+
 function sampleCpu(): array
 {
     $readStat = function (): ?array {
@@ -6814,13 +6823,41 @@ function sampleCpu(): array
         return $ticks;
     };
 
-    $statA = $readStat();
-    $procA = $readProcs();
-    $t0 = microtime(true);
-    usleep(500000);
+    $previous = @json_decode((string) @file_get_contents(sampleCpuStateFile()), true);
+    $now = microtime(true);
+    if (
+        is_array($previous)
+        && is_numeric($previous['at'] ?? null)
+        && $now - (float) $previous['at'] >= 5
+        && $now - (float) $previous['at'] <= 300
+        && is_array($previous['stat'] ?? null)
+        && is_array($previous['procs'] ?? null)
+    ) {
+        $statA = array_map('intval', $previous['stat']);
+        $procA = [];
+        foreach ($previous['procs'] as $pid => $entry) {
+            if (is_array($entry) && count($entry) === 2) $procA[(int) $pid] = [(int) $entry[0], (int) $entry[1]];
+        }
+        $t0 = (float) $previous['at'];
+    } else {
+        $statA = $readStat();
+        $procA = $readProcs();
+        $t0 = microtime(true);
+        usleep(500000);
+    }
     $statB = $readStat();
     $procB = $readProcs();
-    $elapsed = max(0.05, microtime(true) - $t0);
+    $t1 = microtime(true);
+    $elapsed = max(0.05, $t1 - $t0);
+    if ($statB) {
+        $directory = dirname(sampleCpuStateFile());
+        if (!is_dir($directory)) @mkdir($directory, 0711, true);
+        $temporary = sampleCpuStateFile() . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        if (@file_put_contents($temporary, json_encode(['at' => $t1, 'stat' => $statB, 'procs' => $procB]), LOCK_EX) !== false) {
+            @chmod($temporary, 0600);
+            @rename($temporary, sampleCpuStateFile());
+        }
+    }
 
     $usedPercent = 0.0;
     if ($statA && $statB && $statB[0] > $statA[0]) {
@@ -6834,7 +6871,8 @@ function sampleCpu(): array
     $byUid = [];
     $byPid = [];
     foreach ($procB as $pid => [$uid, $t]) {
-        if (!isset($procA[$pid])) continue;
+        // A PID reused by another user since the stored reading is not compared.
+        if (!isset($procA[$pid]) || $procA[$pid][0] !== $uid) continue;
         $delta = $t - $procA[$pid][1];
         if ($delta <= 0) continue;
         $percent = $delta / $hertz / $elapsed * 100;
@@ -8119,7 +8157,11 @@ function resourceDiskUsage(array $sites): array
         $priority = array_merge(array_slice($priority, $cursor), array_slice($priority, 0, $cursor));
         $scanRoots = array_values(array_unique(array_merge($priority, $roots)));
         $du = is_executable('/usr/bin/du') ? '/usr/bin/du' : '/bin/du';
-        $scan = resourceCommand(array_merge([$du, '-sb', '--one-file-system', '--'], $scanRoots), 3);
+        // Low CPU and idle I/O priority, like the other directory walks.
+        $prefix = [];
+        if (is_executable('/usr/bin/nice')) array_push($prefix, '/usr/bin/nice', '-n', '15');
+        if (is_executable('/usr/bin/ionice')) array_push($prefix, '/usr/bin/ionice', '-c', '3');
+        $scan = resourceCommand(array_merge($prefix, [$du, '-sb', '--one-file-system', '--'], $scanRoots), 3);
         $completed = 0;
         foreach (preg_split('/\R/', trim($scan['stdout'])) ?: [] as $line) {
             if (preg_match('/^(\d+)\s+(.+)$/', $line, $match)) { $cache['bytes'][$match[2]] = (int) $match[1]; $completed++; }
