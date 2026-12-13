@@ -1,10 +1,10 @@
 import type { CloudPanelSession, ServerResources } from "@/types/cloudpanel";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 
-// The privileged collector reads proportional memory from /proc. A 25-second
-// cache keeps the dashboard responsive while collapsing concurrent viewers
-// and avoiding duplicate scans between the 30-second client polls.
-const CACHE_MS = 25_000;
+// The privileged collector reads proportional memory for every process from
+// /proc, which is costly. The page polls once a minute; a 55-second cache
+// collapses concurrent viewers and reloads into one scan per poll interval.
+const CACHE_MS = 55_000;
 
 type SnapshotState = {
   value?: ServerResources;

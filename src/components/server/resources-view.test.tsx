@@ -124,6 +124,11 @@ describe("ResourcesView", () => {
     expect(screen.getByText("12% used")).toBeInTheDocument();
     expect(screen.getByText("Last 24 hours")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText("Website resource usage")).toBeInTheDocument());
+    // It asks only for history newer than what the page already has.
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      `/api/server/resources?since=${now}&hourlySince=0`,
+      { cache: "no-store" },
+    );
   });
 
   it("loads complete storage groups only when disk details are opened", async () => {

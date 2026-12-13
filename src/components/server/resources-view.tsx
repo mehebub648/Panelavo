@@ -2,7 +2,7 @@
 
 import { formatBytes, formatUptime } from "@/lib/format";
 import React from "react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Cpu,
@@ -269,6 +269,22 @@ function StatCard({
   );
 }
 
+// One poll a minute matches the sampler and the server's 55-second snapshot
+// cache; the history limits match the sampler's (24 hours, 30 days).
+const POLL_MS = 60_000;
+const MAX_MINUTE_POINTS = 1_440;
+const MAX_HOURLY_POINTS = 720;
+
+function mergePoints(
+  points: ResourceHistoryPoint[],
+  next: ResourceHistoryPoint[],
+  max: number,
+) {
+  if (!next.length) return points;
+  const first = next[0].t;
+  return [...points.filter((point) => point.t < first), ...next].slice(-max);
+}
+
 export function ResourcesView({
   initialData,
   initialHistory,
@@ -303,11 +319,23 @@ export function ResourcesView({
   const [lastCleanup, setLastCleanup] =
     useState<ServerStorageCleanupResult | null>(null);
 
+  // The newest points this page holds; polls ask only for newer ones.
+  const newest = useRef({ minute: 0, hour: 0 });
+  useEffect(() => {
+    newest.current = {
+      minute: history.at(-1)?.t ?? 0,
+      hour: hourly.at(-1)?.t ?? 0,
+    };
+  }, [history, hourly]);
+
   const refresh = useCallback(
     async (silent = false) => {
       if (!silent) setBusy(true);
       try {
-        const result = await fetch("/api/server/resources", {
+        const { minute, hour } = newest.current;
+        const query =
+          minute || hour ? `?since=${minute}&hourlySince=${hour}` : "";
+        const result = await fetch(`/api/server/resources${query}`, {
           cache: "no-store",
         }).then((r) => r.json());
         if (!result.success)
@@ -315,8 +343,15 @@ export function ResourcesView({
             result.error?.message || "Resources could not be loaded.",
           );
         setData(result.data.resources as ServerResources);
-        setHistory((result.data.history ?? []) as ResourceHistoryPoint[]);
-        setHourly((result.data.hourly ?? []) as ResourceHistoryPoint[]);
+        const nextHistory = (result.data.history ?? []) as ResourceHistoryPoint[];
+        const nextHourly = (result.data.hourly ?? []) as ResourceHistoryPoint[];
+        if (result.data.delta) {
+          setHistory((points) => mergePoints(points, nextHistory, MAX_MINUTE_POINTS));
+          setHourly((points) => mergePoints(points, nextHourly, MAX_HOURLY_POINTS));
+        } else {
+          setHistory(nextHistory);
+          setHourly(nextHourly);
+        }
         setLoaded(true);
         setLoadError("");
       } catch (error) {
@@ -397,7 +432,7 @@ export function ResourcesView({
     if (!loaded) void refresh(true);
     const interval = setInterval(() => {
       if (!document.hidden) void refresh(true);
-    }, 30_000);
+    }, POLL_MS);
     return () => clearInterval(interval);
   }, [loaded, refresh]);
 
