@@ -16,6 +16,11 @@ import {
 import type { CloudPanelUser } from "@/types/cloudpanel";
 import { Brand } from "@/components/brand";
 import { ServerSwitchDropdown } from "./server-switch-dropdown";
+import {
+  ServerIdentityCard,
+  ServerIdentityChip,
+  type ServerIdentity,
+} from "./server-identity";
 import { CommandPalette } from "./command-palette";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -29,9 +34,11 @@ import { siteFromPath, type PaletteCommand } from "@/lib/command-palette";
 
 export function AppShell({
   user,
+  server,
   children,
 }: {
   user: CloudPanelUser;
+  server?: ServerIdentity;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -139,8 +146,14 @@ export function AppShell({
       <div className="flex h-20 items-center border-b border-slate-100 px-6">
         <Brand />
       </div>
+      {server && (
+        <ServerIdentityCard
+          server={server}
+          canEdit={user.panelRole === "super-admin"}
+        />
+      )}
       <nav
-        className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-6"
+        className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-4"
         aria-label="Main navigation"
       >
         {groups.map((group) => (
@@ -239,6 +252,7 @@ export function AppShell({
             </nav>
           </div>
           <div className="flex items-center gap-1 sm:gap-2">
+            {server && <ServerIdentityChip server={server} />}
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}

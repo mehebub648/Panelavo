@@ -4,6 +4,7 @@ import {
   Cloud,
   LifeBuoy,
   Link2,
+  Server,
   ShieldCheck,
   Timer,
 } from "lucide-react";
@@ -14,6 +15,11 @@ import type { CardHeadingProps } from "@/components/ui/card";
  * Settings page frames them with these.
  */
 export const settingsSections = {
+  server: {
+    icon: Server,
+    title: "Server identity",
+    description: "A nickname that tells this server apart from your others.",
+  },
   cloud: {
     icon: Cloud,
     title: "Panelavo Cloud account",

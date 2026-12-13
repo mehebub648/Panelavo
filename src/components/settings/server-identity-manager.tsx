@@ -1,0 +1,97 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { LoaderCircle, Save } from "lucide-react";
+import { toast } from "sonner";
+import { CardBody, CardFooter } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import type { ServerProfile } from "@/server/settings/store";
+
+export function ServerIdentityManager({
+  initialProfile,
+  serverIp,
+  address,
+}: {
+  initialProfile: ServerProfile;
+  serverIp: string;
+  address: string;
+}) {
+  const router = useRouter();
+  const [value, setValue] = useState(initialProfile);
+  const [busy, setBusy] = useState(false);
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const response = await fetch("/api/settings/server", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(value),
+      });
+      const result = await response.json();
+      if (!result.success)
+        throw new Error(
+          result.error?.message || "Server settings could not be saved.",
+        );
+      setValue(result.data);
+      toast.success("Server settings saved");
+      router.refresh();
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Server settings could not be saved.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form onSubmit={save}>
+      <CardBody className="grid gap-4 sm:grid-cols-2">
+        <div className="sm:col-span-2">
+          <Label htmlFor="server-nickname">Server nickname</Label>
+          <Input
+            id="server-nickname"
+            maxLength={60}
+            placeholder="Production EU"
+            value={value.nickname}
+            onChange={(event) =>
+              setValue({ ...value, nickname: event.target.value })
+            }
+            className="mt-1.5"
+          />
+          <p className="mt-1.5 text-xs text-slate-500">
+            Shown in the sidebar and header so you always know which server you
+            are in.
+          </p>
+        </div>
+        <div>
+          <p className="text-sm font-semibold text-slate-700">Server IP</p>
+          <p className="mt-1 font-mono text-sm text-slate-600">
+            {serverIp || "Unknown"}
+          </p>
+        </div>
+        <div>
+          <p className="text-sm font-semibold text-slate-700">Server address</p>
+          <p className="mt-1 break-all font-mono text-sm text-slate-600">
+            {address || "Unknown"}
+          </p>
+        </div>
+      </CardBody>
+      <CardFooter>
+        <Button type="submit" disabled={busy}>
+          {busy ? (
+            <LoaderCircle className="h-4 w-4 animate-spin" />
+          ) : (
+            <Save className="h-4 w-4" />
+          )}
+          Save
+        </Button>
+      </CardFooter>
+    </form>
+  );
+}

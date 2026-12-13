@@ -320,6 +320,8 @@ Restore remains deliberately honest: it overwrites files in place rather than re
 
 ### Notifications
 
+Every page shows which server you are in: the sidebar names the **server nickname**, **server IP** and **server address** (the panel hostname), and wide screens repeat the nickname and IP in the header. Super Admins set the nickname in **Panel settings → Server identity**; it is stored in `.data/panel-settings.json`.
+
 Super Admins can configure panel-wide SMTP email and a generic HTTPS webhook from Settings. Webhook payloads include generic fields plus Slack-compatible `text` and Discord-compatible `content`. SMTP passwords and webhook URLs are stored in the AES-256-GCM encrypted `.data/notification-settings.enc` store; saved passwords are never returned to the browser. The Settings card can send a live test before monitoring rules are enabled.
 
 Alerts are grouped by topic, and each topic can be switched off:

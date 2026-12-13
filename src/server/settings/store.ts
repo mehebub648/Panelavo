@@ -8,6 +8,12 @@ type StoredSettings = {
   addressMode?: AddressMode;
   updateRepository?: string;
   security?: Partial<SecuritySettings>;
+  server?: Partial<ServerProfile>;
+};
+
+/** How operators tell this server apart from their others. */
+export type ServerProfile = {
+  nickname: string;
 };
 
 export type SecuritySettings = {
@@ -92,6 +98,19 @@ export async function setUpdateRepository(updateRepository: string) {
   await store.mutate((stored) => {
     stored.updateRepository = updateRepository.trim();
   });
+}
+
+export async function getServerProfile(): Promise<ServerProfile> {
+  const stored = await store.load();
+  const nickname = stored.server?.nickname;
+  return { nickname: typeof nickname === "string" ? nickname : "" };
+}
+
+export async function setServerProfile(value: ServerProfile) {
+  await store.mutate((stored) => {
+    stored.server = { ...stored.server, ...value };
+  });
+  return getServerProfile();
 }
 
 export async function getSecuritySettings(): Promise<SecuritySettings> {

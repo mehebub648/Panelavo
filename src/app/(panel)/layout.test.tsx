@@ -27,6 +27,12 @@ vi.mock("@/server/auth/require-user", () => ({
 vi.mock("@/server/updates/panel-updater", () => ({
   isPanelUpdateRunning: vi.fn(async () => false),
 }));
+vi.mock("@/server/settings/store", () => ({
+  getServerProfile: vi.fn(async () => ({ nickname: "Staging" })),
+}));
+vi.mock("@/server/sites/panel-self", () => ({
+  getPanelPublicDomain: () => "panel.example.com",
+}));
 vi.mock("@/server/network/system-status", () => ({
   getSystemStatus: mocks.status,
 }));
