@@ -8,7 +8,7 @@ import {
 
 const security = z.object({ sessionLifetimeMinutes: z.number().int().min(15).max(10_080), passwordMinLength: z.number().int().min(12).max(128), requireUppercase: z.boolean(), requireLowercase: z.boolean(), requireNumber: z.boolean(), requireSymbol: z.boolean() }).strict();
 const monitoring = z.object({
-  resources: z.object({ enabled: z.boolean(), cpu: z.number().min(1).max(100), memory: z.number().min(1).max(100), disk: z.number().min(1).max(100), consecutiveSamples: z.number().int().min(1).max(15) }).strict(),
+  resources: z.object({ enabled: z.boolean(), cpu: z.number().min(1).max(100), memory: z.number().min(1).max(100), disk: z.number().min(1).max(100), steal: z.number().min(1).max(100).optional(), consecutiveSamples: z.number().int().min(1).max(15) }).strict(),
   uptimeFailureSamples: z.number().int().min(1).max(10),
   sslEnabled: z.boolean(),
   sslDays: z.number().int().min(1).max(90),

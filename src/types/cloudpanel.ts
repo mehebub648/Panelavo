@@ -373,6 +373,8 @@ export interface ResourceHistoryPoint {
   cpu: number;
   mem: number;
   disk: number;
+  /** CPU steal percent; missing on points sampled before v0.1.339. */
+  steal?: number;
 }
 
 export type UpdateProfileInput =

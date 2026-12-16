@@ -128,14 +128,17 @@ function UsageCell({
 }
 
 // Lightweight SVG area chart over the sampled history (values are 0–100%).
+// `overlay` draws a second, dashed series (CPU steal) over the points that have it.
 function HistoryChart({
   points,
   accessor,
+  overlay,
   height = 120,
   showAxis = true,
 }: {
   points: ResourceHistoryPoint[];
   accessor: (point: ResourceHistoryPoint) => number;
+  overlay?: (point: ResourceHistoryPoint) => number | undefined;
   height?: number;
   showAxis?: boolean;
 }) {
@@ -158,6 +161,18 @@ function HistoryChart({
     .map((c, i) => `${i ? "L" : "M"}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
     .join(" ");
   const area = `${line} L${width},${height} L0,${height} Z`;
+  const overlayLine = overlay
+    ? points
+        .flatMap((point) => {
+          const value = overlay(point);
+          if (value === undefined) return [];
+          const x = ((point.t - first) / span) * width;
+          const y = height - (Math.max(0, Math.min(100, value)) / 100) * height;
+          return [`${x.toFixed(1)},${y.toFixed(1)}`];
+        })
+        .map((c, i) => `${i ? "L" : "M"}${c}`)
+        .join(" ")
+    : "";
   const label = (t: number) =>
     byDate
       ? new Date(t).toLocaleDateString(undefined, {
@@ -197,6 +212,18 @@ function HistoryChart({
           strokeWidth="2"
           className="text-panel-600"
         />
+        {overlayLine && (
+          <path
+            d={overlayLine}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeDasharray="5 3"
+            className="text-amber-500"
+          >
+            <title>CPU steal</title>
+          </path>
+        )}
       </svg>
       {showAxis && (
         <div className="mt-1 flex justify-between text-[10px] text-slate-400">
@@ -511,6 +538,7 @@ export function ResourcesView({
     [pageCount],
   );
 
+  const latestSteal = history.at(-1)?.steal;
   const metricConfig: Record<
     Metric,
     {
@@ -518,6 +546,7 @@ export function ResourcesView({
       icon: React.ComponentType<{ className?: string }>;
       percent: number;
       accessor: (point: ResourceHistoryPoint) => number;
+      overlay?: (point: ResourceHistoryPoint) => number | undefined;
       facts: { label: string; value: string }[];
       consumers: {
         name: string;
@@ -533,11 +562,15 @@ export function ResourcesView({
         icon: Cpu,
         percent: data.cpu.usedPercent,
         accessor: (point) => point.cpu,
+        overlay: (point) => point.steal,
         facts: [
           { label: "Cores", value: String(data.cpu.cores) },
           { label: "Load 1m", value: String(data.cpu.load1) },
           { label: "Load 5m", value: String(data.cpu.load5) },
           { label: "Load 15m", value: String(data.cpu.load15) },
+          ...(latestSteal !== undefined
+            ? [{ label: "Steal", value: `${latestSteal}%` }]
+            : []),
         ],
         consumers: [...data.websites]
           .sort((a, b) => b.cpuPercent - a.cpuPercent)
@@ -605,7 +638,7 @@ export function ResourcesView({
           })),
       },
     }),
-    [data, maxCpu, maxMemory, maxDisk],
+    [data, latestSteal, maxCpu, maxMemory, maxDisk],
   );
 
   const active = detail ? metricConfig[detail] : null;
@@ -763,6 +796,7 @@ export function ResourcesView({
               <HistoryChart
                 points={chartPoints}
                 accessor={metricConfig[metric].accessor}
+                overlay={metricConfig[metric].overlay}
                 height={80}
                 showAxis={false}
               />
@@ -1086,7 +1120,19 @@ export function ResourcesView({
                   <h4 className="mb-2 text-sm font-bold text-slate-700">
                     History ({range === "day" ? "24 hours" : "30 days, hourly averages"})
                   </h4>
-                  <HistoryChart points={chartPoints} accessor={active.accessor} />
+                  <HistoryChart
+                    points={chartPoints}
+                    accessor={active.accessor}
+                    overlay={active.overlay}
+                  />
+                  {active.overlay && (
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      <span className="text-amber-600">Dashed line</span>: CPU
+                      steal, CPU time the host gave to other
+                      virtual machines instead of this one. It stays at 0 on
+                      dedicated hardware.
+                    </p>
+                  )}
                 </div>
                 {detail === "disk" ? (
                   <div>

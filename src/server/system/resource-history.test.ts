@@ -3,10 +3,34 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  cpuPercentages,
   ensureResourceSampler,
   getResourceHistory,
+  parseCpuLine,
   rollUpHours,
 } from "./resource-history";
+
+describe("CPU steal", () => {
+  // user nice system idle iowait irq softirq steal guest guest_nice
+  const stat = (idle: number, steal: number) =>
+    `cpu  1000 0 500 ${idle} 100 0 0 ${steal} 0 0\ncpu0 1 2 3 4 5 6 7 8 9 10\nintr 1\n`;
+
+  it("reads steal from the aggregate line", () => {
+    expect(parseCpuLine(stat(8000, 400))).toEqual({ total: 10000, idle: 8100, steal: 400 });
+    expect(parseCpuLine("intr 1\n")).toBeNull();
+  });
+
+  it("turns two readings into busy and steal percentages", () => {
+    const before = parseCpuLine(stat(8000, 400))!;
+    // 1000 more jiffies: 600 idle, 150 stolen, 250 busy in the guest.
+    const after = { total: before.total + 1000, idle: before.idle + 600, steal: before.steal + 150 };
+    expect(cpuPercentages(before, after)).toEqual({ cpu: 40, steal: 15 });
+    expect(cpuPercentages(undefined, after)).toBeNull();
+    expect(cpuPercentages(after, after)).toBeNull();
+    // Counters primed by an older module copy have no steal yet.
+    expect(cpuPercentages({ total: before.total, idle: before.idle }, after)).toEqual({ cpu: 40, steal: undefined });
+  });
+});
 
 describe("resource history sampler", () => {
   let dir: string;
@@ -60,6 +84,11 @@ describe("hourly resource history", () => {
     ]);
     expect(rollUpHours(points, hourly, now)).toEqual(hourly);
     expect(rollUpHours(points, hourly, now + HOUR)).toHaveLength(3);
+  });
+
+  it("averages steal over the points that have it", () => {
+    const points = [{ ...minute(0, 1, 10) }, { ...minute(0, 2, 10), steal: 4 }, { ...minute(0, 3, 10), steal: 8 }];
+    expect(rollUpHours(points, [], START + HOUR)).toEqual([{ t: START, cpu: 10, mem: 50, disk: 40, steal: 6 }]);
   });
 
   it("keeps 30 days of hours", () => {

@@ -33,7 +33,7 @@ export type DashboardServer = {
   /** The newest resource sample, if the sampler has taken one. */
   point?: ResourceHistoryPoint;
   /** Alert thresholds, in percent. */
-  limits: { cpu: number; memory: number; disk: number };
+  limits: { cpu: number; memory: number; disk: number; steal: number };
   /** YYYY-MM-DD the server is paid until, or "" when not tracked. */
   expiresOn?: string;
   canEditExpiry?: boolean;
@@ -348,6 +348,18 @@ function ServerCard({ server, now }: { server: DashboardServer; now: number }) {
         {point ? (
           <>
             <Meter label="CPU" value={point.cpu} limit={limits.cpu} />
+            {point.steal !== undefined && (
+              <p
+                className={cn(
+                  "-mt-2 text-xs tabular-nums",
+                  point.steal >= limits.steal
+                    ? "font-semibold text-amber-700"
+                    : "text-slate-500",
+                )}
+              >
+                CPU steal {point.steal}% (alert at {limits.steal}%)
+              </p>
+            )}
             <Meter label="Memory" value={point.mem} limit={limits.memory} />
             <Meter label="Disk" value={point.disk} limit={limits.disk} />
           </>

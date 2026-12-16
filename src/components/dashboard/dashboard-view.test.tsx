@@ -59,6 +59,21 @@ describe("dashboard", () => {
     expect(screen.queryByRole("meter")).not.toBeInTheDocument();
   });
 
+  it("shows CPU steal under the CPU meter", () => {
+    render(
+      <DashboardView
+        now={NOW}
+        canCreateSites={false}
+        summary={{ sites: 1, monitored: 1, down: 0, issues: [] }}
+        server={{
+          point: { t: NOW - 60_000, cpu: 40, mem: 20, disk: 30, steal: 12.5 },
+          limits: { cpu: 90, memory: 90, disk: 75, steal: 10 },
+        }}
+      />,
+    );
+    expect(screen.getByText("CPU steal 12.5% (alert at 10%)")).toBeVisible();
+  });
+
   it("shows an all-clear state and server usage against its limits", () => {
     render(
       <DashboardView
@@ -67,7 +82,7 @@ describe("dashboard", () => {
         summary={{ sites: 2, monitored: 2, down: 0, issues: [] }}
         server={{
           point: { t: NOW - 60_000, cpu: 12.4, mem: 91.2, disk: 40 },
-          limits: { cpu: 90, memory: 90, disk: 75 },
+          limits: { cpu: 90, memory: 90, disk: 75, steal: 10 },
         }}
       />,
     );
@@ -77,6 +92,8 @@ describe("dashboard", () => {
       "91",
     );
     expect(screen.getByText("Sampled 1 min ago")).toBeVisible();
+    // Points sampled before steal was recorded show no steal line.
+    expect(screen.queryByText(/CPU steal/)).toBeNull();
     expect(screen.queryByRole("link", { name: "Add website" })).toBeNull();
   });
 
@@ -95,7 +112,7 @@ describe("dashboard", () => {
           canCreateSites={false}
           summary={{ sites: 0, monitored: 0, down: 0, issues: [] }}
           server={{
-            limits: { cpu: 90, memory: 90, disk: 75 },
+            limits: { cpu: 90, memory: 90, disk: 75, steal: 10 },
             expiresOn,
             canEditExpiry: true,
           }}
@@ -132,7 +149,7 @@ describe("dashboard", () => {
         canCreateSites={false}
         summary={{ sites: 0, monitored: 0, down: 0, issues: [] }}
         server={{
-          limits: { cpu: 90, memory: 90, disk: 75 },
+          limits: { cpu: 90, memory: 90, disk: 75, steal: 10 },
           expiresOn: "2027-03-11",
           details: {
             ipv4Addresses: ["203.0.113.10"],
