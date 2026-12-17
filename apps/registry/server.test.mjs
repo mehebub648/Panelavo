@@ -423,11 +423,11 @@ test("shared metadata uses generic previews and keeps private pages out of searc
   });
   const privateDocument = new JSDOM(privateHtml).window.document;
 
-  assert.equal(publicDocument.querySelector('link[rel="icon"][type="image/svg+xml"]')?.getAttribute("href"), "/branding/favicon.svg?v=199");
-  assert.equal(publicDocument.querySelector('link[rel="manifest"]')?.getAttribute("href"), "/site.webmanifest?v=199");
-  assert.equal(publicDocument.querySelector('meta[property="og:image"]')?.getAttribute("content"), "https://panelavo.cloud/branding/social-preview.png?v=199");
+  assert.equal(publicDocument.querySelector('link[rel="icon"][type="image/svg+xml"]')?.getAttribute("href"), "/branding/favicon.svg?v=343");
+  assert.equal(publicDocument.querySelector('link[rel="manifest"]')?.getAttribute("href"), "/site.webmanifest?v=343");
+  assert.equal(publicDocument.querySelector('meta[property="og:image"]')?.getAttribute("content"), "https://panelavo.cloud/branding/social-preview.png?v=343");
   assert.equal(publicDocument.querySelector('meta[name="twitter:card"]')?.getAttribute("content"), "summary_large_image");
-  assert.equal(publicDocument.querySelector('meta[name="theme-color"]')?.getAttribute("content"), "#168447");
+  assert.equal(publicDocument.querySelector('meta[name="theme-color"]')?.getAttribute("content"), "#17689f");
   assert.equal(publicDocument.querySelector('meta[name="robots"]'), null);
   assert.equal(privateDocument.querySelector('meta[name="robots"]')?.getAttribute("content"), "noindex,nofollow");
   assert.equal(privateDocument.querySelector('meta[property="og:title"]')?.getAttribute("content"), "Panelavo Cloud · Your servers. One clear view.");

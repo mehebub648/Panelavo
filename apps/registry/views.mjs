@@ -108,25 +108,25 @@ const layout = ({
   <title>${escapeHtml(title)} · Panelavo Cloud</title>
   <meta name="description" content="${escapeHtml(description)}">
   <meta name="application-name" content="Panelavo Cloud">
-  <meta name="theme-color" content="#168447">
+  <meta name="theme-color" content="#17689f">
   ${nav === "dashboard" || ["Sign in", "Create account", "Review server access", "Approve app access"].includes(title) ? '<meta name="robots" content="noindex,nofollow">' : ""}
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Panelavo Cloud">
   <meta property="og:title" content="Panelavo Cloud · Your servers. One clear view.">
   <meta property="og:description" content="${socialDescription}">
   <meta property="og:url" content="${cloudOrigin}/">
-  <meta property="og:image" content="${cloudOrigin}/branding/social-preview.png?v=199">
+  <meta property="og:image" content="${cloudOrigin}/branding/social-preview.png?v=343">
   <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Panelavo Cloud · Your servers. One clear view.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Panelavo Cloud · Your servers. One clear view.">
   <meta name="twitter:description" content="${socialDescription}">
-  <meta name="twitter:image" content="${cloudOrigin}/branding/social-preview.png?v=199">
-  <link rel="icon" href="/branding/favicon.svg?v=199" type="image/svg+xml">
-  <link rel="icon" href="/favicon.ico?v=199" sizes="16x16 32x32 48x48">
-  <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=199" sizes="180x180">
-  <link rel="manifest" href="/site.webmanifest?v=199">
-  <link rel="stylesheet" href="/styles.css?v=cloud-202">
+  <meta name="twitter:image" content="${cloudOrigin}/branding/social-preview.png?v=343">
+  <link rel="icon" href="/branding/favicon.svg?v=343" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
+  <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
+  <link rel="manifest" href="/site.webmanifest?v=343">
+  <link rel="stylesheet" href="/styles.css?v=cloud-343">
   <script src="/app.js?v=cloud-196-final" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
