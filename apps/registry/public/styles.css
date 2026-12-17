@@ -4213,3 +4213,42 @@ body.home {
 .app-body .badge-reauthorize > span { background: #cb8214; }
 .app-body .workspace-nav .nav-link { color: #41556d; }
 .app-body .workspace-nav .nav-link[aria-current] { color: var(--panel-700); }
+
+/* Account page sections and the shared confirm step (v0.1.366) */
+.account-section + .account-section { margin-top: 32px; }
+.account-section-head { margin-bottom: 14px; }
+.account-section-head h2 { margin: 0; font-size: 1.15rem; }
+.account-section-head p { margin: 6px 0 0; color: #475569; }
+.account-lock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid #bcd8ea;
+  border-radius: 10px;
+  background: #f3f9fd;
+}
+.account-lock p { display: flex; align-items: center; gap: 8px; margin: 0; }
+.account-lock .icon { width: 18px; height: 18px; flex: none; }
+.handoff form.stack-form { display: grid; gap: 14px; }
+.handoff .help-details { font-size: 14px; }
+.confirm-passkey { margin-block: 20px; }
+.confirm-back { margin-top: 20px; }
+.consent-servers { margin-block: 16px; }
+.consent-servers summary { cursor: pointer; font-weight: 600; }
+.consent-servers ul { margin-top: 10px; }
+.consent-permissions { padding-left: 20px; line-height: 1.6; }
+.consent-confirm {
+  margin-top: 20px;
+  padding: 14px 16px;
+  border: 1px solid #bcd8ea;
+  border-radius: 10px;
+  background: #f3f9fd;
+}
+.consent-confirm p { margin: 0 0 10px; }
+.consent-confirm p:last-child { margin-bottom: 0; }
+.handoff .consent-confirm form, .handoff .consent-confirm [data-passkey] { margin-block: 10px; }
+.handoff .form-note { text-align: left; font-size: 14px; line-height: 1.6; }

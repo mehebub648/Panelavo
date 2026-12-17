@@ -147,6 +147,8 @@ function safeNext(value, origin) {
     const parsed = new URL(value, origin);
     const server = panelOrigin(parsed.searchParams.get("server"));
     if (parsed.origin !== origin) return "/dashboard";
+    // The confirm and Account pages carry their own checked return address.
+    if (["/confirm", "/account"].includes(parsed.pathname) && parsed.searchParams.get("next")) return `${parsed.pathname}?next=${encodeURIComponent(safeNext(parsed.searchParams.get("next"), origin))}`;
     if (["/chatgpt", "/account", "/admin", "/permissions", "/ssh", "/activity", "/setup"].includes(parsed.pathname)) return parsed.pathname;
     if (parsed.pathname === "/owner") return "/admin";
     if (parsed.pathname === "/dashboard" && !server && !parsed.searchParams.has("q")) return "/dashboard";
@@ -164,6 +166,18 @@ function safeNext(value, origin) {
     if (/^\/chatgpt\/(?:native-)?approvals\/[A-Za-z0-9_-]{32}$/.test(parsed.pathname)) return parsed.pathname;
     return "/dashboard";
   } catch { return "/dashboard"; }
+}
+
+// Where the Account and confirm pages send the visitor next. Reads `next`, or the
+// `serverId`/`server` fields that links and forms used before v0.1.366.
+function accountNext(values, origin) {
+  const read = (key) => (typeof values?.get === "function" ? values.get(key) : values?.[key]) ?? null;
+  const next = read("next");
+  if (typeof next === "string" && next) return safeNext(next, origin);
+  const serverId = read("serverId");
+  if (UUID.test(serverId ?? "")) return `/servers/${String(serverId).toLowerCase()}`;
+  const server = panelOrigin(read("server"));
+  return server ? `/servers?server=${encodeURIComponent(server)}` : null;
 }
 
 async function body(req, type, limit = MAX_BODY) {
@@ -433,6 +447,13 @@ export async function createRegistryServer(options = {}) {
   });
   const views = options.views ?? registryViews;
   const privilegeAuthOkay = (session, account, currentTime) => options.requireRecentAuth === false || hasRecentPrivilegeAuth(session, account, currentTime);
+  // Every sensitive action sends the visitor to one confirm page that returns them to `next`;
+  // an account without a passkey or authenticator app adds one on the Account page first.
+  const confirmFirst = (res, record, next) => {
+    const back = encodeURIComponent(safeNext(next, config.origin));
+    return redirect(res, hasStrongAuth(record) ? `/confirm?next=${back}` : `/account?next=${back}`);
+  };
+  const renderConfirm = (model) => (views.renderConfirm ?? registryViews.renderConfirm)(model);
   const pendingMfaSetup = async (record) => {
     if (!record.mfaPending?.encryptedSecret || record.mfaPending.expiresAt <= Date.now()) return null;
     const secret = openMfaSecret(record.mfaPending.encryptedSecret, keyring.mfa, record.id);
@@ -617,7 +638,7 @@ export async function createRegistryServer(options = {}) {
         return redirect(res, server ? `/servers?server=${encodeURIComponent(server)}` : "/servers");
       }
 
-      if (url.pathname === "/servers" || url.pathname === "/dashboard" || url.pathname === "/switch-server" || url.pathname === "/owner" || url.pathname === "/admin" || url.pathname === "/account" || url.pathname === "/account/profile" || url.pathname === "/account/mfa" || url.pathname === "/account/passkeys/remove" || url.pathname === "/account/reauthenticate" || url.pathname.startsWith("/admin/") || url.pathname === "/logout" || url.pathname.startsWith("/servers/") || url.pathname.startsWith("/chatgpt/")) {
+      if (url.pathname === "/servers" || url.pathname === "/dashboard" || url.pathname === "/switch-server" || url.pathname === "/owner" || url.pathname === "/admin" || url.pathname === "/account" || url.pathname === "/account/profile" || url.pathname === "/account/mfa" || url.pathname === "/account/passkeys/remove" || url.pathname === "/account/reauthenticate" || url.pathname === "/confirm" || url.pathname.startsWith("/admin/") || url.pathname === "/logout" || url.pathname.startsWith("/servers/") || url.pathname.startsWith("/chatgpt/")) {
         if (!account) {
           if (req.method !== "GET") return json(res, 401, { error: "unauthorized" });
           const next = safeNext(`${url.pathname}${url.search}`, config.origin);
@@ -632,12 +653,12 @@ export async function createRegistryServer(options = {}) {
           return redirect(res, `/servers${params.size ? `?${params}` : ""}`);
         }
         if (req.method === "GET" && url.pathname === "/owner") return redirect(res, "/admin");
-        const reconnectId = url.pathname.match(/^\/servers\/([0-9a-f-]{36})\/reconnect$/i)?.[1];
-        if (req.method === "POST" && (url.pathname === "/servers/connect" || reconnectId || /^\/servers\/[0-9a-f-]{36}\/ssh\/(?:request|run)$/i.test(url.pathname)) && !privilegeAuthOkay(session, accountRecord, currentTime))
+        const serverActionId = url.pathname.match(/^\/servers\/([0-9a-f-]{36})\/(?:reconnect|ssh\/(?:request|run))$/i)?.[1];
+        if (req.method === "POST" && (url.pathname === "/servers/connect" || serverActionId) && !privilegeAuthOkay(session, accountRecord, currentTime))
         {
           // Keep the typed address, so the visitor returns to it after confirming.
           const server = url.pathname === "/servers/connect" ? panelOrigin((await body(req, "form")).origin) : null;
-          return redirect(res, `/account?reauth=required${reconnectId ? `&serverId=${reconnectId}` : server ? `&server=${encodeURIComponent(server)}` : ""}`);
+          return confirmFirst(res, accountRecord, serverActionId ? `/servers/${serverActionId}` : server ? `/servers?server=${encodeURIComponent(server)}` : "/servers");
         }
         if (url.pathname.startsWith("/servers/") && await cloudManagement.handle(req, res, url, account, sessionCsrf, { ...account, sessionVersion: accountRecord.sessionVersion })) return;
         if (req.method === "GET" && url.pathname === "/servers") {
@@ -661,9 +682,17 @@ export async function createRegistryServer(options = {}) {
           return html(res, views.renderOwner(ownerViewModel(state, account, sessionCsrf)));
         }
         if (req.method === "GET" && url.pathname === "/account") {
+          const next = accountNext(url.searchParams, config.origin);
+          // Links from before v0.1.366 still ask for a confirmation here.
+          if (url.searchParams.get("reauth") === "required" && hasStrongAuth(accountRecord)) return confirmFirst(res, accountRecord, next ?? "/account");
           const mfaSetup = await pendingMfaSetup(accountRecord);
-          const serverId = url.searchParams.get("serverId");
-          return html(res, views.renderAccount({ account, csrf: sessionCsrf, mfaSetup, reauthServerId: UUID.test(serverId) ? serverId : null, pendingOrigin: panelOrigin(url.searchParams.get("server")), recent: hasRecentPrivilegeAuth(session, accountRecord, currentTime), reauthRequired: url.searchParams.get("reauth") === "required", success: url.searchParams.get("changed") === "1" ? "Password changed. Other sessions have been signed out." : url.searchParams.get("profile") === "1" ? "Account details updated." : url.searchParams.get("reauth") === "done" ? "Identity confirmed for sensitive actions." : url.searchParams.get("passkey") === "added" ? "Passkey added. You can sign in with it now." : url.searchParams.get("passkey") === "removed" ? "Passkey removed. It can no longer sign in." : url.searchParams.get("mfa") === "disabled" ? "Authenticator app turned off. Other sessions were signed out." : null }));
+          return html(res, views.renderAccount({ account, csrf: sessionCsrf, mfaSetup, next, recent: hasRecentPrivilegeAuth(session, accountRecord, currentTime), success: url.searchParams.get("changed") === "1" ? "Password changed. Other sessions have been signed out." : url.searchParams.get("profile") === "1" ? "Account details updated." : url.searchParams.get("reauth") === "done" ? "Identity confirmed for sensitive actions." : url.searchParams.get("passkey") === "added" ? "Passkey added. You can sign in with it now." : url.searchParams.get("passkey") === "removed" ? "Passkey removed. It can no longer sign in." : url.searchParams.get("mfa") === "disabled" ? "Authenticator app turned off. Other sessions were signed out." : null }));
+        }
+        if (req.method === "GET" && url.pathname === "/confirm") {
+          const next = safeNext(url.searchParams.get("next"), config.origin);
+          if (!hasStrongAuth(accountRecord)) return confirmFirst(res, accountRecord, next);
+          if (hasRecentPrivilegeAuth(session, accountRecord, currentTime)) return redirect(res, next);
+          return html(res, renderConfirm({ account, csrf: sessionCsrf, next }));
         }
         const approvalMatch = url.pathname.match(/^\/chatgpt\/approvals\/([A-Za-z0-9_-]{32})$/);
         const nativeApprovalMatch = url.pathname.match(/^\/chatgpt\/native-approvals\/([A-Za-z0-9_-]{32})$/);
@@ -716,15 +745,15 @@ export async function createRegistryServer(options = {}) {
           setSessionCookie(res, makeSession(changed, config.sessionSecret, currentTime));
           return redirect(res, "/account?changed=1");
         }
-        if (url.pathname === "/account/reauthenticate") {
-          const reauthServerId = UUID.test(form.serverId) ? form.serverId : null;
-          const pendingOrigin = panelOrigin(form.server);
-          const model = { account, csrf: sessionCsrf, reauthServerId, pendingOrigin, reauthRequired: true };
-          if (!permitSensitive(`${account.id}:${ip}`)) return html(res, views.renderAccount({ ...model, error: "Too many verification attempts. Try again later." }), 429);
-          if (!hasStrongAuth(accountRecord)) return html(res, views.renderAccount({ ...model, error: "Add a passkey or an authenticator app first." }), 403);
-          if (!(await verifyPassword(form.currentPassword, accountRecord.passwordHash))) return html(res, views.renderAccount({ ...model, error: "The current password is incorrect." }), 401);
+        if (url.pathname === "/confirm" || url.pathname === "/account/reauthenticate") {
+          // /account/reauthenticate is the address forms used before v0.1.366.
+          const next = accountNext(form, config.origin) ?? "/account";
+          const model = { account, csrf: sessionCsrf, next };
+          if (!permitSensitive(`${account.id}:${ip}`)) return html(res, renderConfirm({ ...model, error: "Too many verification attempts. Try again later." }), 429);
+          if (!hasStrongAuth(accountRecord)) return confirmFirst(res, accountRecord, next);
+          if (!(await verifyPassword(form.currentPassword, accountRecord.passwordHash))) return html(res, renderConfirm({ ...model, error: "The password or code is not correct." }), 401);
           const verification = verifyMfaCode(accountRecord, form.mfaCode, keyring.mfa);
-          if (!verification) return html(res, views.renderAccount({ ...model, error: "The authentication code is not valid." }), 401);
+          if (!verification) return html(res, renderConfirm({ ...model, error: "The password or code is not correct." }), 401);
           const confirmed = await store.mutate((state) => {
             const current = state.accounts.find((candidate) => candidate.id === account.id && candidate.sessionVersion === session.sessionVersion && candidate.passwordHash === accountRecord.passwordHash);
             if (!current) return null;
@@ -737,10 +766,10 @@ export async function createRegistryServer(options = {}) {
           });
           if (!confirmed) return json(res, 409, { error: "account_changed" });
           setSessionCookie(res, makeSession(confirmed, config.sessionSecret, currentTime, { mfa: true }));
-          return redirect(res, reauthServerId ? `/servers/${reauthServerId}` : pendingOrigin ? `/servers?server=${encodeURIComponent(pendingOrigin)}` : "/account?reauth=done");
+          return redirect(res, next === "/account" ? "/account?reauth=done" : next);
         }
         if (url.pathname === "/account/passkeys/remove") {
-          if (!hasRecentPrivilegeAuth(session, accountRecord, currentTime)) return redirect(res, "/account?reauth=required");
+          if (!hasRecentPrivilegeAuth(session, accountRecord, currentTime)) return confirmFirst(res, accountRecord, "/account");
           const removed = await store.mutate((state) => {
             const current = state.accounts.find((candidate) => candidate.id === account.id && candidate.sessionVersion === session.sessionVersion);
             if (!current?.passkeys?.some((item) => item.id === form.passkeyId)) return null;
@@ -752,16 +781,15 @@ export async function createRegistryServer(options = {}) {
           return redirect(res, removed ? "/account?passkey=removed" : "/account");
         }
         if (url.pathname === "/account/mfa") {
-          const pendingOrigin = panelOrigin(form.server);
-          const reauthServerId = UUID.test(form.serverId) ? form.serverId : null;
+          const next = accountNext(form, config.origin);
           // A mistyped code keeps the setup and the visitor's next step on the page.
-          const model = { account, csrf: sessionCsrf, mfaSetup: await pendingMfaSetup(accountRecord), pendingOrigin, reauthServerId };
+          const model = { account, csrf: sessionCsrf, mfaSetup: await pendingMfaSetup(accountRecord), next };
           if (!permitSensitive(`${account.id}:${ip}`)) return html(res, views.renderAccount({ ...model, error: "Too many verification attempts. Try again later." }), 429);
           const operation = String(form.operation ?? "");
           if (!(await verifyPassword(form.currentPassword, accountRecord.passwordHash))) return html(res, views.renderAccount({ ...model, error: "The current password is incorrect." }), 401);
           const recentlyConfirmed = hasRecentPrivilegeAuth(session, accountRecord, currentTime);
           // With a passkey on the account, a password alone must not add another strong sign-in.
-          if (["start", "confirm"].includes(operation) && accountRecord.passkeys?.length && !recentlyConfirmed) return html(res, views.renderAccount({ ...model, mfaSetup: null, reauthRequired: true, error: "Confirm it’s you first, then set up the authenticator app." }), 403);
+          if (["start", "confirm"].includes(operation) && accountRecord.passkeys?.length && !recentlyConfirmed) return html(res, views.renderAccount({ ...model, mfaSetup: null, error: "Confirm it’s you first, then set up the authenticator app." }), 403);
           if (operation === "start") {
             if (accountRecord.mfa?.encryptedSecret) return json(res, 409, { error: "mfa_already_enabled" });
             const setup = createMfaSetup(keyring.mfa, account.id, account.username, config.origin);
@@ -771,7 +799,7 @@ export async function createRegistryServer(options = {}) {
               current.mfaPending = { encryptedSecret: setup.encryptedSecret, expiresAt: Date.now() + 10 * 60_000 };
               return current;
             });
-            return redirect(res, `/account?mfa=setup${reauthServerId ? `&serverId=${reauthServerId}` : pendingOrigin ? `&server=${encodeURIComponent(pendingOrigin)}` : ""}`);
+            return redirect(res, `/account?mfa=setup${next ? `&next=${encodeURIComponent(next)}` : ""}`);
           }
           if (operation === "confirm") {
             if (!accountRecord.mfaPending?.encryptedSecret || accountRecord.mfaPending.expiresAt <= Date.now()) return html(res, views.renderAccount({ ...model, error: "This setup expired. Start it again to get a new key." }), 409);
@@ -790,7 +818,7 @@ export async function createRegistryServer(options = {}) {
             const nextSessionToken = makeSession(enabled, config.sessionSecret, currentTime, { mfa: true });
             setSessionCookie(res, nextSessionToken);
             const nextSession = readSession({ headers: { cookie: `${COOKIE_NAME}=${nextSessionToken}` } }, config.sessionSecret, currentTime);
-            return html(res, views.renderAccount({ account: publicAccount(enabled), csrf: csrf(nextSession, config.sessionSecret), recoveryCodes: recovery.codes, recent: true, pendingOrigin, reauthServerId, success: "Authenticator app turned on. Save these recovery codes now; they will not be shown again." }));
+            return html(res, views.renderAccount({ account: publicAccount(enabled), csrf: csrf(nextSession, config.sessionSecret), recoveryCodes: recovery.codes, recent: true, next, success: "Authenticator app turned on. Save these recovery codes now; they will not be shown again." }));
           }
           if (operation === "disable") {
             if (!accountRecord.mfa?.encryptedSecret) return redirect(res, "/account");
@@ -835,7 +863,7 @@ export async function createRegistryServer(options = {}) {
           const connectionId = String(form.connectionId ?? "").toLowerCase();
           const enable = form.aiAccess === "on";
           if (!enable && form.aiAccess !== "off") return json(res, 400, { error: "invalid_operation" });
-          if (enable && !privilegeAuthOkay(session, accountRecord, currentTime)) return redirect(res, "/account?reauth=required");
+          if (enable && !privilegeAuthOkay(session, accountRecord, currentTime)) return confirmFirst(res, accountRecord, "/permissions");
           const changed = await store.mutate((state) => {
             const connection = state.connections.find((item) => item.id === connectionId && item.accountId === account.id && item.status !== "disconnected");
             if (!connection) return null;
@@ -881,7 +909,7 @@ export async function createRegistryServer(options = {}) {
             }
             if (!privilegeAuthOkay(session, accountRecord, currentTime)) return wantsJson
               ? json(res, 403, { ok: false, error: "strong_auth_required", message: "Confirm your identity with a passkey or authenticator app before changing sensitive access." })
-              : redirect(res, "/account?reauth=required");
+              : confirmFirst(res, accountRecord, "/permissions");
             const updated = await accessPolicy.setPolicy({ accountId: account.id, serverId, tool, action, mode: String(form.mode ?? ""), acknowledgeSshRisk: form.acknowledgeSshRisk === "1" });
             return updated ? success("save") : missingServer();
           } catch (error) {
@@ -897,12 +925,12 @@ export async function createRegistryServer(options = {}) {
           }
         }
         if (nativeApprovalMatch) {
-          if (form.decision === "approve" && !privilegeAuthOkay(session, accountRecord, currentTime)) return redirect(res, "/account?reauth=required");
+          if (form.decision === "approve" && !privilegeAuthOkay(session, accountRecord, currentTime)) return confirmFirst(res, accountRecord, url.pathname);
           const decided = await nativeApprovals.decide({ accountId: account.id, opaque: nativeApprovalMatch[1], decision: form.decision, confirm: form.confirm, confirmation: form.confirmation });
           return decided ? html(res, registryViews.renderNativeApproval({ account, csrf: sessionCsrf, result: form.decision })) : json(res, 409, { error: "confirmation_unavailable_or_invalid" });
         }
         if (approvalMatch) {
-          if (form.decision === "approve" && !privilegeAuthOkay(session, accountRecord, currentTime)) return redirect(res, "/account?reauth=required");
+          if (form.decision === "approve" && !privilegeAuthOkay(session, accountRecord, currentTime)) return confirmFirst(res, accountRecord, url.pathname);
           const decided = await accessPolicy.decideBrowserApproval({ accountId: account.id, opaque: approvalMatch[1], decision: form.decision === "approve" ? "approved" : "denied" });
           return decided ? redirect(res, "/chatgpt") : json(res, 404, { error: "approval_not_found" });
         }
@@ -913,7 +941,7 @@ export async function createRegistryServer(options = {}) {
           if (!connection) return json(res, 404, { error: "server_not_found" });
           const sshAccount = { ...account, sessionVersion: accountRecord.sessionVersion };
           try {
-            if (["request", "refresh"].includes(String(form.operation ?? "")) && !privilegeAuthOkay(session, accountRecord, currentTime)) return redirect(res, "/account?reauth=required");
+            if (["request", "refresh"].includes(String(form.operation ?? "")) && !privilegeAuthOkay(session, accountRecord, currentTime)) return confirmFirst(res, accountRecord, "/ssh");
             if (form.operation === "request") await accountSsh.request({ account: sshAccount, connectionId, unixUser: text(form.unixUser, 64) });
             else if (form.operation === "refresh") {
               const authorizationId = String(form.authorizationId ?? "");
@@ -929,7 +957,7 @@ export async function createRegistryServer(options = {}) {
           }
         }
         if (account.role !== "owner") return json(res, 403, { error: "forbidden" });
-        if (!privilegeAuthOkay(session, accountRecord, currentTime)) return redirect(res, "/account?reauth=required");
+        if (!privilegeAuthOkay(session, accountRecord, currentTime)) return confirmFirst(res, accountRecord, "/admin");
         return await handleAdmin({ res, url, form, store, secret: config.sessionSecret, views, csrfToken: sessionCsrf, account });
       }
       return json(res, 404, { error: "not_found" });
