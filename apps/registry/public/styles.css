@@ -3792,24 +3792,57 @@ form[aria-busy="true"] { opacity: .75; }
   flex: none;
 }
 
-/* AI assistants page: Claude setup */
-.setup-columns {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 22px;
-  margin-top: 18px;
+/* AI assistants page: one list of apps to connect */
+.connect-setup,
+.connect-app {
+  scroll-margin-top: 90px;
 }
-.setup-column h3 {
+.connect-app {
+  border-top: 1px solid var(--line);
+}
+.connect-app > summary {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 0 10px;
-  font-size: 15px;
+  gap: 10px;
+  padding: 14px 2px;
+  font-size: 14px;
+  cursor: pointer;
+  list-style: none;
 }
-.setup-column h3 .icon {
+.connect-app > summary::-webkit-details-marker {
+  display: none;
+}
+.connect-app > summary::after {
+  content: "+";
+  margin-left: auto;
+  color: var(--muted);
+}
+.connect-app[open] > summary::after {
+  content: "−";
+}
+.connect-app > summary:focus-visible {
+  outline: 2px solid var(--panel-500);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+.connect-app > summary .icon {
   width: 18px;
   height: 18px;
   color: var(--panel-600);
+}
+.connect-app > summary small {
+  color: var(--muted);
+}
+.connect-app > .setup-steps {
+  max-width: 720px;
+  padding-bottom: 14px;
+}
+.connect-setup .form-note {
+  margin: 0 0 14px;
+  text-align: left;
+}
+.setup-link {
+  margin: 8px 0 2px;
 }
 .setup-steps {
   margin: 0;
@@ -3846,6 +3879,7 @@ form[aria-busy="true"] { opacity: .75; }
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
   font-size: 12.5px;
 }
 .copy-field-action {
@@ -3860,9 +3894,6 @@ form[aria-busy="true"] { opacity: .75; }
 .copy-field-action .icon {
   width: 15px;
   height: 15px;
-}
-.claude-setup {
-  scroll-margin-top: 90px;
 }
 
 @media (max-width: 980px) {

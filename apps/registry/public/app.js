@@ -368,6 +368,19 @@
     });
   }
 
+  // A link such as /chatgpt#claude opens that app's steps.
+  function setupLinkedDetails() {
+    const open = () => {
+      const target = document.getElementById(window.location.hash.slice(1));
+      if (target instanceof window.HTMLDetailsElement) {
+        target.open = true;
+        target.scrollIntoView();
+      }
+    };
+    window.addEventListener("hashchange", open);
+    open();
+  }
+
   function setup() {
     document.querySelectorAll("[data-tabs]").forEach((root) => safely(() => setupTabs(root)));
     document.querySelectorAll("[data-filter-scope]").forEach((scope) => safely(() => setupFilter(scope)));
@@ -377,6 +390,7 @@
       if (!window.confirm(form.dataset.confirm)) event.preventDefault();
     })));
     safely(setupPolicySaving);
+    safely(setupLinkedDetails);
     if (document.querySelector("[data-policy-saved]") && window.location.pathname === "/chatgpt") {
       safely(() => {
         const url = new URL(window.location.href);

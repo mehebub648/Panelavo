@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudPanelUser, PanelRole } from "@/types/cloudpanel";
+import { connectApps } from "../../../apps/registry/connect-apps.mjs";
 import { McpSetupGuide, mcpAccessSummary } from "./mcp-setup-guide";
 
 const toastMocks = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
@@ -50,52 +51,74 @@ describe("AI access guide", () => {
     expect(mcpAccessSummary("user").detail).toContain("view-only");
   });
 
-  it("leads with Install and Connect and keeps manual MCP setup collapsed", async () => {
+  it("shows the steps of the chosen app for this panel's own address", () => {
     render(
       <McpSetupGuide
         user={user("admin")}
         initialConnections={[]}
-        pluginDownloadUrl="/download/panelavo-plugin.zip"
+        mcpUrl="https://panel.example.com/mcp"
       />,
     );
 
-    expect(
-      screen.getByText("Add Panelavo to ChatGPT or Claude"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Install Panelavo")).toBeVisible();
-    expect(screen.getAllByText("Connect your servers")[0]).toBeVisible();
-    const pluginLink = screen.getByRole("link", { name: "Open Panelavo plugin" });
-    expect(pluginLink).toHaveAttribute(
+    // ChatGPT first, with the address to paste.
+    expect(screen.getByRole("link", { name: "Open ChatGPT plugins" })).toHaveAttribute(
       "href",
-      "https://chatgpt.com/plugins/plugins_6ad50276c7f481918f92695de84dc6e7",
+      "https://chatgpt.com/plugins",
     );
-    expect(pluginLink).toHaveAttribute("target", "_blank");
-    expect(pluginLink).toHaveAttribute("rel", "noopener noreferrer");
-    expect(screen.getByText(/The plugin is currently private/)).toBeVisible();
-    const advanced = screen.getByText(/Advanced: manual MCP/).closest("details")!;
-    expect(advanced.open).toBe(false);
-    expect(screen.getByText("Manual ChatGPT setup")).not.toBeVisible();
-    fireEvent.click(screen.getByText(/Advanced: manual MCP/));
-    expect(advanced.open).toBe(true);
-    expect(
-      (await screen.findAllByText("http://localhost:3000/connect/openai/mcp"))
-        .length,
-    ).toBe(2);
-    expect(screen.getByText("Add custom MCP server")).toBeInTheDocument();
-    expect(screen.getByText("OAuth")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Download local plugin package" }),
-    ).toBeEnabled();
-    expect(screen.getByText("Manual ChatGPT setup")).toBeVisible();
-    expect(screen.getByText(/site 20004/)).toHaveTextContent(
-      "site 20004 starts on port 20004",
+    expect(screen.getByText("https://panel.example.com/mcp")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Claude Web/ }));
+    const claude = new URL(
+      screen.getByRole("link", { name: "Add to Claude" }).getAttribute("href")!,
     );
-    expect(screen.getByText(/Existing sites keep/)).toBeInTheDocument();
-    expect(screen.queryByText(/Generate token/i)).not.toBeInTheDocument();
+    expect(claude.origin).toBe("https://claude.ai");
+    expect(claude.searchParams.get("connectorUrl")).toBe(
+      "https://panel.example.com/mcp",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Codex/ }));
+    expect(
+      screen.getByText("codex mcp add panelavo --url https://panel.example.com/mcp"),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Codex/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    expect(screen.getByText(/Problems are reported for you/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Panelavo Cloud" })).toHaveAttribute(
+      "href",
+      "https://panelavo.cloud/chatgpt",
+    );
     expect(screen.queryByText(/Bearer token/i)).not.toBeInTheDocument();
   });
 
-  it("offers Claude connector, Claude Code command and Claude Code plugin", async () => {
+  it("falls back to the address in the browser", () => {
+    render(<McpSetupGuide user={user("admin")} initialConnections={[]} />);
+    expect(screen.getByText("http://localhost:3000/mcp")).toBeVisible();
+  });
+
+  it("builds editor links that carry only the address", () => {
+    const apps = connectApps("https://panel.example.com/mcp");
+    const href = (id: string) =>
+      apps
+        .find((app) => app.id === id)!
+        .steps.find((step) => step.link)!.link!.href;
+    const cursor = new URL(href("cursor")).searchParams;
+    expect(cursor.get("name")).toBe("panelavo");
+    expect(JSON.parse(atob(cursor.get("config")!))).toEqual({
+      url: "https://panel.example.com/mcp",
+    });
+    expect(
+      JSON.parse(decodeURIComponent(href("vscode").split("?")[1])),
+    ).toEqual({
+      name: "panelavo",
+      type: "http",
+      url: "https://panel.example.com/mcp",
+    });
+  });
+
+  it("keeps the earlier connection and plugin downloads collapsed", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       blob: async () => new Blob(["zip"]),
@@ -117,13 +140,17 @@ describe("AI access guide", () => {
       />,
     );
 
-    expect(screen.getByText("Connect Claude")).toBeVisible();
-    expect(screen.getByText("Add custom connector")).toBeVisible();
+    const summary = screen.getByText("Plugin downloads and earlier connections");
+    const details = summary.closest("details")!;
+    expect(details.open).toBe(false);
+    fireEvent.click(summary);
+    expect(details.open).toBe(true);
     expect(
-      await screen.findByText(
-        "claude mcp add --transport http panelavo http://localhost:3000/connect/openai/mcp",
-      ),
-    ).toBeInTheDocument();
+      screen.getByRole("link", { name: "Open Panelavo plugin" }),
+    ).toHaveAttribute("rel", "noopener noreferrer");
+    expect(
+      screen.getByText("http://localhost:3000/connect/openai/mcp"),
+    ).toBeVisible();
     expect(
       screen.getByText("/plugin install panelavo@panelavo-local"),
     ).toBeVisible();
@@ -167,7 +194,7 @@ describe("AI access guide", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Download local plugin package" }),
+      screen.getByRole("button", { name: "Download Codex plugin" }),
     );
 
     await waitFor(() =>

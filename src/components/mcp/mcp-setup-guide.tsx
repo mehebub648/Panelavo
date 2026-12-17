@@ -5,19 +5,26 @@ import {
   Bot,
   CheckCircle2,
   Download,
+  ExternalLink,
   KeyRound,
   LoaderCircle,
+  MessageSquare,
   Plug,
-  Server,
   ShieldCheck,
-  Sparkles,
-  Terminal,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { CloudPanelUser, PanelRole } from "@/types/cloudpanel";
 import type { PublicMcpConnection } from "@/server/mcp/oauth";
+import { ConnectApps } from "@/components/mcp/connect-apps";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardBody,
+  CardHeader,
+  CardSection,
+  CollapsibleCard,
+} from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { CopyValue } from "@/components/ui/copy-value";
 
@@ -49,36 +56,16 @@ function formatDate(value: string | number | undefined) {
   return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
 }
 
-function NumberedStep({
-  number,
-  title,
-  children,
-}: {
-  number: number;
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <li className="flex gap-3">
-      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-panel-100 text-xs font-bold text-panel-700">
-        {number}
-      </span>
-      <div className="min-w-0 pt-0.5">
-        <p className="text-sm font-semibold text-slate-800">{title}</p>
-        <div className="mt-1 text-sm leading-6 text-slate-500">{children}</div>
-      </div>
-    </li>
-  );
-}
-
 export function McpSetupGuide({
   user,
   initialConnections,
+  mcpUrl = "",
   apiBase = "/api/profile/mcp-connections",
   pluginDownloadUrl = "/api/profile/panelavo-plugin",
 }: {
   user: CloudPanelUser;
   initialConnections: PublicMcpConnection[];
+  mcpUrl?: string;
   apiBase?: string;
   pluginDownloadUrl?: string;
 }) {
@@ -89,24 +76,20 @@ export function McpSetupGuide({
   const [downloading, setDownloading] = useState<"openai" | "claude" | null>(
     null,
   );
-  const [pluginServerUrl, setPluginServerUrl] = useState("");
+  // Only known in the browser; the server sends `mcpUrl` when it can.
+  const [origin, setOrigin] = useState("");
   const access = mcpAccessSummary(user.panelRole);
   const prompts = [
-    "Show my connected Panelavo servers and the websites on each one.",
-    "Check example.com and explain any deployment blockers. Do not change anything yet.",
-    "Create an on-server backup of example.com, then deploy its recommended plan.",
-    "Verify the app, configured port, proxy, and public website for example.com.",
+    "Show my websites and tell me if any of them has a problem.",
+    "example.com does not open. Find out why and fix it.",
+    "Back up example.com, then deploy the newest version.",
+    "Put this project online as a new website.",
   ];
 
-  useEffect(() => {
-    setPluginServerUrl(
-      new URL("/connect/openai/mcp", window.location.origin).toString(),
-    );
-  }, []);
+  useEffect(() => setOrigin(window.location.origin), []);
 
-  const claudeCodeCommand = pluginServerUrl
-    ? `claude mcp add --transport http panelavo ${pluginServerUrl}`
-    : "";
+  const address = mcpUrl || (origin && `${origin}/mcp`);
+  const gatewayUrl = origin && `${origin}/connect/openai/mcp`;
 
   async function downloadPlugin(client: "openai" | "claude") {
     setDownloading(client);
@@ -182,317 +165,89 @@ export function McpSetupGuide({
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5">
-      <section className="overflow-hidden rounded-2xl border border-panel-100 bg-gradient-to-br from-panel-50 via-white to-indigo-50 shadow-card">
-        <div className="grid gap-6 p-5 sm:p-7 lg:grid-cols-[1fr_auto] lg:items-center">
-          <div className="flex items-start gap-4">
-            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-panel-600 text-white shadow-sm">
-              <Bot className="h-6 w-6" />
+      <Card>
+        <CardHeader
+          icon={Bot}
+          title="Connect an AI app"
+          description="Choose your app and follow its steps. You sign in here in your browser; no password or token goes into the app."
+        />
+        {address ? (
+          <ConnectApps url={address} />
+        ) : (
+          <CardBody className="text-sm text-slate-500">
+            Preparing this panel&apos;s address…
+          </CardBody>
+        )}
+        <div className="grid gap-4 border-t border-slate-100 px-5 py-5 text-sm leading-6 text-slate-600 sm:px-6 lg:grid-cols-3">
+          <p className="flex gap-2.5">
+            <ShieldCheck
+              className="mt-1 h-4 w-4 shrink-0 text-panel-600"
+              aria-hidden="true"
+            />
+            <span>
+              <b className="text-slate-800">Your access: {access.title}.</b>{" "}
+              {access.detail} Changes to your role apply at once.
             </span>
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight text-ink">
-                Add Panelavo to ChatGPT or Claude
-              </h2>
-              <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
-                Connect ChatGPT, Codex, Claude or Claude Code, then sign in to
-                your servers in your browser. Your Panelavo password and access
-                tokens never need to be pasted into chat.
-              </p>
-            </div>
-          </div>
-          <div className="rounded-2xl border border-white/80 bg-white/80 p-4 shadow-sm backdrop-blur">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-              Your access
-            </p>
-            <p className="mt-1 flex items-center gap-2 font-bold text-ink">
-              <ShieldCheck className="h-4 w-4 text-panel-600" /> {access.title}
-            </p>
-            <p className="mt-1 max-w-xs text-xs leading-5 text-slate-500">
-              {access.detail}
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section className="overflow-hidden rounded-2xl border border-white/60 bg-white/70 shadow-card backdrop-blur-md">
-        <div className="border-b border-slate-200/70 px-5 py-4 sm:px-6">
-          <h3 className="flex items-center gap-2 font-bold text-ink">
-            <Plug className="h-4 w-4 text-panel-600" /> Connect ChatGPT
-          </h3>
-          <p className="mt-1 text-sm text-slate-500">
-            Install once, then connect the servers you want to manage.
           </p>
-        </div>
-        <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
-          <ol className="space-y-5">
-            <NumberedStep number={1} title="Install Panelavo">
-              Open the plugin in ChatGPT and choose <b>Install</b>. If it is
-              already installed, continue to Connect.
-              <div className="mt-3">
-                <Button asChild>
-                  <a
-                    href="https://chatgpt.com/plugins/plugins_6ad50276c7f481918f92695de84dc6e7"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <Plug className="h-4 w-4" /> Open Panelavo plugin
-                  </a>
-                </Button>
-              </div>
-              <p className="mt-2 text-xs leading-5 text-slate-400">
-                The plugin is currently private. Use a ChatGPT account with
-                access, or use manual setup under Advanced below.
-              </p>
-            </NumberedStep>
-            <NumberedStep number={2} title="Connect your servers">
-              Choose <b>Connect</b> in ChatGPT. On the secure browser page, add
-              each Panelavo server, sign in with your usual account, and approve
-              the connection. Return to ChatGPT to start using Panelavo.
-            </NumberedStep>
-          </ol>
-          <div className="max-w-sm rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-sm leading-6 text-emerald-800">
-            <p className="font-semibold">Uses live Panelavo permissions</p>
-            <p className="mt-1">
-              Each server checks your current role and website assignments on
-              every request. Existing compatible browser connections and access
-              grants keep working until they expire or you disconnect them.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section className="overflow-hidden rounded-2xl border border-white/60 bg-white/70 shadow-card backdrop-blur-md">
-        <div className="border-b border-slate-200/70 px-5 py-4 sm:px-6">
-          <h3 className="flex items-center gap-2 font-bold text-ink">
-            <Sparkles className="h-4 w-4 text-panel-600" /> Connect Claude
-          </h3>
-          <p className="mt-1 text-sm text-slate-500">
-            Claude and Claude Code use the same secure address and browser
-            sign-in. Nothing secret is pasted into Claude.
+          <p className="flex gap-2.5">
+            <MessageSquare
+              className="mt-1 h-4 w-4 shrink-0 text-panel-600"
+              aria-hidden="true"
+            />
+            <span>
+              <b className="text-slate-800">Problems are reported for you.</b>{" "}
+              When Panelavo fails or lacks something, the assistant submits a
+              short report without your files or passwords. Tell it not to if
+              you prefer.
+            </span>
           </p>
-        </div>
-        <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-2">
-          <div className="min-w-0">
-            <h4 className="flex items-center gap-2 font-semibold text-slate-800">
-              <Bot className="h-4 w-4 text-panel-600" /> Claude on the web,
-              desktop or mobile
-            </h4>
-            <ol className="mt-3 space-y-4">
-              <NumberedStep number={1} title="Add a custom connector">
-                In Claude, open <b>Settings → Connectors</b> and choose{" "}
-                <b>Add custom connector</b>. Name it Panelavo and paste this
-                address:
-                <div className="mt-2">
-                  {pluginServerUrl ? (
-                    <CopyValue
-                      value={pluginServerUrl}
-                      className="hover:border-panel-300 w-full justify-between rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-700"
-                    >
-                      {pluginServerUrl}
-                    </CopyValue>
-                  ) : (
-                    <p className="text-xs text-slate-400">
-                      Preparing the secure server address…
-                    </p>
-                  )}
-                </div>
-              </NumberedStep>
-              <NumberedStep number={2} title="Connect your servers">
-                Choose <b>Connect</b>. On the secure browser page, add each
-                Panelavo server, sign in with your usual account, and approve
-                the connection. Then enable Panelavo in a chat&apos;s tools
-                menu.
-              </NumberedStep>
-            </ol>
-            <p className="mt-3 text-xs leading-5 text-slate-400">
-              On Team and Enterprise plans an owner may need to add the
-              connector for the organization first.
-            </p>
-          </div>
-          <div className="min-w-0">
-            <h4 className="flex items-center gap-2 font-semibold text-slate-800">
-              <Terminal className="h-4 w-4 text-panel-600" /> Claude Code
-            </h4>
-            <ol className="mt-3 space-y-4">
-              <NumberedStep number={1} title="Add Panelavo">
-                Run this in your terminal:
-                <div className="mt-2">
-                  {claudeCodeCommand ? (
-                    <CopyValue
-                      value={claudeCodeCommand}
-                      className="hover:border-panel-300 w-full justify-between rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-700"
-                    >
-                      {claudeCodeCommand}
-                    </CopyValue>
-                  ) : (
-                    <p className="text-xs text-slate-400">
-                      Preparing the command…
-                    </p>
-                  )}
-                </div>
-              </NumberedStep>
-              <NumberedStep number={2} title="Sign in">
-                In Claude Code, run <code>/mcp</code>, choose{" "}
-                <b>panelavo</b>, then <b>Authenticate</b> and complete the
-                browser sign-in.
-              </NumberedStep>
-            </ol>
-            <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-500">
-              <p className="font-semibold text-slate-800">
-                Or install the Claude Code plugin
-              </p>
-              <p className="mt-1">
-                The plugin adds the same connection plus Panelavo&apos;s
-                deployment and safety guidance. Unzip it, then in Claude Code
-                run <code>/plugin marketplace add ./panelavo-claude</code> and{" "}
-                <code>/plugin install panelavo@panelavo-local</code>.
-              </p>
-              <div className="mt-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={downloading !== null}
-                  onClick={() => void downloadPlugin("claude")}
-                >
-                  {downloading === "claude" ? (
-                    <LoaderCircle className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Download className="h-4 w-4" />
-                  )}
-                  Download Claude Code plugin
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <details className="rounded-2xl border border-white/60 bg-white/70 shadow-card backdrop-blur-md">
-        <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-4 font-semibold text-slate-700 sm:px-6">
-          <Download className="h-4 w-4 text-panel-600" /> Advanced: manual MCP
-          setup and local plugin
-        </summary>
-        <div className="space-y-6 border-t border-slate-200/70 px-5 py-5 text-sm leading-6 text-slate-500 sm:px-6">
-          <div>
-            <h4 className="font-semibold text-slate-800">Manual ChatGPT setup</h4>
-            <p className="mt-1">
-              If the plugin is unavailable to your ChatGPT account, open ChatGPT
-              Plugins and choose <b>Add custom MCP server</b>. Name it Panelavo,
-              paste this address, and choose <b>OAuth</b>. If asked, choose
-              dynamic registration. Create and install your private plugin,
-              then choose Connect and complete the browser sign-in.
-            </p>
-            <div className="mt-3">
-              {pluginServerUrl ? (
-                <CopyValue
-                  value={pluginServerUrl}
-                  className="hover:border-panel-300 w-full justify-between rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-700"
-                >
-                  {pluginServerUrl}
-                </CopyValue>
-              ) : (
-                <p className="text-xs text-slate-400">
-                  Preparing the secure server address…
-                </p>
-              )}
-            </div>
-          </div>
-          <div>
-            <h4 className="font-semibold text-slate-800">
-              Codex desktop or local plugin
-            </h4>
-            <p>
-              Download this portable package for Codex desktop or a local plugin
-              marketplace. For ChatGPT on the web, use Install → Connect above or
-              the manual setup in this section.
-            </p>
-            <div className="mt-4">
-              <Button
-                type="button"
-                disabled={downloading !== null}
-                onClick={() => void downloadPlugin("openai")}
+          <p className="flex gap-2.5">
+            <Plug
+              className="mt-1 h-4 w-4 shrink-0 text-panel-600"
+              aria-hidden="true"
+            />
+            <span>
+              <b className="text-slate-800">Several servers?</b> Connect them
+              all at once with the free{" "}
+              <a
+                className="font-semibold text-panel-700 underline underline-offset-2"
+                href="https://panelavo.cloud/chatgpt"
+                target="_blank"
+                rel="noopener noreferrer"
               >
-                {downloading === "openai" ? (
-                  <LoaderCircle className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Download className="h-4 w-4" />
-                )}
-                Download local plugin package
-              </Button>
-            </div>
-            <p className="mt-2 text-xs leading-5 text-slate-400">
-              Panelavo verifies that this panel&apos;s hosted connection service
-              is enabled before creating the ZIP.
-            </p>
-          </div>
+                Panelavo Cloud
+              </a>{" "}
+              address instead.
+            </span>
+          </p>
         </div>
-      </details>
+      </Card>
 
-      <section className="rounded-2xl border border-white/60 bg-white/70 p-5 shadow-card backdrop-blur-md sm:p-6">
-        <h3 className="flex items-center gap-2 font-bold text-ink">
-          <Server className="h-4 w-4 text-panel-600" /> How Panelavo keeps
-          deployments aligned
-        </h3>
-        <div className="mt-4 grid gap-3 md:grid-cols-3">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-600">
-            <b className="text-slate-800">Site ID and port</b>
-            <p className="mt-1">
-              A new app defaults to the same port as its site ID: site 20004
-              starts on port 20004. Existing sites keep their current CloudPanel
-              upstream unless you explicitly change it.
-            </p>
-          </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-600">
-            <b className="text-slate-800">App binding</b>
-            <p className="mt-1">
-              Apps read PORT and listen on 127.0.0.1. Docker publishes only the
-              configured host port on 127.0.0.1. A custom upstream is an
-              exceptional fallback.
-            </p>
-          </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-600">
-            <b className="text-slate-800">Safe verification</b>
-            <p className="mt-1">
-              The plugin checks permissions, backups, app health, listener
-              ownership, proxy response, and the public website, and reports
-              verification warnings separately from application health.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section className="rounded-2xl border border-white/60 bg-white/70 p-5 shadow-card backdrop-blur-md sm:p-6">
-        <h3 className="flex items-center gap-2 font-bold text-ink">
-          <Plug className="h-4 w-4 text-panel-600" /> Try asking
-        </h3>
-        <p className="mt-1 text-sm text-slate-500">
-          Replace example.com with one of your websites.
-        </p>
-        <div className="mt-4 grid gap-3 md:grid-cols-2">
+      <Card>
+        <CardHeader
+          icon={MessageSquare}
+          title="Try asking"
+          description="Replace example.com with one of your websites."
+        />
+        <CardBody className="grid gap-3 md:grid-cols-2">
           {prompts.map((prompt) => (
             <CopyValue
               key={prompt}
               value={prompt}
-              className="hover:border-panel-300 w-full justify-between rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-700 hover:bg-panel-50/50"
+              className="w-full justify-between rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-700 hover:border-panel-300"
             >
               {prompt}
             </CopyValue>
           ))}
-        </div>
-      </section>
+        </CardBody>
+      </Card>
 
-      <section className="overflow-hidden rounded-2xl border border-white/60 bg-white/70 shadow-card backdrop-blur-md">
-        <div className="flex items-start gap-3 border-b border-slate-200/70 px-5 py-4 sm:px-6">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-panel-50 text-panel-600">
-            <KeyRound className="h-4 w-4" />
-          </span>
-          <div>
-            <h3 className="font-bold text-ink">Existing AI connections</h3>
-            <p className="mt-0.5 text-sm text-slate-500">
-              Existing compatible connections remain available. Disconnect only
-              the access you no longer want.
-            </p>
-          </div>
-        </div>
+      <Card className="overflow-hidden">
+        <CardHeader
+          icon={KeyRound}
+          title="Connected apps"
+          description="Disconnect an app to end its access at once."
+        />
         {connections.length ? (
           <div className="divide-y divide-slate-100">
             {connections.map((connection) => (
@@ -535,15 +290,93 @@ export function McpSetupGuide({
           <div className="px-5 py-10 text-center sm:px-6">
             <Plug className="mx-auto h-8 w-8 text-slate-300" />
             <p className="mt-3 font-semibold text-slate-700">
-              No existing AI connections
+              No app is connected yet
             </p>
             <p className="mt-1 text-sm text-slate-500">
-              Connect Panelavo in ChatGPT or Claude above, then complete the
-              browser sign-in.
+              Connect one above. It appears here after you sign in.
             </p>
           </div>
         )}
-      </section>
+      </Card>
+
+      <CollapsibleCard
+        icon={Download}
+        title="Plugin downloads and earlier connections"
+        description="Only needed for the earlier connection service, or to install Panelavo as a local plugin."
+      >
+        <CardSection
+          title="Panelavo plugin in ChatGPT"
+          description="A private plugin for accounts that were given access. Everyone else uses the steps above."
+        >
+          <div className="p-5 sm:px-6">
+            <Button asChild variant="outline">
+              <a
+                href="https://chatgpt.com/plugins/plugins_6ad50276c7f481918f92695de84dc6e7"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open Panelavo plugin
+                <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              </a>
+            </Button>
+          </div>
+        </CardSection>
+        <CardSection
+          title="Earlier connection address"
+          description="Apps connected through this address keep working. An administrator must have turned the service on."
+        >
+          <div className="p-5 sm:px-6">
+            {gatewayUrl ? (
+              <CopyValue
+                value={gatewayUrl}
+                className="w-full justify-between rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-700 hover:border-panel-300"
+              >
+                {gatewayUrl}
+              </CopyValue>
+            ) : null}
+          </div>
+        </CardSection>
+        <CardSection
+          title="Local plugin packages"
+          description="They use the earlier connection address and include Panelavo's guides."
+        >
+          <div className="space-y-3 p-5 text-sm leading-6 text-slate-500 sm:px-6">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={downloading !== null}
+                onClick={() => void downloadPlugin("claude")}
+              >
+                {downloading === "claude" ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                Download Claude Code plugin
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={downloading !== null}
+                onClick={() => void downloadPlugin("openai")}
+              >
+                {downloading === "openai" ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                Download Codex plugin
+              </Button>
+            </div>
+            <p>
+              Claude Code: unzip it, run{" "}
+              <code>/plugin marketplace add ./panelavo-claude</code>, then{" "}
+              <code>/plugin install panelavo@panelavo-local</code>.
+            </p>
+          </div>
+        </CardSection>
+      </CollapsibleCard>
 
       {disconnecting ? (
         <ConfirmDialog

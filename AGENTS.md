@@ -11,6 +11,7 @@ Panelavo is a Next.js 15 companion UI for a local CloudPanel installation. Cloud
 - `src/server/auth`: authentication, authorization, and sessions.
 - `src/server/mcp`: personal bearer tokens, same-origin OAuth, remote Streamable HTTP MCP, and role-aware website tools.
 - `plugins/panelavo/skills`: the AI guides, served by every MCP server (`src/server/mcp/skills.ts`) and packed into the plugins. `apps/registry/skills` is a copy for the Cloud: after an edit run `node scripts/sync-cloud-skills.mjs`, and bump `plugins/panelavo/plugin.json` together with its `.claude-plugin/plugin.json`.
+- `apps/registry/connect-apps.mjs`: the steps to connect each AI app, rendered by the panel's AI access page and the Cloud's `/chatgpt` page. Change them only there.
 - `src/server/updates` and `scripts/self-update.sh`: staged, non-root panel updates.
 - `scripts/cloudpanel-bridge.php`: allow-listed local Symfony/Doctrine bridge for CloudPanel reads and narrowly mapped site-management actions. `--daemon` runs it as the long-lived broker (`panelavo-broker.service`, fork per request on `/run/panelavo-broker/broker.sock`); `src/server/cloudpanel/broker-socket.ts` is its client, with the one-shot `sudo` broker as fallback. Both run one request path: never add daemon-only actions or let anyone but root and the panel user open the socket.
 - `setup.sh`: root provisioning for supported Debian/Ubuntu servers.
@@ -56,6 +57,9 @@ Self-updates must run as the panel site user, preserve `.data` and `.env.local`,
 ## Learned
 
 - AI assistants must report Panelavo errors, bugs and improvement ideas themselves, without asking the user (user, 2026-12-17). Keep that rule in the first 512 characters of the MCP instructions (ChatGPT and Codex show the model no more) and the whole text under 2,048 (`src/server/mcp/instructions.ts`, `apps/registry/plugin-mcp.mjs`, `src/server/plugin/server.ts`).
+- ChatGPT, Codex, Claude and VS Code now sign in with a client metadata document (the `client_id` is an HTTPS URL) and expect `iss` in the callback. One such `client_id` is shared by everyone who uses that app, so never reuse or revoke a grant by client; dynamic registration stays for older apps.
+- AI setup steps and limits change often: check the vendor's current docs before editing `connect-apps.mjs` (last checked 2026-12-17).
+- Preview a page without CloudPanel: a temporary `src/app/zz-…/page.tsx` that renders the component with sample props, under `next dev`. Delete it and the generated `.next/types` afterwards, or `tsc` fails.
 
 - Each server panel is the main app and must work fully when `panelavo.cloud` is offline; the Cloud is an optional multi-panel add-on (user, 2026-12-17). Give the Cloud read-mostly overviews and only light actions through the panel's own MCP tools, and link into the panel for real management; never make a panel feature depend on the Cloud.
 

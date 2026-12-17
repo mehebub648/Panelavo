@@ -359,15 +359,20 @@ test("home page and AI assistants page cover ChatGPT, Claude and Claude Code", a
   assert.deepEqual([...home.querySelectorAll(".assistant-chips li")].map((item) => item.textContent), ["ChatGPT", "Codex", "Claude", "Claude Code"]);
   assert.equal(home.querySelectorAll(".step-grid li").length, 3);
   assert.ok(home.querySelectorAll(".faq-item").length >= 5);
-  assert.ok(home.querySelector('a.assistant-card[href="/chatgpt#claude"]'));
+  for (const id of ["chatgpt", "codex", "claude", "claude-code"]) assert.ok(home.querySelector(`a.assistant-card[href="/chatgpt#${id}"]`), id);
 
   for (const page of [renderChatgpt({}), renderChatgpt({ account: { id: "a", username: "member" }, csrf: "c" })]) {
     const document = new JSDOM(page).window.document;
     assert.equal(document.querySelector("h1").textContent, "AI assistants");
-    const claude = document.getElementById("claude");
-    assert.ok(claude, "Claude setup is shown signed in and signed out");
-    const copies = [...claude.querySelectorAll("[data-copy]")].map((item) => item.getAttribute("data-copy"));
-    assert.deepEqual(copies, ["https://panelavo.cloud/mcp", "claude mcp add --transport http panelavo https://panelavo.cloud/mcp"]);
+    const copies = (id) => [...document.getElementById(id).querySelectorAll("[data-copy]")].map((item) => item.getAttribute("data-copy"));
+    assert.deepEqual([...document.querySelectorAll(".connect-app")].map((item) => item.id), ["chatgpt", "claude", "claude-code", "codex", "cursor", "vscode", "gemini", "other"], "every app is shown signed in and signed out");
+    assert.deepEqual(copies("chatgpt"), ["https://panelavo.cloud/mcp"]);
+    assert.deepEqual(copies("claude-code"), ["claude mcp add --transport http panelavo https://panelavo.cloud/mcp", "claude mcp login panelavo"]);
+    assert.deepEqual(copies("codex"), ["codex mcp add panelavo --url https://panelavo.cloud/mcp", "codex mcp login panelavo"]);
+    const link = new URL(document.querySelector("#claude a").getAttribute("href"));
+    assert.equal(link.hostname, "claude.ai");
+    assert.equal(link.searchParams.get("connectorUrl"), "https://panelavo.cloud/mcp");
+    assert.match(document.getElementById("connect").textContent, /submits a short report/);
     assert.ok(document.querySelector('nav a[href="/chatgpt"]').textContent.includes("AI assistants"));
   }
 });
