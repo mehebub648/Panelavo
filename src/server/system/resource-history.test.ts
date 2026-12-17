@@ -88,7 +88,7 @@ describe("hourly resource history", () => {
 
   it("averages steal over the points that have it", () => {
     const points = [{ ...minute(0, 1, 10) }, { ...minute(0, 2, 10), steal: 4 }, { ...minute(0, 3, 10), steal: 8 }];
-    expect(rollUpHours(points, [], START + HOUR)).toEqual([{ t: START, cpu: 10, mem: 50, disk: 40, steal: 6 }]);
+    expect(rollUpHours(points, [], START + HOUR)).toEqual([{ t: START, cpu: 10, mem: 50, disk: 40, steal: 6, stealMax: 8 }]);
   });
 
   it("keeps 30 days of hours", () => {

@@ -67,7 +67,7 @@ export function rollUpHours(
       cpu: average(inHour.map((point) => point.cpu)),
       mem: average(inHour.map((point) => point.mem)),
       disk: average(inHour.map((point) => point.disk)),
-      ...(steal.length ? { steal: average(steal) } : {}),
+      ...(steal.length ? { steal: average(steal), stealMax: Math.max(...steal) } : {}),
     });
   }
   return next.length > MAX_HOURLY ? next.slice(-MAX_HOURLY) : next;

@@ -89,6 +89,20 @@ describe("ResourcesView", () => {
     expect(screen.getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("offers the CPU steal report for the chosen range", () => {
+    render(<ResourcesView initialData={resources()} initialHistory={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: "30 days" }));
+    fireEvent.click(screen.getAllByText("CPU")[0].closest("button")!);
+    expect(screen.getByRole("link", { name: "Report (.txt)" })).toHaveAttribute(
+      "href",
+      "/api/server/resources/steal-report?range=month&format=txt",
+    );
+    expect(screen.getByRole("link", { name: "Data (.csv)" })).toHaveAttribute(
+      "href",
+      "/api/server/resources/steal-report?range=month&format=csv",
+    );
+  });
+
   it("paginates and filters website rows without mixing in system users", () => {
     render(<ResourcesView initialData={resources()} initialHistory={[]} />);
 

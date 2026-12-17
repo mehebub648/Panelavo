@@ -8,6 +8,7 @@ import {
   Cpu,
   ChevronLeft,
   ChevronRight,
+  Download,
   HardDrive,
   LoaderCircle,
   MemoryStick,
@@ -1134,6 +1135,39 @@ export function ResourcesView({
                     </p>
                   )}
                 </div>
+                {detail === "cpu" && (
+                  <div className="rounded-xl border border-slate-200/70 bg-slate-50/60 p-4">
+                    <h4 className="text-sm font-bold text-slate-700">
+                      CPU steal report
+                    </h4>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      For your VPS provider: server identity, how steal is
+                      measured, a summary, periods above the alert threshold
+                      and every sample, in UTC.{" "}
+                      {range === "day"
+                        ? "Last 24 hours, one row per minute."
+                        : "Last 30 days, one row per hour (average and worst minute)."}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {(
+                        [
+                          ["txt", "Report (.txt)"],
+                          ["csv", "Data (.csv)"],
+                        ] as const
+                      ).map(([format, label]) => (
+                        <Button key={format} asChild variant="outline" size="sm">
+                          <a
+                            href={`/api/server/resources/steal-report?range=${range}&format=${format}`}
+                            download
+                          >
+                            <Download className="h-4 w-4" />
+                            {label}
+                          </a>
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {detail === "disk" ? (
                   <div>
                     <div className="mb-2 flex flex-wrap items-center justify-between gap-3">

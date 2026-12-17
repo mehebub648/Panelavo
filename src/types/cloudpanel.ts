@@ -375,6 +375,8 @@ export interface ResourceHistoryPoint {
   disk: number;
   /** CPU steal percent; missing on points sampled before v0.1.339. */
   steal?: number;
+  /** Hourly points only: the highest one-minute steal in the hour (v0.1.340+). */
+  stealMax?: number;
 }
 
 export type UpdateProfileInput =
