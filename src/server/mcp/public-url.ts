@@ -2,7 +2,7 @@ import {
   getPanelKnownDomains,
   getPanelPublicDomain,
 } from "@/server/sites/panel-self";
-import { MCP_SCOPES } from "./scopes";
+import { MCP_SCOPE, MCP_SCOPES } from "./scopes";
 
 export type McpPublicUrls = {
   origin: string;
@@ -109,7 +109,9 @@ export function mcpProtectedResourceMetadata(urls: McpPublicUrls) {
   return {
     resource: urls.resource,
     authorization_servers: [urls.issuer],
-    scopes_supported: [...MCP_SCOPES],
+    // The basic set an app should ask for. Administration is an extra scope
+    // that an app or Panelavo Cloud requests on purpose.
+    scopes_supported: [MCP_SCOPE],
     bearer_methods_supported: ["header"],
     resource_documentation: `${urls.origin}/ai-access`,
   };
@@ -126,6 +128,8 @@ export function mcpAuthorizationServerMetadata(urls: McpPublicUrls) {
     grant_types_supported: ["authorization_code", "refresh_token"],
     token_endpoint_auth_methods_supported: ["none"],
     code_challenge_methods_supported: ["S256"],
+    client_id_metadata_document_supported: true,
+    authorization_response_iss_parameter_supported: true,
     scopes_supported: [...MCP_SCOPES],
   };
 }

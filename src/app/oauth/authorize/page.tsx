@@ -13,6 +13,7 @@ import {
 } from "@/server/mcp/oauth";
 import { getMcpPublicUrlsFromHeaders } from "@/server/mcp/public-url";
 import {
+  offersServerAdministration,
   requestsServerAdministration,
   SERVER_ADMIN_CONSENT_DETAILS,
 } from "./consent-model";
@@ -105,6 +106,11 @@ export default async function McpAuthorizePage({
 
   const consent = await createMcpConsent(authorization, session.user);
   const administrationRequested = requestsServerAdministration(consent.scope);
+  const administrationOffered = offersServerAdministration(
+    session.user.panelRole,
+    consent.scope,
+    authorization.redirectUri,
+  );
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-50 px-6 py-12">
       <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-8 shadow-sm sm:p-10">
@@ -121,8 +127,19 @@ export default async function McpAuthorizePage({
               Allow {consent.clientName} to use Panelavo?
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              Returning to {consent.redirectHost}
+              {consent.localApp
+                ? "Runs on your own computer"
+                : `Returning to ${consent.redirectHost}`}
+              {consent.clientHost
+                ? ` · Identity published by ${consent.clientHost}`
+                : ""}
             </p>
+            {consent.localApp ? (
+              <p className="mt-1 text-sm text-slate-500">
+                Continue only if you just started this connection yourself on
+                this computer.
+              </p>
+            ) : null}
           </div>
         </div>
 
@@ -176,6 +193,24 @@ export default async function McpAuthorizePage({
           className="mt-8 grid gap-3 sm:grid-cols-2"
         >
           <input type="hidden" name="consent_token" value={consent.token} />
+          {administrationOffered ? (
+            <label className="flex cursor-pointer gap-3 rounded-xl border border-slate-200 p-4 text-sm leading-6 text-slate-600 sm:col-span-2">
+              <input
+                type="checkbox"
+                name="administration"
+                value="1"
+                className="mt-1 h-4 w-4 shrink-0 accent-panel-600"
+              />
+              <span>
+                <b className="text-slate-900">
+                  Also allow server administration
+                </b>
+                <br />
+                Users, panel settings, updates, VPN and audit records. Leave
+                this off if you only want help with websites.
+              </span>
+            </label>
+          ) : null}
           <button
             type="submit"
             name="decision"

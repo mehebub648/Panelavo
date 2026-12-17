@@ -247,3 +247,79 @@ export async function postPublicJson<T>(
     request.end(payload);
   });
 }
+
+/** Reads one small JSON document from a public HTTPS address. Redirects are refused. */
+export async function getPublicJson(
+  address: string,
+  maxBytes: number,
+  timeoutMs: number,
+): Promise<{ body: unknown; cacheControl: string }> {
+  const target = new URL(address);
+  const { url, addresses } = await resolvePublicOrigin(target.origin);
+  // Ordinary global IPv6 only: no mapped, translation or tunnel ranges.
+  const selected = addresses.find(
+    ({ address: ip, family }) =>
+      family === 4 || (/^[23][0-9a-f]{3}:/i.test(ip) && !/^200[12]:/i.test(ip)),
+  );
+  const failed = (message: string) =>
+    new AppError("REMOTE_ERROR", message, 502);
+  if (!selected) throw failed("The app's identity address is not reachable.");
+  return new Promise((resolve, reject) => {
+    const request = httpsRequest(
+      {
+        hostname: url.hostname,
+        servername: url.hostname,
+        port: 443,
+        path: target.pathname,
+        method: "GET",
+        agent: false,
+        headers: { accept: "application/json", "user-agent": "Panelavo/1" },
+        lookup: (_hostname, options, callback) => {
+          if (options.all) callback(null, [selected]);
+          else callback(null, selected.address, selected.family);
+        },
+      },
+      (response) => {
+        if (response.statusCode !== 200) {
+          response.resume();
+          request.destroy();
+          reject(failed("The app's identity document could not be read."));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        response.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > maxBytes) {
+            request.destroy();
+            reject(failed("The app's identity document is too large."));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on("error", () =>
+          reject(failed("The app's identity document could not be read.")),
+        );
+        response.on("end", () => {
+          try {
+            resolve({
+              body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+              cacheControl: response.headers["cache-control"] ?? "",
+            });
+          } catch {
+            reject(failed("The app's identity document is not valid JSON."));
+          }
+        });
+      },
+    );
+    const deadline = setTimeout(
+      () => request.destroy(new Error("timeout")),
+      timeoutMs,
+    );
+    request.on("close", () => clearTimeout(deadline));
+    request.on("error", () =>
+      reject(failed("The app's identity address did not respond.")),
+    );
+    request.end();
+  });
+}

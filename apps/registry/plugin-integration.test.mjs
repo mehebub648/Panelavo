@@ -162,7 +162,7 @@ test("browser OAuth connects an exact account to the real HTTP MCP transport and
 
   let response = await fetch(`${fx.base}/mcp`, { redirect: "manual" });
   assert.equal(response.status, 401);
-  assert.equal(response.headers.get("www-authenticate"), `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`);
+  assert.equal(response.headers.get("www-authenticate"), `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp", scope="panelavo:access"`);
 
   response = await fetch(`${fx.base}/privacy`);
   assert.equal(

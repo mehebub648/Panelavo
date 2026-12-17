@@ -439,7 +439,7 @@ export function createAccountPluginMcp({ store, management, oauth, origin, acces
       let verified;
       try { verified = await oauth.verify(req); } catch { verified = null; }
       let response;
-      if (!verified) response = failure(401, "Connect your Panelavo account to use its servers.", { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
+      if (!verified) response = failure(401, "Connect your Panelavo account to use its servers.", { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="panelavo:access"` });
       else {
         let size = 0;
         const chunks = [];

@@ -1,8 +1,10 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { normalizeConnectionLabel } from "./accounts.mjs";
+import { createClientMetadata, isMetadataClientId } from "./client-metadata.mjs";
 
 const SCOPE = "panelavo:access";
+const MAX_SHARED_GRANTS = 10;
 const MAX_BODY = 16 * 1024;
 const REQUEST_AGE = 5 * 60_000;
 const CODE_AGE = 2 * 60_000;
@@ -39,6 +41,19 @@ function redirectUri(value) {
   } catch { return null; }
 }
 
+// Exact match, except that an app on the user's computer may use any free port.
+function redirectAllowed(registered, requested) {
+  if (registered.includes(requested)) return true;
+  const url = new URL(requested);
+  return url.protocol === "http:" && registered.some((value) => {
+    const item = new URL(value);
+    return item.protocol === "http:" && item.hostname === url.hostname && item.pathname === url.pathname && item.search === url.search;
+  });
+}
+
+// Refresh tokens are always issued, so the generic request for them is accepted and adds nothing.
+const scopeAllowed = (value) => value === undefined || value === null || (typeof value === "string" && value.split(/\s+/).filter((item) => item && item !== "offline_access").join(" ") === SCOPE);
+
 function cspFormActionOrigin(value) {
   try {
     const url = new URL(value);
@@ -57,7 +72,8 @@ async function read(req, type, allowed) {
   try { value = type === "json" ? JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") : new URLSearchParams(Buffer.concat(chunks).toString("utf8")); }
   catch { throw Object.assign(new Error("invalid_request"), { status: 400 }); }
   if (type === "form") {
-    for (const key of value.keys()) if (!allowed.has(key) || value.getAll(key).length !== 1) throw Object.assign(new Error("invalid_request"), { status: 400 });
+    // OAuth requires unknown parameters to be ignored and known ones to be unique.
+    for (const key of [...new Set(value.keys())]) { if (!allowed.has(key)) value.delete(key); else if (value.getAll(key).length !== 1) throw Object.assign(new Error("invalid_request"), { status: 400 }); }
     return Object.fromEntries(value);
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw Object.assign(new Error("invalid_request"), { status: 400 });
@@ -98,18 +114,26 @@ function liveAccount(state, account, session) {
   return state.accounts.find((item) => item.id === account.id && item.sessionVersion === session.sessionVersion) ?? null;
 }
 
-function authorizeInput(url, state, resource) {
-  const keys = new Set(["client_id", "redirect_uri", "response_type", "scope", "state", "code_challenge", "code_challenge_method", "resource", "ui_locales"]);
-  for (const key of url.searchParams.keys()) if (!keys.has(key) || url.searchParams.getAll(key).length !== 1) return null;
-  const client = state.pluginClients.find((item) => item.id === url.searchParams.get("client_id"));
+function authorizeInput(url, client, resource) {
+  // Unknown parameters such as prompt are ignored, as OAuth requires.
+  const keys = ["client_id", "redirect_uri", "response_type", "scope", "state", "code_challenge", "code_challenge_method", "resource", "ui_locales"];
+  if (keys.some((key) => url.searchParams.getAll(key).length > 1)) return null;
   const callback = redirectUri(url.searchParams.get("redirect_uri"));
   const challenge = url.searchParams.get("code_challenge");
-  if (!client || !callback || !client.redirectUris.includes(callback) || url.searchParams.get("response_type") !== "code" || url.searchParams.get("scope") !== SCOPE || url.searchParams.get("resource") !== resource || url.searchParams.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(challenge ?? "")) return null;
+  if (!client || !callback || !redirectAllowed(client.redirectUris, callback) || url.searchParams.get("response_type") !== "code" || !scopeAllowed(url.searchParams.get("scope")) || url.searchParams.get("resource") !== resource || url.searchParams.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(challenge ?? "")) return null;
   const stateValue = url.searchParams.get("state");
   if (stateValue !== null && (stateValue.length > 1_024 || /[\u0000-\u001f\u007f]/.test(stateValue))) return null;
   const uiLocales = url.searchParams.get("ui_locales");
   if (uiLocales !== null && (uiLocales.length > 256 || !/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*(?: [A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*)*$/.test(uiLocales))) return null;
   return { client, redirectUri: callback, state: stateValue, codeChallenge: challenge };
+}
+
+function destination(request) {
+  const url = new URL(request.redirectUri);
+  const published = request.clientHost ? ` Identity published by ${request.clientHost}.` : "";
+  return url.protocol === "http:"
+    ? `This app runs on your own computer. Continue only if you just started this connection yourself.${published}`
+    : `You will return to ${url.host}.${published}`;
 }
 
 function consentPage(account, csrf, requestValue, request, connections, strongAuth) {
@@ -118,7 +142,7 @@ function consentPage(account, csrf, requestValue, request, connections, strongAu
     const name = `${item.serverIp || "IP unavailable"}${label ? ` (${label})` : ""}`;
     return `<li><strong>${escape(name)}</strong><br><small>${escape(item.region || "Region unavailable")} · ${escape(item.remoteUser?.username || "Local account unavailable")}</small></li>`;
   }).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect ${escape(request.clientName)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css"></head><body><main class="page-shell narrow"><section class="prose-card"><span class="eyebrow">Your Panelavo account</span><h1>Connect ${escape(request.clientName)} to Panelavo?</h1><p>Signed in as <strong>${escape(account.username)}</strong>.</p><p>This gives the app access to the servers connected to this Panelavo account, limited by each server's live permissions. Servers connected to this account later will also be available.</p><ul>${rows || "<li>No active servers are currently connected.</li>"}</ul><h2>App permissions</h2><ul><li><strong>Website tools:</strong> use each linked local account's live permissions.</li><li><strong>Account and panel administration:</strong> available only where that linked account is currently a Super Admin, and still follows your Panelavo Cloud access policy.</li><li><strong>Account SSH:</strong> blocked until you enroll and approve it separately for that exact server.</li></ul><p>Unknown, sensitive and write actions ask before they run. Passwords, MFA secrets and native browser sessions are never shared with the app.</p><p>This connection lasts up to 30 days. Disconnect it any time on the <a href="/chatgpt">ChatGPT page</a>. Panelavo never shares local passwords or stored SSH keys.</p>${strongAuth ? "" : '<div class="alert alert-error" role="alert">Enable MFA and confirm your password plus current authentication code on the <a href="/account" target="_blank" rel="noopener">Account page</a>, then reload this approval.</div>'}<form method="post" action="/plugin/oauth/authorize"><input type="hidden" name="request" value="${escape(requestValue)}"><input type="hidden" name="csrf" value="${escape(csrf)}"><button class="button" name="decision" value="approve"${strongAuth ? "" : " disabled"}>Allow these permissions</button><button class="button button-secondary" name="decision" value="deny">Cancel</button></form></section></main></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect ${escape(request.clientName)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css"></head><body><main class="page-shell narrow"><section class="prose-card"><span class="eyebrow">Your Panelavo account</span><h1>Connect ${escape(request.clientName)} to Panelavo?</h1><p>Signed in as <strong>${escape(account.username)}</strong>.</p><p><small>${escape(destination(request))}</small></p><p>This gives the app access to the servers connected to this Panelavo account, limited by each server's live permissions. Servers connected to this account later will also be available.</p><ul>${rows || "<li>No active servers are currently connected.</li>"}</ul><h2>App permissions</h2><ul><li><strong>Website tools:</strong> use each linked local account's live permissions.</li><li><strong>Account and panel administration:</strong> available only where that linked account is currently a Super Admin, and still follows your Panelavo Cloud access policy.</li><li><strong>Account SSH:</strong> blocked until you enroll and approve it separately for that exact server.</li></ul><p>Unknown, sensitive and write actions ask before they run. Passwords, MFA secrets and native browser sessions are never shared with the app.</p><p>This connection lasts up to 30 days. Disconnect it any time on the <a href="/chatgpt">ChatGPT page</a>. Panelavo never shares local passwords or stored SSH keys.</p>${strongAuth ? "" : '<div class="alert alert-error" role="alert">Enable MFA and confirm your password plus current authentication code on the <a href="/account" target="_blank" rel="noopener">Account page</a>, then reload this approval.</div>'}<form method="post" action="/plugin/oauth/authorize"><input type="hidden" name="request" value="${escape(requestValue)}"><input type="hidden" name="csrf" value="${escape(csrf)}"><button class="button" name="decision" value="approve"${strongAuth ? "" : " disabled"}>Allow these permissions</button><button class="button button-secondary" name="decision" value="deny">Cancel</button></form></section></main></body></html>`;
 }
 
 export function safePluginReturnPath(value, origin) {
@@ -129,9 +153,10 @@ export function safePluginReturnPath(value, origin) {
   } catch { return null; }
 }
 
-export function createAccountPluginOAuth({ store, origin, secret, requireStrongAuth = () => true }) {
+export function createAccountPluginOAuth({ store, origin, secret, requireStrongAuth = () => true, readClientDocument }) {
   if (canonicalOrigin(origin) !== origin || typeof secret !== "string" || secret.length < 32) throw new Error("Plugin OAuth requires an exact HTTPS origin and strong secret");
   const resource = `${origin}/mcp`;
+  const metadataClient = createClientMetadata({ redirectUri, ...(readClientDocument ? { read: readClientDocument } : {}) });
   const rates = new Map();
   const permit = (req, bucket, limit) => {
     // Behind the loopback proxy every socket address is 127.0.0.1, so take
@@ -146,7 +171,7 @@ export function createAccountPluginOAuth({ store, origin, secret, requireStrongA
     if (rates.size > 2_000) rates.delete(rates.keys().next().value);
     return item.count <= limit;
   };
-  const metadata = { issuer: origin, authorization_endpoint: `${origin}/plugin/oauth/authorize`, token_endpoint: `${origin}/plugin/oauth/token`, registration_endpoint: `${origin}/plugin/oauth/register`, revocation_endpoint: `${origin}/plugin/oauth/revoke`, response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], token_endpoint_auth_methods_supported: ["none"], code_challenge_methods_supported: ["S256"], scopes_supported: [SCOPE] };
+  const metadata = { issuer: origin, authorization_endpoint: `${origin}/plugin/oauth/authorize`, token_endpoint: `${origin}/plugin/oauth/token`, registration_endpoint: `${origin}/plugin/oauth/register`, revocation_endpoint: `${origin}/plugin/oauth/revoke`, response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], token_endpoint_auth_methods_supported: ["none"], code_challenge_methods_supported: ["S256"], scopes_supported: [SCOPE], client_id_metadata_document_supported: true, authorization_response_iss_parameter_supported: true };
   const protectedMetadata = { resource, authorization_servers: [origin], scopes_supported: [SCOPE], bearer_methods_supported: ["header"] };
 
   const issue = (state, grant, familyId, now) => {
@@ -166,7 +191,7 @@ export function createAccountPluginOAuth({ store, origin, secret, requireStrongA
         if (!permit(req, "register", 20)) { oauthError(res, 429, "slow_down"); return true; }
         let body; try { body = await read(req, "json"); } catch (error) { oauthError(res, error.status ?? 400, "invalid_client_metadata"); return true; }
         const redirects = Array.isArray(body.redirect_uris) ? [...new Set(body.redirect_uris.map(redirectUri))] : [];
-        if (!redirects.length || redirects.some((item) => !item) || redirects.length > 10 || (body.token_endpoint_auth_method ?? "none") !== "none" || ![undefined, "panelavo:access"].includes(body.scope)) { oauthError(res, 400, "invalid_client_metadata"); return true; }
+        if (!redirects.length || redirects.some((item) => !item) || redirects.length > 10 || (body.token_endpoint_auth_method ?? "none") !== "none" || !scopeAllowed(body.scope)) { oauthError(res, 400, "invalid_client_metadata"); return true; }
         const now = Date.now(), record = { id: `pclient_${randomUUID()}`, clientName: typeof body.client_name === "string" ? body.client_name.trim().slice(0, 100) || "Connected app" : "Connected app", redirectUris: redirects, createdAt: now };
         await store.mutate((state) => { prune(state, now); state.pluginClients.push(record); prune(state, now); });
         json(res, 201, { client_id: record.id, client_id_issued_at: Math.floor(now / 1000), client_name: record.clientName, redirect_uris: record.redirectUris, grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none", scope: SCOPE }); return true;
@@ -174,10 +199,15 @@ export function createAccountPluginOAuth({ store, origin, secret, requireStrongA
       if (url.pathname === "/plugin/oauth/authorize" && req.method === "GET") {
         const opaque = url.searchParams.get("request");
         if (!opaque) {
-          const snapshot = store.snapshot(), input = authorizeInput(url, snapshot, resource);
+          const wanted = url.searchParams.get("client_id");
+          const described = isMetadataClientId(wanted);
+          if (described && !permit(req, "client-metadata", 30)) { oauthError(res, 429, "slow_down"); return true; }
+          const client = described ? await metadataClient(wanted) : store.snapshot().pluginClients.find((item) => item.id === wanted);
+          if (described && !client) { oauthError(res, 400, "invalid_client", "This app's identity document could not be verified."); return true; }
+          const input = authorizeInput(url, client, resource);
           if (!input) { oauthError(res, 400, "invalid_request"); return true; }
           const requestValue = token("preq"), now = Date.now();
-          await store.mutate((state) => { prune(state, now); state.pluginRequests.push({ requestHash: hash(secret, "request", requestValue), clientId: input.client.id, clientName: input.client.clientName, redirectUri: input.redirectUri, state: input.state, codeChallenge: input.codeChallenge, resource, createdAt: now, expiresAt: now + REQUEST_AGE }); prune(state, now); });
+          await store.mutate((state) => { prune(state, now); state.pluginRequests.push({ requestHash: hash(secret, "request", requestValue), clientId: input.client.id, clientName: input.client.clientName, ...(input.client.host ? { clientHost: input.client.host } : {}), redirectUri: input.redirectUri, state: input.state, codeChallenge: input.codeChallenge, resource, createdAt: now, expiresAt: now + REQUEST_AGE }); prune(state, now); });
           redirect(res, `/login?next=${encodeURIComponent(`/plugin/oauth/authorize?request=${requestValue}`)}`); return true;
         }
         if (!safePluginReturnPath(`${url.pathname}${url.search}`, origin)) { oauthError(res, 400, "invalid_request"); return true; }
@@ -205,12 +235,18 @@ export function createAccountPluginOAuth({ store, origin, secret, requireStrongA
           if (form.decision === "deny") return { request, denied: true };
           if (!requireStrongAuth({ account: current, session: context.session })) return { request, strongAuthRequired: true };
           const grant = { id: randomUUID(), clientId: request.clientId, clientName: request.clientName, accountId: current.id, sessionVersion: current.sessionVersion, resource, capabilityRevision: 2, canAdminister: true, canUseAccountSsh: true, strongAuthAt: now, createdAt: now, expiresAt: now + GRANT_AGE };
+          // Every copy of a described app shares one client_id. Keep one grant per
+          // computer, and drop the oldest unused ones left by reconnecting.
+          if (isMetadataClientId(grant.clientId)) {
+            const active = state.pluginGrants.filter((item) => item.accountId === grant.accountId && item.clientId === grant.clientId && !item.revokedAt && item.expiresAt > now).sort((left, right) => (left.lastUsedAt ?? left.createdAt) - (right.lastUsedAt ?? right.createdAt));
+            while (active.length >= MAX_SHARED_GRANTS) removeGrant(state, active.shift(), now);
+          }
           const codeValue = token("pcode"); state.pluginGrants.push(grant); state.pluginCodes.push({ codeHash: hash(secret, "code", codeValue), grantId: grant.id, clientId: grant.clientId, accountId: grant.accountId, sessionVersion: grant.sessionVersion, redirectUri: request.redirectUri, codeChallenge: request.codeChallenge, resource, createdAt: now, expiresAt: now + CODE_AGE }); prune(state, now);
           return { request, codeValue };
         });
         if (!outcome) { oauthError(res, 400, "invalid_request"); return true; }
         if (outcome.strongAuthRequired) { oauthError(res, 403, "access_denied", "Enable MFA and confirm your identity again before granting administration or Account SSH access."); return true; }
-        const callback = new URL(outcome.request.redirectUri); callback.searchParams.set(outcome.denied ? "error" : "code", outcome.denied ? "access_denied" : outcome.codeValue); if (outcome.request.state !== null) callback.searchParams.set("state", outcome.request.state); redirect(res, callback.toString()); return true;
+        const callback = new URL(outcome.request.redirectUri); callback.searchParams.set(outcome.denied ? "error" : "code", outcome.denied ? "access_denied" : outcome.codeValue); if (outcome.request.state !== null) callback.searchParams.set("state", outcome.request.state); callback.searchParams.set("iss", origin); redirect(res, callback.toString()); return true;
       }
       if (url.pathname === "/plugin/oauth/token") {
         if (req.method !== "POST") { oauthError(res, 405, "invalid_request"); return true; }
@@ -223,7 +259,7 @@ export function createAccountPluginOAuth({ store, origin, secret, requireStrongA
             const index = state.pluginCodes.findIndex((item) => equal(item.codeHash, hash(secret, "code", form.code))); if (index < 0) return null;
             const code = state.pluginCodes.splice(index, 1)[0], grant = state.pluginGrants.find((item) => item.id === code.grantId && !item.revokedAt), account = state.accounts.find((item) => item.id === code.accountId && item.sessionVersion === code.sessionVersion);
             const challenge = createHash("sha256").update(form.code_verifier).digest("base64url");
-            if (!grant || grant.expiresAt <= now || !account || code.expiresAt <= now || code.clientId !== form.client_id || code.redirectUri !== form.redirect_uri || code.resource !== resource || challenge !== code.codeChallenge) return null;
+            if (!grant || grant.expiresAt <= now || !account || code.expiresAt <= now || code.clientId !== form.client_id || code.redirectUri !== redirectUri(form.redirect_uri) || code.resource !== resource || challenge !== code.codeChallenge) return null;
             const family = { id: randomUUID(), grantId: grant.id, clientId: grant.clientId, resource, usedHashes: [], createdAt: now, expiresAt: grant.expiresAt }; state.pluginRefreshFamilies.push(family); return issue(state, grant, family.id, now);
           });
           if (!result) oauthError(res, 400, "invalid_grant"); else json(res, 200, result); return true;

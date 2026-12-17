@@ -70,6 +70,7 @@ async function handlePOST(request: NextRequest) {
       one(form, "consent_token"),
       decision as "approve" | "deny",
       user,
+      form.get("administration") === "1",
     );
     return mcpBrowserRedirect(location);
   } catch (error) {
