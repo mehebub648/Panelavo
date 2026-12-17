@@ -7,6 +7,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { resolveMcpActor } from "@/server/mcp/oauth";
 import { createPanelavoMcpServer } from "@/server/mcp/server";
+import { withPanelavoSkills } from "@/server/mcp/skills";
 import {
   getMcpPublicUrls,
   type McpPublicUrls,
@@ -26,12 +27,16 @@ function scopes(authInfo?: AuthInfo) {
   return authInfo?.scopes ?? [];
 }
 
-const handler = createMcpHandler(
-  ({ authInfo }) =>
+const createServer = (authInfo?: AuthInfo) =>
+  withPanelavoSkills(
     createPanelavoMcpServer(getActor(authInfo), {
       cloudInterface: cloudInterfaceEnabled(authInfo),
       scopes: scopes(authInfo),
     }),
+  );
+
+const handler = createMcpHandler(
+  ({ authInfo }) => createServer(authInfo),
   {
     legacy: "reject",
     responseMode: "auto",
@@ -41,12 +46,7 @@ const handler = createMcpHandler(
   },
 );
 
-const legacyHandler = createLegacyMcpHandler((authInfo) =>
-  createPanelavoMcpServer(getActor(authInfo), {
-    cloudInterface: cloudInterfaceEnabled(authInfo),
-    scopes: scopes(authInfo),
-  }),
-);
+const legacyHandler = createLegacyMcpHandler(createServer);
 
 function allowedHostname(request: Request, urls?: McpPublicUrls) {
   return new URL((urls ?? getMcpPublicUrls(request)).origin).hostname;

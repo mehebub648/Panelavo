@@ -133,6 +133,22 @@ test("SDK client lists dynamic own servers with live local identities and permis
   assert.equal(result.structuredContent.servers.some((row) => row.serverId === OTHER_SERVER), false);
 });
 
+test("a server turned off for AI apps is hidden and refused before a remote client is used", async (t) => {
+  const fx = fixture(), connected = await connect(fx);
+  t.after(async () => { await connected.client.close(); await connected.server.close(); });
+  fx.state.connections.push({ id: LATER_SERVER, accountId: ACCOUNT, status: "active", aiAccess: false, encryptedCredentials: "encrypted", serverIp: "187.124.29.68", region: "Frankfurt", origin: "https://later.example", remoteUser: { id: "local-later", username: "mukut", panelRole: "admin" } });
+  const listed = await connected.client.callTool({ name: "panelavo_connected_servers", arguments: {} });
+  assert.deepEqual(listed.structuredContent.servers.map((row) => row.serverId), [SERVER]);
+  const sites = await connected.client.callTool({ name: "panelavo_list_websites", arguments: {} });
+  assert.deepEqual(sites.structuredContent.servers.map((row) => row.serverId), [SERVER]);
+  const rejected = await connected.client.callTool({ name: "panelavo_available_actions", arguments: { serverId: LATER_SERVER, toolName: "panelavo_list_sites" } });
+  assert.equal(rejected.isError, true);
+  assert.match(JSON.stringify(rejected.content), /turned off for this server/);
+  const named = await connected.client.callTool({ name: "panelavo_list_websites", arguments: { serverId: LATER_SERVER } });
+  assert.equal(named.isError, true);
+  assert.equal(fx.calls.some((call) => call.connectionId === LATER_SERVER), false);
+});
+
 test("cross-account server IDs are rejected before a remote client is used", async (t) => {
   const fx = fixture(), connected = await connect(fx);
   t.after(async () => { await connected.client.close(); await connected.server.close(); });
@@ -194,7 +210,7 @@ test("issue reporting persists sanitized feedback without native access, confirm
   const connected = await connect(fx, async () => { throw new Error("Reporting must not ask for a server change"); });
   t.after(async () => { await connected.client.close(); await connected.server.close(); });
   const tools = (await connected.client.listTools()).tools;
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 9);
   assert.equal(tools.find((tool) => tool.name === "panelavo_report_issue").annotations.destructiveHint, false);
   const args = { category: "bug", title: "Operations result missing", description: "A result is blank. Authorization: Bearer hidden-report-credential", serverId: SERVER, toolName: "panelavo_read_server" };
   let result = await connected.client.callTool({ name: "panelavo_report_issue", arguments: args });

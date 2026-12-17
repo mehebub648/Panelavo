@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   Eye,
   EyeOff,
+  KeyRound,
   LoaderCircle,
   LockKeyhole,
   ShieldCheck,
@@ -13,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { passkeyErrorMessage, signInWithPasskey } from "@/lib/passkeys";
 
 type ApiResponse = {
   success: boolean;
@@ -24,10 +26,12 @@ export function LoginForm({
   initialTwoFactor = false,
   returnTo,
   cloudContextId,
+  passkeys = false,
 }: {
   initialTwoFactor?: boolean;
   returnTo?: string;
   cloudContextId?: string;
+  passkeys?: boolean;
 }) {
   const router = useRouter();
   const [step, setStep] = useState<"login" | "two-factor">(
@@ -35,7 +39,31 @@ export function LoginForm({
   );
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [error, setError] = useState("");
+
+  function openPanel() {
+    router.replace(
+      returnTo === "/oauth/authorize" ||
+        returnTo?.startsWith("/oauth/authorize?")
+        ? returnTo
+        : returnTo === "/profile" ? "/profile" : "/dashboard",
+    );
+    router.refresh();
+  }
+
+  async function openWithPasskey() {
+    setPasskeyBusy(true);
+    setError("");
+    try {
+      await signInWithPasskey();
+      openPanel();
+    } catch (reason) {
+      setError(passkeyErrorMessage(reason));
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -66,13 +94,7 @@ export function LoginForm({
         window.location.assign(result.data.redirectTo);
         return;
       }
-      router.replace(
-        returnTo === "/oauth/authorize" ||
-          returnTo?.startsWith("/oauth/authorize?")
-          ? returnTo
-          : returnTo === "/profile" ? "/profile" : "/dashboard",
-      );
-      router.refresh();
+      openPanel();
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -182,7 +204,7 @@ export function LoginForm({
           {error}
         </div>
       )}
-      <Button type="submit" size="lg" className="w-full" disabled={busy}>
+      <Button type="submit" size="lg" className="w-full" disabled={busy || passkeyBusy}>
         {busy ? (
           <>
             <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -195,6 +217,23 @@ export function LoginForm({
           </>
         )}
       </Button>
+      {step === "login" && passkeys && (
+        <Button
+          type="button"
+          size="lg"
+          variant="outline"
+          className="w-full"
+          disabled={busy || passkeyBusy}
+          onClick={openWithPasskey}
+        >
+          {passkeyBusy ? (
+            <LoaderCircle className="h-4 w-4 animate-spin" />
+          ) : (
+            <KeyRound className="h-4 w-4" />
+          )}
+          Sign in with a passkey
+        </Button>
+      )}
       {step === "two-factor" && (
         <button
           type="button"

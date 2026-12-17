@@ -28,10 +28,12 @@ export interface SessionRecord {
   cloudInterfaceId?: string;
   cloudInterfaceUserId?: string;
   panelavoSsoLinkId?: string;
+  passkeyId?: string;
   panelavoSsoPending?: {
     linkId: string;
     contextId?: string;
     connectionId?: string;
+    returnPath?: string;
   };
 }
 
@@ -357,6 +359,14 @@ export async function getSession(options: { allowPending?: boolean } = {}) {
       return null;
     }
   }
+  if (record.passkeyId) {
+    const { isPasskeyActive } = await import("./passkeys");
+    const ownerId = record.user?.id ?? record.cloudPanel.userId;
+    if (!ownerId || !(await isPasskeyActive(record.passkeyId, String(ownerId)))) {
+      sessions.delete(id);
+      return null;
+    }
+  }
   return { id, record };
 }
 
@@ -445,6 +455,13 @@ export async function revokePanelavoSsoSessions(linkId: string) {
   await ensureLoaded();
   for (const [id, record] of sessions)
     if (record.panelavoSsoLinkId === linkId) sessions.delete(id);
+  await saveSessions();
+}
+
+export async function revokePasskeySessions(passkeyId: string) {
+  await ensureLoaded();
+  for (const [id, record] of sessions)
+    if (record.passkeyId === passkeyId) sessions.delete(id);
   await saveSessions();
 }
 

@@ -35,6 +35,8 @@ describe("resource alert ticks", () => {
       for (let index = 0; index < 4; index++) await evaluateResourceAlerts({ ...calm, cpu: 99 });
       expect(await mtime()).toBeGreaterThan(settled);
       expect(sent).toEqual(["resources.cpu.alert"]);
+      for (let index = 0; index < 3; index++) await evaluateResourceAlerts({ ...calm, steal: 25 });
+      expect(sent).toEqual(["resources.cpu.alert", "resources.cpu.recovery", "resources.steal.alert"]);
     } finally {
       vi.doUnmock("@/server/notifications/send");
       delete process.env.PANEL_DATA_DIR;

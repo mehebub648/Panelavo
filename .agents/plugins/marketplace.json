@@ -1,0 +1,20 @@
+{
+  "name": "panelavo",
+  "interface": {
+    "displayName": "Panelavo"
+  },
+  "plugins": [
+    {
+      "name": "panelavo-servers",
+      "source": {
+        "source": "local",
+        "path": "./plugins/panelavo"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

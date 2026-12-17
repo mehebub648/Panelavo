@@ -17,15 +17,24 @@ function isPublicIpv6(address: string) {
   );
 }
 
+/** Global IPv6 addresses of this host's interfaces (no loopback, link-local or ULA). */
+export function publicIpv6Addresses() {
+  return [
+    ...new Set(
+      Object.values(networkInterfaces())
+        .flatMap((addresses) => addresses ?? [])
+        .filter((address) => !address.internal && isPublicIpv6(address.address))
+        .map((address) => address.address.split("%")[0]),
+    ),
+  ];
+}
+
 export function completeServerInformation(
   info: ServerInfo,
   configuredPanelOrigin?: string,
 ): ServerInformation {
   const ipv4Addresses = isIP(info.ip) === 4 ? [info.ip] : [];
-  const ipv6Addresses = Object.values(networkInterfaces())
-    .flatMap((addresses) => addresses ?? [])
-    .filter((address) => !address.internal && isPublicIpv6(address.address))
-    .map((address) => address.address.split("%")[0]);
+  const ipv6Addresses = publicIpv6Addresses();
 
   return {
     ...info,

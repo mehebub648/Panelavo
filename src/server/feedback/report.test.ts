@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PanelActor } from "@/server/auth/site-access";
 
 const mocks = vi.hoisted(() => ({ registration: vi.fn(), rateLimit: vi.fn() }));
@@ -6,7 +9,8 @@ vi.mock("@/server/registration/store", () => ({ loadRegistrationState: mocks.reg
 vi.mock("@/server/registration/client", () => ({ REGISTRY_ORIGIN: "https://panelavo.cloud" }));
 vi.mock("@/server/security/request", () => ({ rateLimit: mocks.rateLimit }));
 
-import { issueReportSchema, reportPanelavoIssue } from "./report";
+import { deliverWaitingReports, issueReportSchema, reportPanelavoIssue } from "./report";
+import { listSavedReports } from "./store";
 
 const actor: PanelActor = {
   user: { id: "42", username: "alice", panelRole: "user", canCreateSites: false },
@@ -16,9 +20,17 @@ const report = { category: "bug", title: "Action failed", description: "The sche
 const receipt = { reportId: "d95d2d28-38c5-419d-ac37-f406834d8c4d", category: "bug", createdAt: "2026-11-14T00:00:00.000Z", duplicate: false, status: "received" };
 const registration = { enabled: true, installationId: "d95d2d28-38c5-419d-ac37-f406834d8c4e", token: "private-installation-token", lastSuccessfulReportAt: "2026-11-13T00:00:00.000Z" };
 
-beforeEach(() => {
+let directory: string;
+beforeEach(async () => {
   vi.clearAllMocks();
   mocks.registration.mockResolvedValue({ ...registration });
+  directory = await mkdtemp(join(tmpdir(), "ai-reports-"));
+  process.env.PANEL_DATA_DIR = directory;
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  delete process.env.PANEL_DATA_DIR;
+  await rm(directory, { recursive: true, force: true });
 });
 
 describe("native Panelavo feedback", () => {
@@ -37,10 +49,15 @@ describe("native Panelavo feedback", () => {
   it.each([
     { enabled: false }, { installationId: undefined }, { token: undefined },
     { lastSuccessfulReportAt: undefined }, { pendingCode: "pending" }, { pendingCleanup: "erase" },
-  ])("requires confirmed, active installation registration %j", async (extra) => {
+  ])("keeps the report on this panel without active Cloud registration %j", async (extra) => {
     mocks.registration.mockResolvedValue({ ...registration, ...extra });
     const fetcher = vi.fn<typeof fetch>();
-    await expect(reportPanelavoIssue(actor, report, fetcher)).rejects.toMatchObject({ status: 409 });
+    await expect(reportPanelavoIssue(actor, report, fetcher)).resolves.toMatchObject({ status: "saved", duplicate: false, message: expect.stringMatching(/does not share/) });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await listSavedReports()).toMatchObject([{ delivery: "local", username: "alice", fields: { title: report.title } }]);
+    // Connecting to the Cloud later does not send what was kept private.
+    mocks.registration.mockResolvedValue({ ...registration });
+    await deliverWaitingReports(fetcher);
     expect(fetcher).not.toHaveBeenCalled();
   });
 
@@ -56,7 +73,7 @@ describe("native Panelavo feedback", () => {
       "postgres://user:database-password@example.com/database",
       "-----BEGIN RSA PRIVATE KEY-----\nunclosed-key",
     ].join("\n");
-    await expect(reportPanelavoIssue(actor, { ...report, description, client: "Codex" }, fetcher)).resolves.toEqual(receipt);
+    await expect(reportPanelavoIssue(actor, { ...report, description, client: "Codex" }, fetcher)).resolves.toMatchObject({ reportId: receipt.reportId, status: "received", duplicate: false });
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [url, init] = fetcher.mock.calls[0];
     expect(url).toBe(`https://panelavo.cloud/api/v1/installations/${registration.installationId}/feedback`);
@@ -67,24 +84,44 @@ describe("native Panelavo feedback", () => {
     for (const secret of secrets) expect(body.description).not.toContain(secret);
     expect(JSON.stringify(body)).not.toContain(registration.token);
     expect(JSON.stringify(body)).not.toContain(actor.user.username);
+    const saved = JSON.stringify(await listSavedReports());
+    for (const secret of secrets) expect(saved).not.toContain(secret);
     expect(mocks.rateLimit).toHaveBeenCalledWith("feedback:42", 20, 60 * 60_000);
   });
 
-  it.each([{}, { ...receipt, category: "limitation" }, { ...receipt, reportId: "invalid" }])("rejects invalid receipts %j", async (reply) => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(reply));
-    await expect(reportPanelavoIssue(actor, report, fetcher)).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/unconfirmed/) });
+  it.each([
+    () => Promise.resolve(Response.json({})),
+    () => Promise.resolve(Response.json({ ...receipt, category: "limitation" })),
+    () => Promise.resolve(new Response("busy", { status: 429 })),
+    () => Promise.resolve(new Response("remote secret detail", { status: 500 })),
+    () => Promise.reject(new Error("private remote details")),
+  ])("saves an undelivered report and sends it later (case %#)", async (reply) => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementationOnce(reply as typeof fetch);
+    const first = await reportPanelavoIssue(actor, report, fetcher);
+    expect(first).toMatchObject({ status: "saved", message: expect.stringMatching(/sent to Panelavo automatically/) });
+    expect(JSON.stringify(first)).not.toMatch(/remote/);
+    // Submitting it again neither files nor sends a second copy.
+    await expect(reportPanelavoIssue(actor, report, fetcher)).resolves.toMatchObject({ reportId: first.reportId, duplicate: true });
     expect(fetcher).toHaveBeenCalledTimes(1);
+
+    fetcher.mockResolvedValue(Response.json(receipt));
+    await deliverWaitingReports(fetcher);
+    await deliverWaitingReports(fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(await listSavedReports()).toMatchObject([{ delivery: "sent", cloudReportId: receipt.reportId }]);
   });
 
-  it.each([403, 429, 500])("reports Cloud HTTP %s without retrying", async (status) => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response("remote secret detail", { status }));
-    await expect(reportPanelavoIssue(actor, report, fetcher)).rejects.toMatchObject({ status: status === 429 ? 429 : 502, message: `Panelavo Cloud did not accept the report (HTTP ${status}).` });
-    expect(fetcher).toHaveBeenCalledTimes(1);
-  });
+  it("stops after a refusal and gives up on old reports", async () => {
+    const refused = vi.fn<typeof fetch>().mockResolvedValue(new Response("no", { status: 403 }));
+    await expect(reportPanelavoIssue(actor, report, refused)).resolves.toMatchObject({ status: "saved" });
+    await deliverWaitingReports(refused);
+    expect(refused).toHaveBeenCalledTimes(1);
 
-  it("does not claim success or retry after an unknown transport outcome", async () => {
-    const fetcher = vi.fn<typeof fetch>().mockRejectedValue(new Error("private remote details"));
-    await expect(reportPanelavoIssue(actor, report, fetcher)).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/could not be confirmed/) });
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    const offline = vi.fn<typeof fetch>().mockRejectedValue(new Error("offline"));
+    await reportPanelavoIssue(actor, { ...report, title: "Other" }, offline);
+    vi.useFakeTimers({ now: Date.now() + 15 * 86_400_000, toFake: ["Date"] });
+    await deliverWaitingReports(offline);
+    expect(offline).toHaveBeenCalledTimes(1);
+    expect((await listSavedReports()).map((item) => item.delivery)).toEqual(["local", "local"]);
   });
 });

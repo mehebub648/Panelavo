@@ -261,7 +261,7 @@ export function UserManager({
                   onClick={() => {
                     setPromptAction({
                       title: "Reset Password",
-                      message: `Enter new password for ${user.username}`,
+                      message: `Enter new password for ${user.username}. This signs them out everywhere and removes their passkeys.`,
                       type: "password",
                       onConfirm: (password) => {
                         setPromptAction(null);
@@ -409,7 +409,7 @@ export function UserManager({
                         onClick={() => {
                           setPromptAction({
                             title: "Reset Password",
-                            message: `Enter new password for ${user.username}`,
+                            message: `Enter new password for ${user.username}. This signs them out everywhere and removes their passkeys.`,
                             type: "password",
                             onConfirm: (password) => {
                               setPromptAction(null);

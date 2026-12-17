@@ -21,6 +21,7 @@ const dependencies = vi.hoisted(() => ({
   getMfaEnrollment: vi.fn(),
   setPanelAdmin: vi.fn(),
   revokeAllMcpConnections: vi.fn(),
+  revokeAllPasskeys: vi.fn(),
   listInvitations: vi.fn(),
   revokeInvitation: vi.fn(),
   panelActorFromSession: vi.fn(),
@@ -52,6 +53,9 @@ vi.mock("@/server/auth/mfa-enrollment", () => ({
   beginMfaEnrollment: dependencies.beginMfaEnrollment,
   clearMfaEnrollment: dependencies.clearMfaEnrollment,
   getMfaEnrollment: dependencies.getMfaEnrollment,
+}));
+vi.mock("@/server/auth/passkeys", () => ({
+  revokeAllPasskeys: dependencies.revokeAllPasskeys,
 }));
 vi.mock("@/server/auth/panel-roles", () => ({
   cloudRoleFor: (role: string) => (role === "super-admin" ? "admin" : "user"),
@@ -240,6 +244,10 @@ describe("administrator session revocation", () => {
       const response = await manageUser(request({ ...body, username: "BOB" }));
       expect(response.status).toBe(200);
       expect(dependencies.revokeAllUserSessions).toHaveBeenCalledWith("bob");
+      expect(dependencies.revokeAllPasskeys).toHaveBeenCalledWith(
+        "account-2",
+        "bob",
+      );
       expect(dependencies.revokeAllMcpConnections).toHaveBeenCalledWith(
         "account-2",
         "bob",
@@ -261,6 +269,7 @@ describe("administrator session revocation", () => {
       ).status,
     ).toBe(200);
     expect(dependencies.revokeAllUserSessions).not.toHaveBeenCalled();
+    expect(dependencies.revokeAllPasskeys).not.toHaveBeenCalled();
   });
 
   it("does not revoke credentials when the account mutation fails", async () => {

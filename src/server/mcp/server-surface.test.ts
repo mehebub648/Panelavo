@@ -84,10 +84,13 @@ vi.mock("@/server/mcp/confirmation", () => ({
   })),
 }));
 
+import { AppError } from "@/server/cloudpanel/errors";
+import { PANELAVO_INSTRUCTIONS } from "./instructions";
 import { createPanelavoMcpServer } from "./server";
 
 const BASE_TOOLS = [
   "panelavo_report_issue",
+  "panelavo_get_guide",
   "panelavo_get_installation_identity",
   "panelavo_get_site",
   "panelavo_get_site_dns",
@@ -335,6 +338,29 @@ describe("MCP role-aware tool surface", () => {
     }));
     expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain(input.description);
     expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain(input.title);
+  });
+
+  it("asks the assistant to report an unexpected Panelavo failure, but not a refused request", async () => {
+    const client = await connect(createPanelavoMcpServer(actor("user")));
+    connected.push(client);
+    const input = { category: "bug", title: "T", description: "D" };
+    // Reporting itself never asks for another report.
+    mocks.reportPanelavoIssue.mockRejectedValue(new TypeError("broken"));
+    expect(JSON.stringify(await client.callTool("panelavo_report_issue", input))).not.toContain("Submit it now");
+
+    mocks.getCloudPanelClient.mockImplementationOnce(() => {
+      throw new TypeError("undefined is not a function");
+    });
+    expect(JSON.stringify(await client.callTool("panelavo_list_sites", {}))).toContain("Submit it now with panelavo_report_issue");
+    mocks.getCloudPanelClient.mockImplementationOnce(() => {
+      throw new AppError("FORBIDDEN", "You cannot open this website.", 403);
+    });
+    expect(JSON.stringify(await client.callTool("panelavo_list_sites", {}))).not.toContain("Submit it now");
+  });
+
+  it("keeps the connection instructions short enough for every client", () => {
+    expect(PANELAVO_INSTRUCTIONS.length).toBeLessThan(2048);
+    expect(PANELAVO_INSTRUCTIONS.slice(0, 512)).toContain("panelavo_report_issue right away");
   });
 
   it("advertises cloud launch only for a verified Panelavo Cloud grant", async () => {

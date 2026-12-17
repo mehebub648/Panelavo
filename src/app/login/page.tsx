@@ -11,7 +11,8 @@ import { Brand } from "@/components/brand";
 import { LoginForm } from "@/components/auth/login-form";
 import { getSession } from "@/server/auth/session";
 import { normalizeMcpAuthorizeReturnTo } from "@/server/mcp/oauth";
-import { cookies } from "next/headers";
+import { passkeysWorkOnHost } from "@/server/auth/passkeys";
+import { cookies, headers } from "next/headers";
 import { CLOUD_INTERFACE_CONTEXT_COOKIE } from "@/lib/cloud-interface-cookie";
 import { resolveCloudInterfaceContext } from "@/server/cloud-interface/context";
 
@@ -115,6 +116,11 @@ export default async function LoginPage({
             initialTwoFactor={Boolean(session?.record.twoFactorPending)}
             returnTo={returnTo}
             cloudContextId={cloudContext?.id}
+            // Browsers refuse passkeys inside the Cloud's embedded view.
+            passkeys={
+              !cloudContext &&
+              passkeysWorkOnHost((await headers()).get("host"))
+            }
           />
         </div>
       </section>

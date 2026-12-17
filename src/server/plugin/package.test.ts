@@ -1,8 +1,12 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  CLOUD_PLUGIN_CONNECTION,
   buildPanelavoClaudePluginZip,
   buildPanelavoPluginZip,
 } from "./package";
+
+const skillNames = readdirSync("plugins/panelavo/skills");
 
 function storedFiles(archive: Buffer) {
   const files = new Map<string, Buffer>();
@@ -64,7 +68,7 @@ describe("downloadable Panelavo plugin", () => {
         "panelavo-servers/assets/icon-dark.png",
         "panelavo-servers/mcp.json",
         "panelavo-servers/plugin.json",
-        "panelavo-servers/skills/panelavo/SKILL.md",
+        ...skillNames.map((name) => `panelavo-servers/skills/${name}/SKILL.md`),
       ].sort(),
     );
     expect(files.get("panelavo-servers/mcp.json")!.toString("utf8")).toContain(
@@ -90,9 +94,11 @@ describe("downloadable Panelavo plugin", () => {
     expect(
       files.get("panelavo-servers/plugin.json")!.toString("utf8"),
     ).toContain("https://selected.panel.example/connect/privacy");
-    const skill = files
-      .get("panelavo-servers/skills/panelavo/SKILL.md")!
-      .toString("utf8");
+    const skill = skillNames
+      .map((name) =>
+        files.get(`panelavo-servers/skills/${name}/SKILL.md`)!.toString("utf8"),
+      )
+      .join("\n");
     expect(skill).toContain("default application port matches the site id");
     expect(skill).toContain("Inspection is read-only");
     expect(skill).toContain("without asking for another confirmation");
@@ -198,13 +204,15 @@ describe("downloadable Panelavo plugin", () => {
         "panelavo-claude/.claude-plugin/marketplace.json",
         "panelavo-claude/plugins/panelavo/.claude-plugin/plugin.json",
         "panelavo-claude/plugins/panelavo/.mcp.json",
-        "panelavo-claude/plugins/panelavo/skills/panelavo/SKILL.md",
+        ...skillNames.map(
+          (name) => `panelavo-claude/plugins/panelavo/skills/${name}/SKILL.md`,
+        ),
       ].sort(),
     );
     const read = (name: string) =>
       JSON.parse(files.get(`panelavo-claude/${name}`)!.toString("utf8"));
     const portable = JSON.parse(
-      (await import("node:fs")).readFileSync("plugins/panelavo/plugin.json", "utf8"),
+      readFileSync("plugins/panelavo/plugin.json", "utf8"),
     );
     expect(read(".claude-plugin/marketplace.json")).toMatchObject({
       name: "panelavo-local",
@@ -232,5 +240,32 @@ describe("downloadable Panelavo plugin", () => {
         .toString("utf8"),
     ).toContain("panelavo_report_issue");
     expect(archive.readUInt32LE(archive.length - 22)).toBe(0x06054b50);
+  });
+});
+
+describe("Panelavo account plugin", () => {
+  const json = (archive: Buffer, name: string) =>
+    JSON.parse(storedFiles(archive).get(name)!.toString("utf8"));
+
+  it("connects the Claude Code plugin to the Panelavo account", async () => {
+    const archive = await buildPanelavoClaudePluginZip(CLOUD_PLUGIN_CONNECTION);
+    const root = "panelavo-claude/plugins/panelavo";
+    expect(json(archive, `${root}/.mcp.json`).mcpServers.panelavo.url).toBe(
+      "https://panelavo.cloud/mcp",
+    );
+    expect(
+      json(archive, `${root}/.claude-plugin/plugin.json`).homepage,
+    ).toBe("https://panelavo.cloud");
+  });
+
+  it("keeps the account plugin's own Cloud links", async () => {
+    const archive = await buildPanelavoPluginZip(CLOUD_PLUGIN_CONNECTION);
+    expect(
+      json(archive, "panelavo-servers/mcp.json").mcpServers.panelavo.url,
+    ).toBe("https://panelavo.cloud/mcp");
+    expect(
+      json(archive, "panelavo-servers/plugin.json").extensions["com.openai"]
+        .interface.websiteURL,
+    ).toBe("https://panelavo.cloud/chatgpt");
   });
 });

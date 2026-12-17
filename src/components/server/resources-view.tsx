@@ -8,6 +8,7 @@ import {
   Cpu,
   ChevronLeft,
   ChevronRight,
+  Download,
   HardDrive,
   LoaderCircle,
   MemoryStick,
@@ -127,15 +128,32 @@ function UsageCell({
   );
 }
 
+type ResourceWebsite = ServerResources["websites"][number];
+
+/** The name the Websites list uses: the first added domain, else the system domain. */
+function siteName(entry: ResourceWebsite) {
+  return entry.displayDomain || entry.domain;
+}
+
+/** Label, then the system domain when an added domain is shown, then `rest`. */
+function siteNote(entry: ResourceWebsite, rest: string) {
+  return [entry.label, siteName(entry) !== entry.domain ? entry.domain : "", rest]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 // Lightweight SVG area chart over the sampled history (values are 0–100%).
+// `overlay` draws a second, dashed series (CPU steal) over the points that have it.
 function HistoryChart({
   points,
   accessor,
+  overlay,
   height = 120,
   showAxis = true,
 }: {
   points: ResourceHistoryPoint[];
   accessor: (point: ResourceHistoryPoint) => number;
+  overlay?: (point: ResourceHistoryPoint) => number | undefined;
   height?: number;
   showAxis?: boolean;
 }) {
@@ -158,6 +176,18 @@ function HistoryChart({
     .map((c, i) => `${i ? "L" : "M"}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
     .join(" ");
   const area = `${line} L${width},${height} L0,${height} Z`;
+  const overlayLine = overlay
+    ? points
+        .flatMap((point) => {
+          const value = overlay(point);
+          if (value === undefined) return [];
+          const x = ((point.t - first) / span) * width;
+          const y = height - (Math.max(0, Math.min(100, value)) / 100) * height;
+          return [`${x.toFixed(1)},${y.toFixed(1)}`];
+        })
+        .map((c, i) => `${i ? "L" : "M"}${c}`)
+        .join(" ")
+    : "";
   const label = (t: number) =>
     byDate
       ? new Date(t).toLocaleDateString(undefined, {
@@ -197,6 +227,18 @@ function HistoryChart({
           strokeWidth="2"
           className="text-panel-600"
         />
+        {overlayLine && (
+          <path
+            d={overlayLine}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeDasharray="5 3"
+            className="text-amber-500"
+          >
+            <title>CPU steal</title>
+          </path>
+        )}
       </svg>
       {showAxis && (
         <div className="mt-1 flex justify-between text-[10px] text-slate-400">
@@ -441,7 +483,6 @@ export function ResourcesView({
       void loadStorage();
   }, [detail, loadStorage, storage, storageBusy, storageError]);
 
-  const maxCpu = Math.max(1, ...data.websites.map((entry) => entry.cpuPercent));
   const maxMemory = Math.max(
     1,
     ...data.websites.map((entry) => entry.memoryBytes),
@@ -481,10 +522,12 @@ export function ResourcesView({
         (entry) =>
           !needle ||
           entry.domain.includes(needle) ||
+          siteName(entry).toLowerCase().includes(needle) ||
+          (entry.label ?? "").toLowerCase().includes(needle) ||
           entry.siteUser.toLowerCase().includes(needle),
       )
       .sort((a, b) => {
-        if (sort === "domain") return a.domain.localeCompare(b.domain);
+        if (sort === "domain") return siteName(a).localeCompare(siteName(b));
         if (sort === "cpu")
           return (
             b.cpuPercent - a.cpuPercent || a.domain.localeCompare(b.domain)
@@ -511,6 +554,7 @@ export function ResourcesView({
     [pageCount],
   );
 
+  const latestSteal = history.at(-1)?.steal;
   const metricConfig: Record<
     Metric,
     {
@@ -518,6 +562,7 @@ export function ResourcesView({
       icon: React.ComponentType<{ className?: string }>;
       percent: number;
       accessor: (point: ResourceHistoryPoint) => number;
+      overlay?: (point: ResourceHistoryPoint) => number | undefined;
       facts: { label: string; value: string }[];
       consumers: {
         name: string;
@@ -533,22 +578,49 @@ export function ResourcesView({
         icon: Cpu,
         percent: data.cpu.usedPercent,
         accessor: (point) => point.cpu,
+        overlay: (point) => point.steal,
         facts: [
           { label: "Cores", value: String(data.cpu.cores) },
           { label: "Load 1m", value: String(data.cpu.load1) },
           { label: "Load 5m", value: String(data.cpu.load5) },
           { label: "Load 15m", value: String(data.cpu.load15) },
+          ...(latestSteal !== undefined
+            ? [{ label: "Steal", value: `${latestSteal}%` }]
+            : []),
         ],
-        consumers: [...data.websites]
-          .sort((a, b) => b.cpuPercent - a.cpuPercent)
-          .filter((entry) => entry.cpuPercent > 0)
-          .slice(0, 10)
-          .map((entry) => ({
-            name: entry.domain,
-            note: `${entry.type} · ${entry.processes} processes`,
-            value: `${entry.cpuPercent}%`,
-            percent: (entry.cpuPercent / maxCpu) * 100,
-          })),
+        // Websites, then the CPU no website owns, so the list accounts for
+        // all process CPU: shared site users, host services, and processes
+        // that started and exited between two measurements.
+        consumers: (() => {
+          const rows = [
+            ...[...data.websites]
+              .sort((a, b) => b.cpuPercent - a.cpuPercent)
+              // Every website using CPU, so the rows add up to the total.
+              .filter((entry) => entry.cpuPercent > 0)
+              .map((entry) => ({
+                name: siteName(entry),
+                note: siteNote(entry, `${entry.type} · ${entry.processes} processes`),
+                cpu: entry.cpuPercent,
+              })),
+            ...(
+              [
+                ["Shared website processes", `site users shared by several websites · ${data.shared.processes} processes`, data.shared.cpuPercent],
+                ["System", `host services such as the database, web server, Docker and this panel · ${data.system.processes} processes`, data.system.cpuPercent],
+                ["Short-lived processes", "started and exited between two measurements, mostly PHP workers; their website cannot be known", data.untracked?.cpuPercent ?? 0],
+                ["Steal and interrupts", "CPU time the host took (steal) or hardware interrupts used; no process ran", data.untracked?.stealAndInterruptsPercent ?? 0],
+              ] as const
+            )
+              .filter(([, , cpu]) => cpu > 0)
+              .map(([name, note, cpu]) => ({ name, note, cpu })),
+          ];
+          const top = Math.max(1, ...rows.map((row) => row.cpu));
+          return rows.map((row) => ({
+            name: row.name,
+            note: row.note,
+            value: `${row.cpu}%`,
+            percent: (row.cpu / top) * 100,
+          }));
+        })(),
       },
       memory: {
         title: "Memory usage",
@@ -574,8 +646,8 @@ export function ResourcesView({
           .filter((entry) => entry.memoryBytes > 0)
           .slice(0, 10)
           .map((entry) => ({
-            name: entry.domain,
-            note: `${entry.type} · ${entry.processes} processes`,
+            name: siteName(entry),
+            note: siteNote(entry, `${entry.type} · ${entry.processes} processes`),
             value: formatBytes(entry.memoryBytes),
             percent: (entry.memoryBytes / maxMemory) * 100,
           })),
@@ -596,16 +668,17 @@ export function ResourcesView({
           .sort((a, b) => (b.diskBytes ?? 0) - (a.diskBytes ?? 0))
           .slice(0, 10)
           .map((entry) => ({
-            name: entry.domain,
-            note: entry.diskShared
-              ? "shared application root"
-              : "application root",
+            name: siteName(entry),
+            note: siteNote(
+              entry,
+              entry.diskShared ? "shared application root" : "application root",
+            ),
             value: formatBytes(entry.diskBytes ?? 0),
             percent: ((entry.diskBytes ?? 0) / maxDisk) * 100,
           })),
       },
     }),
-    [data, maxCpu, maxMemory, maxDisk],
+    [data, latestSteal, maxMemory, maxDisk],
   );
 
   const active = detail ? metricConfig[detail] : null;
@@ -763,6 +836,7 @@ export function ResourcesView({
               <HistoryChart
                 points={chartPoints}
                 accessor={metricConfig[metric].accessor}
+                overlay={metricConfig[metric].overlay}
                 height={80}
                 showAxis={false}
               />
@@ -865,14 +939,14 @@ export function ResourcesView({
                   <td className="px-5 py-3">
                     <div className="flex items-center gap-3">
                       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-panel-50 text-xs font-bold text-panel-700">
-                        {entry.domain.slice(0, 2).toUpperCase()}
+                        {siteName(entry).slice(0, 2).toUpperCase()}
                       </span>
                       <div className="min-w-0">
                         <p className="max-w-64 truncate font-semibold text-ink">
-                          {entry.domain}
+                          {siteName(entry)}
                         </p>
-                        <p className="truncate text-xs text-slate-400">
-                          {entry.siteUser}
+                        <p className="max-w-64 truncate text-xs text-slate-400">
+                          {siteNote(entry, entry.siteUser)}
                         </p>
                       </div>
                     </div>
@@ -1086,8 +1160,53 @@ export function ResourcesView({
                   <h4 className="mb-2 text-sm font-bold text-slate-700">
                     History ({range === "day" ? "24 hours" : "30 days, hourly averages"})
                   </h4>
-                  <HistoryChart points={chartPoints} accessor={active.accessor} />
+                  <HistoryChart
+                    points={chartPoints}
+                    accessor={active.accessor}
+                    overlay={active.overlay}
+                  />
+                  {active.overlay && (
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      <span className="text-amber-600">Dashed line</span>: CPU
+                      steal, CPU time the host gave to other
+                      virtual machines instead of this one. It stays at 0 on
+                      dedicated hardware.
+                    </p>
+                  )}
                 </div>
+                {detail === "cpu" && (
+                  <div className="rounded-xl border border-slate-200/70 bg-slate-50/60 p-4">
+                    <h4 className="text-sm font-bold text-slate-700">
+                      CPU steal report
+                    </h4>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      For your VPS provider: server identity, how steal is
+                      measured, a summary, periods above the alert threshold
+                      and every sample, in UTC.{" "}
+                      {range === "day"
+                        ? "Last 24 hours, one row per minute."
+                        : "Last 30 days, one row per hour (average and worst minute)."}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {(
+                        [
+                          ["txt", "Report (.txt)"],
+                          ["csv", "Data (.csv)"],
+                        ] as const
+                      ).map(([format, label]) => (
+                        <Button key={format} asChild variant="outline" size="sm">
+                          <a
+                            href={`/api/server/resources/steal-report?range=${range}&format=${format}`}
+                            download
+                          >
+                            <Download className="h-4 w-4" />
+                            {label}
+                          </a>
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {detail === "disk" ? (
                   <div>
                     <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
@@ -1322,6 +1441,13 @@ export function ResourcesView({
                     <h4 className="mb-2 text-sm font-bold text-slate-700">
                       Top consumers
                     </h4>
+                    {detail === "cpu" && (
+                      <p className="-mt-1 mb-2 text-xs text-slate-400">
+                        Share of one core (100% = one full core). Together the
+                        rows add up to about the server total: {Math.round(data.cpu.usedPercent * data.cpu.cores * 10) / 10}%
+                        of one core.
+                      </p>
+                    )}
                     {active.consumers.length ? (
                       <div className="space-y-2">
                         {active.consumers.map((consumer) => (

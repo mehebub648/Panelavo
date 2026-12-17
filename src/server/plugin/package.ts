@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
 const packageFiles = [
@@ -6,8 +6,29 @@ const packageFiles = [
   "mcp.json",
   "assets/icon.png",
   "assets/icon-dark.png",
-  "skills/panelavo/SKILL.md",
-] as const;
+];
+
+/**
+ * The Panelavo account (Panelavo Cloud). Plugins connect there by default and
+ * reach every server on the account that the user lets AI apps use.
+ */
+export const CLOUD_PLUGIN_CONNECTION = {
+  origin: "https://panelavo.cloud",
+  resource: "https://panelavo.cloud/mcp",
+} as const;
+
+const isCloud = (origin: string) => origin === CLOUD_PLUGIN_CONNECTION.origin;
+
+/** Every skill folder, so a new skill needs no packaging change. */
+async function skillFiles(source: string) {
+  const entries = await readdir(path.join(source, "skills"), {
+    withFileTypes: true,
+  });
+  return entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => `skills/${entry.name}/SKILL.md`)
+    .sort();
+}
 
 function crc32(input: Buffer) {
   let crc = 0xffffffff;
@@ -70,7 +91,7 @@ export async function buildPanelavoPluginZip(connection: {
     );
   const source = path.join(process.cwd(), "plugins", "panelavo");
   const files = await Promise.all(
-    packageFiles.map(async (name) => {
+    [...packageFiles, ...(await skillFiles(source))].map(async (name) => {
       let data = await readFile(path.join(source, ...name.split("/")));
       if (name === "mcp.json") {
         const config = JSON.parse(data.toString("utf8")) as {
@@ -78,7 +99,8 @@ export async function buildPanelavoPluginZip(connection: {
         };
         config.mcpServers.panelavo.url = connection.resource;
         data = Buffer.from(`${JSON.stringify(config, null, 2)}\n`);
-      } else if (name === "plugin.json") {
+      } else if (name === "plugin.json" && !isCloud(connection.origin)) {
+        // The source manifest already links to Panelavo Cloud's pages.
         const manifest = JSON.parse(data.toString("utf8")) as {
           name: string;
           homepage: string;
@@ -136,7 +158,8 @@ const CLAUDE_PLUGIN = "panelavo";
 
 /**
  * Claude Code plugin: a one-plugin local marketplace that reuses the portable
- * plugin's metadata and skill, and points at this panel's hosted OAuth gateway.
+ * plugin's metadata and skills, and points at the Panelavo account (or, on
+ * request, this panel's hosted OAuth gateway).
  * Claude Code registers itself through dynamic client registration; the archive
  * carries no credentials.
  */
@@ -154,10 +177,15 @@ export async function buildPanelavoClaudePluginZip(connection: {
     repository?: string;
     keywords?: string[];
   };
-  const skill = await readFile(
-    path.join(source, "skills", "panelavo", "SKILL.md"),
+  const skills = await Promise.all(
+    (await skillFiles(source)).map(async (name) => ({
+      name,
+      data: await readFile(path.join(source, ...name.split("/"))),
+    })),
   );
-  const homepage = `${connection.origin}/connect`;
+  const homepage = isCloud(connection.origin)
+    ? connection.origin
+    : `${connection.origin}/connect`;
   const pluginRoot = `plugins/${CLAUDE_PLUGIN}`;
   const jsonFile = (name: string, value: unknown) => ({
     name,
@@ -189,7 +217,10 @@ export async function buildPanelavoClaudePluginZip(connection: {
       jsonFile(`${pluginRoot}/.mcp.json`, {
         mcpServers: { panelavo: { type: "http", url: connection.resource } },
       }),
-      { name: `${pluginRoot}/skills/panelavo/SKILL.md`, data: skill },
+      ...skills.map((skill) => ({
+        name: `${pluginRoot}/${skill.name}`,
+        data: skill.data,
+      })),
     ],
     CLAUDE_PACKAGE,
   );

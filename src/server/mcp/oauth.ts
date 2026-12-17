@@ -17,9 +17,15 @@ import {
 import { appSecret } from "@/server/auth/session";
 import type { PanelActor } from "@/server/auth/site-access";
 import { getCloudPanelClient } from "@/server/cloudpanel";
+import { AppError } from "@/server/cloudpanel/errors";
 import { audit } from "@/server/security/log";
 import { jsonStore } from "@/server/storage/json-store";
 import type { CloudPanelSession, CloudPanelUser } from "@/types/cloudpanel";
+import {
+  isMetadataClientId,
+  resolveMetadataClient,
+  type MetadataClient,
+} from "./client-metadata";
 import { getMcpPublicUrls, type McpPublicUrls } from "./public-url";
 import { MCP_SCOPE, MCP_SCOPES, MCP_SERVER_ADMIN_SCOPE } from "./scopes";
 
@@ -34,6 +40,7 @@ const CONSENT_LIFETIME_MS = 5 * 60 * 1000;
 const UNUSED_CLIENT_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const MAX_CLIENTS = 500;
 const MAX_CONNECTIONS_PER_USER = 50;
+const MAX_GRANTS_PER_SHARED_CLIENT = 10;
 const MAX_PERSONAL_TOKENS_PER_USER = 20;
 const MAX_PENDING_CONSENTS_PER_USER = 20;
 const REFRESH_BURST_WINDOW_MS = 5 * 60 * 1000;
@@ -53,6 +60,7 @@ type ClientRecord = {
 };
 
 type AuthorizationRequestRecord = {
+  issuer?: string;
   id: string;
   hash: string;
   clientId: string;
@@ -188,6 +196,9 @@ export type RegisteredMcpClient = {
 };
 
 export type ValidatedMcpAuthorizationRequest = {
+  issuer: string;
+  /** Set when the app identified itself with a metadata document. */
+  metadataClient?: MetadataClient;
   clientId: string;
   clientName: string;
   redirectUri: string;
@@ -200,6 +211,10 @@ export type ValidatedMcpAuthorizationRequest = {
 export type McpConsent = {
   token: string;
   clientName: string;
+  /** Host that vouches for the app's identity, when it has one. */
+  clientHost?: string;
+  /** The app receives the sign-in on the user's own computer. */
+  localApp: boolean;
   redirectHost: string;
   username: string;
   scope: string;
@@ -261,7 +276,9 @@ function normalizeStoredScopes(value: unknown) {
 }
 
 function normalizeRequestedScopes(value: string) {
-  const values = value.trim().split(/\s+/).filter(Boolean);
+  // Refresh tokens are always issued, so the generic request for them is
+  // accepted and adds nothing.
+  const values = value.trim().split(/\s+/).filter((scope) => scope && scope !== "offline_access");
   if (!values.length || new Set(values).size !== values.length || values.some((scope) => !MCP_SCOPES.includes(scope as (typeof MCP_SCOPES)[number])) || !values.includes(MCP_SCOPE))
     oauthError(OAuthErrorCode.InvalidScope, `Scopes must include ${MCP_SCOPE}; ${MCP_SERVER_ADMIN_SCOPE} is optional.`);
   return MCP_SCOPES.filter((scope) => values.includes(scope));
@@ -699,6 +716,7 @@ export class McpAuthorizationError extends McpOAuthError {
     message: string,
     public redirectUri?: string,
     public state?: string,
+    public issuer?: string,
   ) {
     super(code, message);
     this.name = "McpAuthorizationError";
@@ -799,6 +817,26 @@ function validRedirectUri(value: string) {
   return url.protocol === "http:" && validLoopback(url.hostname);
 }
 
+/**
+ * Exact match, except that an app on this computer may use any free port
+ * (RFC 8252, section 7.3).
+ */
+function redirectAllowed(registered: readonly string[], requested: string) {
+  if (registered.includes(requested)) return true;
+  if (!validRedirectUri(requested)) return false;
+  const url = new URL(requested);
+  if (url.protocol !== "http:") return false;
+  return registered.some((value) => {
+    const candidate = new URL(value);
+    return (
+      candidate.protocol === "http:" &&
+      candidate.hostname === url.hostname &&
+      candidate.pathname === url.pathname &&
+      candidate.search === url.search
+    );
+  });
+}
+
 function normalizedClientName(value: unknown) {
   if (value === undefined) return "AI assistant";
   if (typeof value !== "string")
@@ -832,6 +870,30 @@ function stringArrayMetadata(
       `${key} must be a non-empty list of text values.`,
     );
   return value as string[];
+}
+
+function makeRoomForClient(state: McpOAuthStore) {
+  if (state.clients.length < MAX_CLIENTS) return;
+  const referenced = new Set([
+    ...state.grants.map((grant) => grant.clientId),
+    ...state.authorizationRequests.map((request) => request.clientId),
+  ]);
+  const evictable = state.clients
+    .filter((candidate) => !referenced.has(candidate.id))
+    .sort((left, right) => left.createdAt - right.createdAt);
+  while (state.clients.length >= MAX_CLIENTS && evictable.length) {
+    const oldest = evictable.shift();
+    if (!oldest) break;
+    state.clients = state.clients.filter(
+      (candidate) => candidate.id !== oldest.id,
+    );
+  }
+  if (state.clients.length >= MAX_CLIENTS)
+    oauthError(
+      OAuthErrorCode.TemporarilyUnavailable,
+      "Panelavo cannot register another client right now.",
+      503,
+    );
 }
 
 export async function registerMcpOAuthClient(
@@ -898,28 +960,7 @@ export async function registerMcpOAuthClient(
   const clientName = normalizedClientName(value.client_name);
   const now = Date.now();
   const client = await mutateStore((state) => {
-    if (state.clients.length >= MAX_CLIENTS) {
-      const referenced = new Set([
-        ...state.grants.map((grant) => grant.clientId),
-        ...state.authorizationRequests.map((request) => request.clientId),
-      ]);
-      const evictable = state.clients
-        .filter((candidate) => !referenced.has(candidate.id))
-        .sort((left, right) => left.createdAt - right.createdAt);
-      while (state.clients.length >= MAX_CLIENTS && evictable.length) {
-        const oldest = evictable.shift();
-        if (!oldest) break;
-        state.clients = state.clients.filter(
-          (candidate) => candidate.id !== oldest.id,
-        );
-      }
-    }
-    if (state.clients.length >= MAX_CLIENTS)
-      oauthError(
-        OAuthErrorCode.TemporarilyUnavailable,
-        "Panelavo cannot register another client right now.",
-        503,
-      );
+    makeRoomForClient(state);
     const record: ClientRecord = {
       id: `pnl_client_${randomUUID()}`,
       clientName,
@@ -950,8 +991,9 @@ function authorizationFailure(
   message: string,
   redirectUri?: string,
   state?: string,
+  issuer?: string,
 ): never {
-  throw new McpAuthorizationError(code, message, redirectUri, state);
+  throw new McpAuthorizationError(code, message, redirectUri, state, issuer);
 }
 
 export async function validateMcpAuthorizationRequest(
@@ -968,10 +1010,25 @@ export async function validateMcpAuthorizationRequest(
       authorizationFailure(error.code, error.message);
     throw error;
   }
-  const client = await readStore((state) =>
-    state.clients.find((candidate) => candidate.id === clientId),
-  );
-  if (!client || !client.redirectUris.includes(redirectUri))
+  let metadataClient: MetadataClient | undefined;
+  if (isMetadataClientId(clientId)) {
+    try {
+      metadataClient = await resolveMetadataClient(clientId, validRedirectUri);
+    } catch (error) {
+      authorizationFailure(
+        OAuthErrorCode.InvalidClient,
+        error instanceof AppError
+          ? error.message
+          : "This app's identity could not be verified.",
+      );
+    }
+  }
+  const client = metadataClient
+    ? { ...metadataClient, scopes: [...MCP_SCOPES] as string[] }
+    : await readStore((state) =>
+        state.clients.find((candidate) => candidate.id === clientId),
+      );
+  if (!client || !redirectAllowed(client.redirectUris, redirectUri))
     authorizationFailure(
       OAuthErrorCode.InvalidRequest,
       "The OAuth client or redirect address is not registered.",
@@ -982,7 +1039,13 @@ export async function validateMcpAuthorizationRequest(
     state = optionalOne(params, "state");
   } catch (error) {
     if (error instanceof McpOAuthError)
-      authorizationFailure(error.code, error.message, redirectUri);
+      authorizationFailure(
+        error.code,
+        error.message,
+        redirectUri,
+        undefined,
+        urls.issuer,
+      );
     throw error;
   }
   if (state !== undefined && state.length > 1024)
@@ -990,10 +1053,12 @@ export async function validateMcpAuthorizationRequest(
       OAuthErrorCode.InvalidRequest,
       "The state parameter is too long.",
       redirectUri,
+      undefined,
+      urls.issuer,
     );
 
   const fail = (code: OAuthErrorCode | string, message: string): never =>
-    authorizationFailure(code, message, redirectUri, state);
+    authorizationFailure(code, message, redirectUri, state, urls.issuer);
   let responseType: string;
   let scope: string;
   let resource: string;
@@ -1001,7 +1066,7 @@ export async function validateMcpAuthorizationRequest(
   let challengeMethod: string;
   try {
     responseType = exactlyOne(params, "response_type");
-    scope = exactlyOne(params, "scope");
+    scope = optionalOne(params, "scope") ?? MCP_SCOPE;
     resource = exactlyOne(params, "resource");
     codeChallenge = exactlyOne(params, "code_challenge");
     challengeMethod = exactlyOne(params, "code_challenge_method");
@@ -1034,6 +1099,8 @@ export async function validateMcpAuthorizationRequest(
     );
 
   return {
+    issuer: urls.issuer,
+    ...(metadataClient ? { metadataClient } : {}),
     clientId,
     clientName: client.clientName,
     redirectUri,
@@ -1057,13 +1124,30 @@ function stableIdentity(user: CloudPanelUser) {
 }
 
 export async function createMcpConsent(
-  request: ValidatedMcpAuthorizationRequest,
+  { metadataClient, ...request }: ValidatedMcpAuthorizationRequest,
   user: CloudPanelUser,
 ): Promise<McpConsent> {
   const identity = stableIdentity(user);
   const token = createOpaqueToken("consent");
   const now = Date.now();
   await mutateStore((state) => {
+    // A metadata client is recorded only once a signed-in user reviews it.
+    if (metadataClient) {
+      const known = state.clients.find(({ id }) => id === metadataClient.id);
+      if (known) {
+        known.clientName = metadataClient.clientName;
+        known.redirectUris = metadataClient.redirectUris;
+        // Keeps the record from expiring while this approval is open.
+        known.createdAt = now;
+      } else {
+        makeRoomForClient(state);
+        state.clients.push({
+          ...metadataClient,
+          scopes: [...MCP_SCOPES],
+          createdAt: now,
+        });
+      }
+    }
     // A browser refresh replaces the same pending approval instead of adding
     // another durable record for the same account and client.
     state.authorizationRequests = state.authorizationRequests.filter(
@@ -1093,6 +1177,10 @@ export async function createMcpConsent(
   return {
     token: token.value,
     clientName: request.clientName,
+    ...(metadataClient
+      ? { clientHost: new URL(metadataClient.id).hostname }
+      : {}),
+    localApp: validLoopback(new URL(request.redirectUri).hostname),
     redirectHost: new URL(request.redirectUri).host,
     username: identity.username,
     scope: request.scope,
@@ -1117,6 +1205,7 @@ export function mcpAuthorizationErrorRedirect(error: unknown) {
     error: String(error.code),
     error_description: error.message,
     state: error.state,
+    iss: error.issuer,
   });
 }
 
@@ -1132,10 +1221,40 @@ function revokeGrantTokens(state: McpOAuthStore, grantId: string, now: number) {
   );
 }
 
+/** Reconnecting leaves an unused grant behind; keep only the recent ones. */
+function dropOldestSharedGrants(
+  state: McpOAuthStore,
+  clientId: string,
+  userId: string,
+  now: number,
+) {
+  const active = state.grants
+    .filter(
+      (grant) =>
+        grant.clientId === clientId &&
+        grant.userId === userId &&
+        !grant.revokedAt &&
+        grant.expiresAt > now,
+    )
+    .sort(
+      (left, right) =>
+        (left.lastUsedAt ?? left.createdAt) -
+        (right.lastUsedAt ?? right.createdAt),
+    );
+  while (active.length >= MAX_GRANTS_PER_SHARED_CLIENT) {
+    const oldest = active.shift()!;
+    oldest.revokedAt = now;
+    revokeGrantTokens(state, oldest.id, now);
+  }
+}
+
 export async function completeMcpAuthorization(
   consentToken: string,
   decision: "approve" | "deny",
   user: CloudPanelUser,
+  // A Super Admin may add administration on the approval screen. The scope
+  // only opens the tools: each call still checks the live role.
+  addAdministration = false,
 ) {
   const identity = stableIdentity(user);
   const now = Date.now();
@@ -1159,7 +1278,7 @@ export async function completeMcpAuthorization(
     const client = state.clients.find(
       (candidate) => candidate.id === request.clientId,
     );
-    if (!client || !client.redirectUris.includes(request.redirectUri))
+    if (!client || !redirectAllowed(client.redirectUris, request.redirectUri))
       oauthError(
         OAuthErrorCode.InvalidRequest,
         "The registered OAuth client is no longer available.",
@@ -1169,6 +1288,8 @@ export async function completeMcpAuthorization(
       (candidate) => candidate.id !== request.id,
     );
     client.lastUsedAt = now;
+    if (addAdministration && user.panelRole === "super-admin")
+      request.scope = scopeText(MCP_SCOPES);
     if (decision === "deny") {
       return {
         redirect: redirectWithOAuthResult(request.redirectUri, {
@@ -1176,19 +1297,27 @@ export async function completeMcpAuthorization(
           error_description:
             "The Panelavo user did not approve this connection.",
           state: request.state,
+          iss: request.issuer,
         }),
         clientId: request.clientId,
         decision: "deny" as const,
       };
     }
 
-    let grant = state.grants.find(
-      (candidate) =>
-        candidate.clientId === request.clientId &&
-        candidate.userId === identity.userId &&
-        !candidate.revokedAt &&
-        candidate.expiresAt > now,
-    );
+    // A registered id belongs to one installation, so connecting again renews
+    // its grant. A metadata id is shared by every copy of the app: each
+    // computer needs its own grant or connecting one would sign out the other.
+    const shared = isMetadataClientId(request.clientId);
+    if (shared) dropOldestSharedGrants(state, request.clientId, identity.userId, now);
+    let grant = shared
+      ? undefined
+      : state.grants.find(
+          (candidate) =>
+            candidate.clientId === request.clientId &&
+            candidate.userId === identity.userId &&
+            !candidate.revokedAt &&
+            candidate.expiresAt > now,
+        );
     if (!grant) {
       const connectionCount = state.grants.filter(
         (candidate) =>
@@ -1240,6 +1369,7 @@ export async function completeMcpAuthorization(
       redirect: redirectWithOAuthResult(request.redirectUri, {
         code: code.value,
         state: request.state,
+        iss: request.issuer,
       }),
       clientId: request.clientId,
       grantId: grant.id,
@@ -1415,7 +1545,7 @@ async function exchangeAuthorizationCode(
     // material, preventing one UI connection from hiding multiple live grants.
     revokeGrantTokens(state, grant.id, now);
     const scopes = normalizeStoredScopes(grant.scopes);
-    if (requestedScopes && scopeText(requestedScopes) !== scopeText(scopes))
+    if (requestedScopes?.some((scope) => !scopes.includes(scope)))
       oauthError(OAuthErrorCode.InvalidScope, "The token request cannot change the approved scopes.");
     return tokenResponse(
       issueTokenPair(state, grant, randomUUID(), resource, scopes, now),
@@ -1541,7 +1671,7 @@ async function exchangeRefreshToken(
     );
     client.lastUsedAt = now;
     const scopes = normalizeStoredScopes(grant.scopes);
-    if (requestedScopes && scopeText(requestedScopes) !== scopeText(scopes))
+    if (requestedScopes?.some((scope) => !scopes.includes(scope)))
       oauthError(OAuthErrorCode.InvalidScope, "A refresh cannot expand or change the approved scopes.");
     return {
       replay: false as const,

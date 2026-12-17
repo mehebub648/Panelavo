@@ -95,9 +95,10 @@ export function InstallationRegistration({
         <p className="text-xs leading-5 text-slate-500">
           Optional version history is separate from account access. When
           enabled, its report contains only a random installation ID, public
-          server IP and Panelavo version. The controls below affect only this
-          legacy reporting history; account connections are managed in
-          Panelavo Cloud.
+          server IP and Panelavo version. It also lets bug reports and suggestions
+          that AI assistants submit on this panel reach the Panelavo
+          developers; while it is off they stay on this panel. Account
+          connections are managed separately in Panelavo Cloud.
         </p>
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 px-4 py-3">
           <div>

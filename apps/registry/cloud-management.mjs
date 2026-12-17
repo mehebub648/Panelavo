@@ -43,6 +43,65 @@ function resultData(response) {
   try { return JSON.parse(content); } catch { return { text: content }; }
 }
 
+const DOMAIN = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
+const RESTART_RUNTIME = { nodejs: "pm2", docker: "compose" };
+const number = (value) => Number.isFinite(value) ? value : null;
+const shortText = (value, max = 200) => typeof value === "string" ? value.slice(0, max) : null;
+
+// A small, display-only summary of what the linked local account can see on
+// the server. The panel stays the source of truth: every value is read live
+// through the account's own MCP grant and nothing here is stored.
+export function serverOverview({ resources, information, sites, update }) {
+  const overview = { errors: {} };
+  for (const [key, item] of Object.entries({ resources, information, sites, update })) if (item?.error) overview.errors[key] = item.error;
+  const r = resources?.value;
+  if (r && typeof r === "object") {
+    const usage = new Map((Array.isArray(r.websites) ? r.websites : []).map((site) => [String(site.domain).toLowerCase(), { cpuPercent: number(site.cpuPercent), memoryBytes: number(site.memoryBytes) }]));
+    overview.resources = {
+      uptimeSeconds: number(r.uptimeSeconds),
+      cpu: { usedPercent: number(r.cpu?.usedPercent), cores: number(r.cpu?.cores), load1: number(r.cpu?.load1) },
+      memory: { usedPercent: number(r.memory?.usedPercent), usedBytes: number(r.memory?.usedBytes), totalBytes: number(r.memory?.totalBytes) },
+      disk: { usedPercent: number(r.disk?.usedPercent), usedBytes: number(r.disk?.usedBytes), totalBytes: number(r.disk?.totalBytes) },
+    };
+    overview.usage = usage;
+  }
+  const i = information?.value;
+  if (i && typeof i === "object") overview.information = { hostname: shortText(i.hostname, 253), os: shortText(i.os), cpuModel: shortText(i.cpuModel), uptimeSeconds: number(i.uptimeSeconds) };
+  const list = Array.isArray(sites?.value?.sites) ? sites.value.sites : null;
+  if (list) overview.sites = list.filter((site) => typeof site?.domain === "string" && DOMAIN.test(site.domain.toLowerCase())).slice(0, 500).map((site) => {
+    const domain = site.domain.toLowerCase();
+    return {
+      domain,
+      name: shortText(site.displayDomain, 253) || domain,
+      label: shortText(site.label, 120),
+      type: shortText(site.type, 40),
+      status: shortText(site.status, 40),
+      service: Boolean(site.meta?.parent),
+      uptime: ["up", "down", "unknown"].includes(site.uptime?.status) ? site.uptime.status : null,
+      sslExpiresAt: shortText(site.uptime?.sslExpiresAt ?? site.certificate?.expiresAt, 64),
+      restart: RESTART_RUNTIME[site.type] ?? null,
+      ...(overview.usage?.get(domain) ?? {}),
+    };
+  });
+  delete overview.usage;
+  const u = update?.value;
+  if (u && typeof u === "object") overview.update = { currentVersion: shortText(u.currentVersion, 64), remoteVersion: shortText(u.remoteVersion, 64), status: shortText(u.status, 40) };
+  return overview;
+}
+
+async function readOverview(client, tools) {
+  const names = new Set(tools.map((tool) => tool.name));
+  const read = async (name, args = {}) => {
+    if (!names.has(name)) return undefined;
+    try { return { value: resultData(await client.callTool({ name, arguments: args })) }; }
+    catch (error) { return { error: String(error?.message || "Unavailable").slice(0, 300) }; }
+  };
+  const [resources, information, sites, update] = await Promise.all([
+    read("panelavo_get_server_resources"), read("panelavo_get_server_information"), read("panelavo_list_sites"), read("panelavo_get_update_status", { checkRemote: false }),
+  ]);
+  return serverOverview({ resources, information, sites, update });
+}
+
 function event(state, type, values) {
   state.events.push({ id: randomUUID(), type, at: new Date().toISOString(), ...values });
 }
@@ -66,6 +125,16 @@ async function readForm(req, origin, csrf) {
 
 export function createCloudManagement({ store, origin, secret, cloudSshSecret, lookupRegion = () => null, remote = remotePanel, cloudSsh: providedCloudSsh }) {
   const refreshing = new Map();
+  const probes = new Map();
+  // Many open pages share one check: a result counts for 20 seconds.
+  function serverState(target) {
+    const known = probes.get(target);
+    if (known && Date.now() - known.at < 20_000) return known.task;
+    if (probes.size > 1000) probes.clear();
+    const task = Promise.resolve(remote.probe ? remote.probe(target) : "online").catch(() => "offline");
+    probes.set(target, { at: Date.now(), task });
+    return task;
+  }
   const cloudSsh = providedCloudSsh ?? createCloudSshController({ store, secret: cloudSshSecret ?? secret });
   let accountSsh;
   const callback = `${origin}/servers/callback`;
@@ -206,6 +275,21 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
     if (replacedGrant) await remote.revoke(pending.origin, { client_id: replacedGrant.clientId, token: replacedGrant.refreshToken, token_type_hint: "refresh_token" });
     redirect(res, `/servers/${row.id}`);
   }
+  // What the server pages show: a live answer, never the stored authorization status.
+  async function status(res, account, id) {
+    const row = findOwned(account.id, id);
+    let state = row.status === "active" ? await serverState(row.origin) : row.status;
+    if (state === "online" && !(Date.now() - Date.parse(row.lastCheckedAt) < 10 * 60_000)) {
+      const refresh = withClient(account, id, async (client) => updateMetadata(account, id, await identity(client)))
+        .catch((error) => { if (error instanceof ServerAuthorizationError) state = "reauthorize"; });
+      let timer;
+      await Promise.race([refresh, new Promise((resolve) => { timer = setTimeout(resolve, 12_000); })]);
+      clearTimeout(timer);
+    }
+    const current = findOwned(account.id, id);
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+    res.end(JSON.stringify({ state, version: current.version ?? null, lastCheckedAt: current.lastCheckedAt ?? null }));
+  }
   async function workspace(req, res, url, account, csrf, id, suffix, authAccount) {
     let connection = findOwned(account.id, id);
     const model = { account, connection: publicConnection(connection), csrf };
@@ -229,15 +313,36 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
       return redirect(res, "/servers");
     }
     const sshAction = { "/ssh/request": "request", "/ssh/revoke": "revoke", "/ssh/run": "run" }[suffix];
-    if (!((req.method === "GET" && !suffix) || (req.method === "POST" && sshAction))) return json(res, 405, "method_not_allowed");
-    const form = sshAction ? await readForm(req, origin, csrf) : null;
+    const siteAction = suffix === "/sites/restart";
+    if (!((req.method === "GET" && !suffix) || (req.method === "POST" && (sshAction || siteAction)))) return json(res, 405, "method_not_allowed");
+    const form = sshAction || siteAction ? await readForm(req, origin, csrf) : null;
     try {
+      if (connection.status === "active") {
+        model.state = await serverState(connection.origin);
+        if (model.state !== "online") throw Object.assign(new Error({
+          offline: "This server is offline or cannot be reached. Check it at your hosting provider, then reload this page.",
+          panel_down: "The server answers, but its Panelavo panel does not. Restart the panel on the server, then reload this page.",
+          certificate: "The server’s HTTPS certificate is not valid, so Panelavo Cloud did not connect. Renew it on the server, then reload this page.",
+        }[model.state]), { status: 502 });
+      }
       await withClient(account, id, async (client) => {
         const metadata = await identity(client);
         await updateMetadata(account, id, metadata);
         connection = findOwned(account.id, id);
         model.connection = publicConnection(connection);
         const tools = (await client.listTools()).tools;
+        if (siteAction) {
+          const domain = String(form.domain ?? "").toLowerCase();
+          const runtime = String(form.runtime ?? "");
+          try {
+            if (!DOMAIN.test(domain) || !Object.values(RESTART_RUNTIME).includes(runtime)) throw new Error("Choose a website application to restart.");
+            if (!tools.some((tool) => tool.name === "panelavo_restart_site")) throw new Error("Your local account cannot restart websites on this server, or the server needs an update.");
+            resultData(await client.callTool({ name: "panelavo_restart_site", arguments: { domain, runtime } }));
+            await store.mutate((state) => event(state, "site.restarted", { accountId: account.id, connectionId: id, installationId: connection.installationId, domain, runtime }));
+            model.actionSuccess = `Restarted ${domain}.`;
+          } catch (error) { model.actionError = String(error?.message || "The server refused this action.").slice(0, 3000); }
+        }
+        model.overview = await readOverview(client, tools);
         if (sshAction) {
           try {
             if (sshAction === "request") {
@@ -254,7 +359,7 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
         try { model.ssh = await cloudSsh.model({ account, connection, client, tools }); }
         catch (error) { model.ssh = { available: false, reason: error.message, sites: [], authorizations: [] }; }
       });
-      model.history = store.snapshot().events.filter((item) => item.connectionId === id || item.installationId === connection.installationId && ["installation.registered", "installation.version_changed", "server.address_changed"].includes(item.type));
+      model.history = store.snapshot().events.filter((item) => item.connectionId === id || item.installationId === connection.installationId && ["installation.registered", "installation.version_changed", "server.address_changed"].includes(item.type)).slice(-50);
       html(res, model);
     } catch (error) {
       const status = req.method === "GET" && error instanceof ServerAuthorizationError ? 200 : error.status ?? 502;
@@ -271,9 +376,12 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
         else if (req.method === "GET" && url.pathname === "/servers/continue") continueAuthorization(res, url, account, csrf);
         else if (req.method === "GET" && url.pathname === "/servers/callback") await finish(res, url, account, csrf);
         else {
-          const match = url.pathname.match(/^\/servers\/([0-9a-f-]{36})(\/reconnect|\/action|\/disconnect|\/ssh\/(?:request|revoke|run))?$/i);
+          const match = url.pathname.match(/^\/servers\/([0-9a-f-]{36})(\/status|\/reconnect|\/action|\/disconnect|\/sites\/restart|\/ssh\/(?:request|revoke|run))?$/i);
           if (!match) return false;
-          if (req.method === "POST" && match[2] === "/reconnect") await begin(req, res, account, csrf, match[1]);
+          if (req.method === "GET" && match[2] === "/status") {
+            try { await status(res, account, match[1]); }
+            catch (error) { json(res, error.status ?? 502, "unavailable"); }
+          } else if (req.method === "POST" && match[2] === "/reconnect") await begin(req, res, account, csrf, match[1]);
           else await workspace(req, res, url, account, csrf, match[1], match[2] ?? "", authAccount);
         }
       } catch (error) { html(res, { account, csrf, connection: {}, section: "overview", sites: [], tools: [], error: error.message }, error.status ?? 400); }

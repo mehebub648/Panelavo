@@ -8,7 +8,7 @@ const original = await readFile("plugins/panelavo/assets/icon.svg", "utf8");
 
 for (const { root, color, name, subtitle } of [
   { root: "public", color: "#17689f", name: "panelavo", subtitle: "Your servers. Your control." },
-  { root: "apps/registry/public", color: "#168447", name: "panelavo.cloud", subtitle: "Your servers. One clear view." },
+  { root: "apps/registry/public", color: "#17689f", name: "panelavo.cloud", subtitle: "Your servers. One clear view." },
 ]) {
   const directory = join(root, "branding");
   await mkdir(directory, { recursive: true });

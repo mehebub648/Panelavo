@@ -271,8 +271,6 @@
       const server = form.closest('.server-policy-row');
       const count = server?.querySelector('.server-policy-summary .policy-count');
       if (count && Number.isInteger(result.overrideCount)) count.textContent = result.overrideCount ? `${result.overrideCount} overrides` : "Uses defaults";
-      const total = document.querySelector('.metric-strip .metric-item:last-child strong');
-      if (total) total.textContent = String([...document.querySelectorAll('.server-policy-summary .policy-count')].reduce((sum, node) => sum + (parseInt(node.textContent, 10) || 0), 0));
       return true;
     } catch (error) {
       showPolicyStatus(state, error instanceof Error ? error.message : "Could not save. Your changes are still here; try again.", true);
@@ -368,12 +366,153 @@
     });
   }
 
+  // A link such as /chatgpt#claude opens that app's steps.
+  function setupLinkedDetails() {
+    const open = () => {
+      const target = document.getElementById(window.location.hash.slice(1));
+      if (target instanceof window.HTMLDetailsElement) {
+        target.open = true;
+        target.scrollIntoView();
+      }
+    };
+    window.addEventListener("hashchange", open);
+    open();
+  }
+
+  const serverStates = {
+    online: ["badge-active", "Online"],
+    offline: ["badge-down", "Offline"],
+    panel_down: ["badge-down", "Panel not responding"],
+    certificate: ["badge-down", "Certificate problem"],
+    reauthorize: ["badge-reauthorize", "Reconnect required"],
+    disconnected: ["badge-disconnected", "Disconnected"],
+  };
+
+  function setupServerStatus(badge) {
+    if (typeof window.fetch !== "function") return;
+    const label = badge.querySelector("[data-status-text]");
+    const card = badge.closest(".server-card");
+    const note = card?.querySelector("[data-server-note]");
+    const version = card?.querySelector("[data-server-version]");
+    const show = (tone, text) => { badge.className = `badge ${tone}`; label.textContent = text; };
+    let checked = false;
+    const check = async () => {
+      if (!checked || !document.hidden) {
+        checked = true;
+        try {
+          const response = await window.fetch(badge.dataset.serverStatus, { credentials: "same-origin", cache: "no-store", redirect: "error", headers: { Accept: "application/json" } });
+          const result = await response.json();
+          const known = response.ok && serverStates[result.state];
+          if (!known) throw new Error("No status");
+          show(...known);
+          if (note) note.hidden = !["offline", "panel_down", "certificate"].includes(result.state);
+          if (version && result.state === "online" && result.version) version.textContent = result.version;
+        } catch {
+          show("badge-unknown", "Could not check");
+        }
+      }
+      window.setTimeout(check, 60_000);
+    };
+    show("badge-unknown", "Checking");
+    void check();
+  }
+
+  const toBytes = (value) => Uint8Array.from(window.atob(value.replaceAll("-", "+").replaceAll("_", "/")), (character) => character.charCodeAt(0));
+  const toText = (buffer) => window.btoa(String.fromCharCode(...new Uint8Array(buffer))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+
+  async function passkeyRequest(path, body) {
+    const response = await window.fetch(path, { method: "POST", credentials: "same-origin", redirect: "error", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result) throw new Error(result?.message || "Panelavo could not finish this. Try again.");
+    return result;
+  }
+
+  async function usePasskey(path, extra) {
+    const options = await passkeyRequest(path, { ...extra, step: "options" });
+    const credential = await navigator.credentials.get({ publicKey: {
+      ...options,
+      challenge: toBytes(options.challenge),
+      allowCredentials: options.allowCredentials.map((item) => ({ ...item, id: toBytes(item.id) })),
+    } });
+    const { clientDataJSON, authenticatorData, signature } = credential.response;
+    return passkeyRequest(path, { ...extra, step: "finish", response: { id: toText(credential.rawId), clientDataJSON: toText(clientDataJSON), authenticatorData: toText(authenticatorData), signature: toText(signature) } });
+  }
+
+  async function addPasskey(form) {
+    const csrf = form.dataset.csrf;
+    const options = await passkeyRequest("/account/passkeys/add", { csrf, step: "options", currentPassword: form.elements.currentPassword?.value });
+    const credential = await navigator.credentials.create({ publicKey: {
+      ...options,
+      challenge: toBytes(options.challenge),
+      user: { ...options.user, id: toBytes(options.user.id) },
+      excludeCredentials: options.excludeCredentials.map((item) => ({ ...item, id: toBytes(item.id) })),
+    } });
+    const response = credential.response;
+    const publicKey = response.getPublicKey?.();
+    if (!publicKey) throw new Error("This browser cannot save the passkey. Update it and try again.");
+    return passkeyRequest("/account/passkeys/add", { csrf, step: "finish", name: form.elements.name.value, response: {
+      id: toText(credential.rawId),
+      clientDataJSON: toText(response.clientDataJSON),
+      authenticatorData: toText(response.getAuthenticatorData()),
+      publicKey: toText(publicKey),
+      algorithm: response.getPublicKeyAlgorithm(),
+      transports: response.getTransports?.() ?? [],
+    } });
+  }
+
+  function setupPasskey(root) {
+    if (!window.PublicKeyCredential || !navigator.credentials) return;
+    const kind = root.dataset.passkey;
+    const button = root.querySelector("button");
+    const message = root.querySelector(".passkey-message");
+    const unsupported = root.querySelector("[data-passkey-unsupported]");
+    if (unsupported) unsupported.hidden = true;
+    root.hidden = false;
+    button.disabled = false;
+    const run = async (event) => {
+      event.preventDefault();
+      button.disabled = true;
+      message.hidden = true;
+      try {
+        if (kind === "add") {
+          const result = await addPasskey(root);
+          const recovery = result.recoveryCodes && document.querySelector("[data-recovery]");
+          if (!recovery) { window.location.assign(root.dataset.next || "/account?passkey=added"); return; }
+          // Adding a passkey renews the session, so the other forms on this page are out of date.
+          for (const item of document.querySelectorAll(".account-grid, .account-intro, .account-page > .alert")) item.hidden = true;
+          recovery.querySelector("pre").textContent = result.recoveryCodes.join("\n");
+          recovery.hidden = false;
+          recovery.querySelector("a").focus();
+          return;
+        }
+        const result = kind === "signin"
+          ? await usePasskey("/login/passkey", { next: root.dataset.next })
+          : await usePasskey("/account/passkeys/confirm", { csrf: root.dataset.csrf });
+        window.location.assign(result.next || root.dataset.next || "/account?reauth=done");
+      } catch (error) {
+        message.textContent = error?.name === "NotAllowedError" ? "The passkey request was cancelled or took too long. Try again."
+          : error?.name === "InvalidStateError" ? "This device already has a passkey for your account."
+            : error?.message || "Panelavo could not finish this. Try again.";
+        message.hidden = false;
+        button.disabled = false;
+      }
+    };
+    if (kind === "add") root.addEventListener("submit", run);
+    else button.addEventListener("click", run);
+  }
+
   function setup() {
     document.querySelectorAll("[data-tabs]").forEach((root) => safely(() => setupTabs(root)));
     document.querySelectorAll("[data-filter-scope]").forEach((scope) => safely(() => setupFilter(scope)));
+    document.querySelectorAll("[data-passkey]").forEach((root) => safely(() => setupPasskey(root)));
+    document.querySelectorAll("[data-server-status]").forEach((badge) => safely(() => setupServerStatus(badge)));
     document.querySelectorAll("[data-copy]").forEach((button) => safely(() => setupCopyButton(button)));
     document.querySelectorAll("[data-policy-form]").forEach((form) => safely(() => setupPolicyForm(form)));
+    document.querySelectorAll("form[data-confirm]").forEach((form) => safely(() => form.addEventListener("submit", (event) => {
+      if (!window.confirm(form.dataset.confirm)) event.preventDefault();
+    })));
     safely(setupPolicySaving);
+    safely(setupLinkedDetails);
     if (document.querySelector("[data-policy-saved]") && window.location.pathname === "/chatgpt") {
       safely(() => {
         const url = new URL(window.location.href);

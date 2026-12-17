@@ -122,7 +122,7 @@ test("privileged plugin consent requires a freshly verified second factor", asyn
   const fx = await fixture({ requireStrongAuth: () => false });
   const { next, opaque } = await authorize(fx);
   const consent = await call(fx.provider, "GET", next, undefined, undefined, fx.context);
-  assert.match(consent.body, /Enable MFA and confirm your password/);
+  assert.match(consent.body, /Confirm it’s you with a passkey or your authenticator app/);
   assert.match(consent.body, /value="approve" disabled>Allow these permissions/);
   const denied = await call(fx.provider, "POST", "/plugin/oauth/authorize", { request: opaque, csrf: "csrf-token", decision: "approve" }, "form", fx.context, { origin: ORIGIN });
   assert.equal(denied.status, 403);
@@ -243,4 +243,56 @@ test("refreshing a legacy grant never adds administration or account SSH consent
   assert.equal(verified.canAdminister, false);
   assert.equal(verified.canUseAccountSsh, false);
   assert.equal(fx.store.snapshot().pluginGrants[0].capabilityRevision, undefined);
+});
+
+const CODEX = "https://chatgpt.com/oauth/codex/client.json";
+const codexDocument = { client_id: CODEX, client_name: "Codex", redirect_uris: ["http://127.0.0.1/callback"], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] };
+
+test("an app described by its own document signs in without registering", async () => {
+  let reads = 0;
+  const fx = await fixture({ readClientDocument: async () => { reads += 1; return { body: codexDocument, cacheControl: "max-age=3600" }; } });
+  const metadata = JSON.parse((await call(fx.provider, "GET", "/.well-known/oauth-authorization-server")).body);
+  assert.equal(metadata.client_id_metadata_document_supported, true);
+  assert.equal(metadata.authorization_response_iss_parameter_supported, true);
+  const redirect = "http://127.0.0.1:49152/callback";
+  const overrides = { client_id: CODEX, redirect_uri: redirect, scope: "panelavo:access offline_access", prompt: "consent" };
+  for (let index = 0; index < 11; index += 1) {
+    const { opaque } = await authorize(fx, overrides);
+    if (!index) {
+      const page = await call(fx.provider, "GET", `/plugin/oauth/authorize?request=${opaque}`, undefined, "form", fx.context);
+      assert.match(page.body, /runs on your own computer/);
+      assert.match(page.body, /Identity published by chatgpt\.com/);
+    }
+    const done = await call(fx.provider, "POST", "/plugin/oauth/authorize", { request: opaque, csrf: "csrf-token", decision: "approve" }, "form", fx.context, { origin: ORIGIN });
+    const location = new URL(done.headers.location);
+    assert.equal(location.searchParams.get("iss"), ORIGIN);
+    assert.equal(location.port, "49152");
+    const tokens = await call(fx.provider, "POST", "/plugin/oauth/token", { grant_type: "authorization_code", code: location.searchParams.get("code"), redirect_uri: redirect, client_id: CODEX, code_verifier: VERIFIER, resource: RESOURCE, audience: "ignored" }, "form");
+    assert.equal(tokens.status, 200);
+  }
+  assert.equal(reads, 1);
+  assert.equal(fx.store.snapshot().pluginGrants.filter((item) => item.clientId === CODEX && !item.revokedAt).length, 10);
+});
+
+test("unusable identity documents and unlisted return addresses never redirect", async () => {
+  for (const [body, redirect] of [
+    [{ ...codexDocument, client_id: "https://other.example/client.json" }, "http://127.0.0.1/callback"],
+    [{ ...codexDocument, client_secret: "x" }, "http://127.0.0.1/callback"],
+    [{ ...codexDocument, token_endpoint_auth_method: "private_key_jwt" }, "http://127.0.0.1/callback"],
+    [codexDocument, "https://evil.example/callback"],
+    [codexDocument, "http://127.0.0.1:5000/other"],
+  ]) {
+    const fx = await fixture({ readClientDocument: async () => ({ body }) });
+    const url = new URL("/plugin/oauth/authorize", ORIGIN);
+    for (const [key, value] of Object.entries({ client_id: CODEX, redirect_uri: redirect, response_type: "code", code_challenge: createHash("sha256").update(VERIFIER).digest("base64url"), code_challenge_method: "S256", resource: RESOURCE })) url.searchParams.set(key, value);
+    const result = await call(fx.provider, "GET", url.toString());
+    assert.equal(result.status, 400);
+    assert.equal(result.headers.location, undefined);
+  }
+});
+
+test("a private or redirecting identity address is refused before any request", async () => {
+  const { readClientDocument, isMetadataClientId } = await import("./client-metadata.mjs");
+  await assert.rejects(readClientDocument("https://internal.example/client.json", async () => [{ address: "10.0.0.5", family: 4 }]), /public internet/);
+  for (const id of ["https://127.0.0.1/client.json", "https://a.example/", "http://a.example/c", "https://a.example/c?x=1", "https://a.example/b/../c"]) assert.equal(isMetadataClientId(id), false);
 });

@@ -57,7 +57,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.getPanelSettings.mockResolvedValue({ baseDomain: "example.test", addressMode: "custom", updateRepository: "https://example.test/panel.git" });
   mocks.getSecuritySettings.mockResolvedValue({ sessionLifetimeMinutes: 60, passwordMinLength: 12, requireUppercase: false, requireLowercase: false, requireNumber: false, requireSymbol: false });
-  mocks.getMonitoringSettings.mockResolvedValue({ resources: { enabled: true, cpu: 90, memory: 90, disk: 75, consecutiveSamples: 3 }, uptimeFailureSamples: 2, sslEnabled: true, sslDays: 14, updatesEnabled: true });
+  mocks.getMonitoringSettings.mockResolvedValue({ resources: { enabled: true, cpu: 90, memory: 90, disk: 75, steal: 10, consecutiveSamples: 3 }, uptimeFailureSamples: 2, sslEnabled: true, sslDays: 14, updatesEnabled: true });
   mocks.getNotificationSettings.mockResolvedValue(notificationSettings);
   mocks.getPanelAddressState.mockReturnValue({ origin: "https://panel.example.test", revision: 1 });
 });

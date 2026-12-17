@@ -40,7 +40,11 @@ vi.mock("@/server/mcp/oauth", () => ({
   isMcpCloudInterfaceGrantActive: mocks.grantActive,
 }));
 
-import { beginPanelavoSso, completePanelavoSso } from "./panelavo-sso";
+import {
+  beginPanelavoSso,
+  completePanelavoSso,
+  panelavoReturnPath,
+} from "./panelavo-sso";
 
 const installationId = "11111111-1111-4111-8111-111111111111";
 const connectionId = "22222222-2222-4222-8222-222222222222";
@@ -166,6 +170,34 @@ describe("Panelavo native SSO client", () => {
     expect(mocks.saveTransaction).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ connectionId }),
+    );
+  });
+
+  it("keeps only a website page as the Cloud sign-in landing path", async () => {
+    expect(panelavoReturnPath("/sites/shop.example.com")).toBe("/sites/shop.example.com");
+    expect(panelavoReturnPath("/sites/shop.example.com/operations")).toBe(
+      "/sites/shop.example.com/operations",
+    );
+    for (const value of [
+      "//evil.example",
+      "https://evil.example/sites/a.com",
+      "/sites/a.com/../../users",
+      "/sites/a.com?next=//evil",
+      "/users",
+      "/sites/A..B/x/y",
+      "",
+      null,
+    ])
+      expect(panelavoReturnPath(value)).toBeUndefined();
+    await beginPanelavoSso({ intent: "login", returnPath: "//evil.example" });
+    expect(mocks.saveTransaction).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.not.objectContaining({ returnPath: expect.anything() }),
+    );
+    await beginPanelavoSso({ intent: "login", returnPath: "/sites/shop.example.com" });
+    expect(mocks.saveTransaction).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ returnPath: "/sites/shop.example.com" }),
     );
   });
 

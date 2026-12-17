@@ -23,6 +23,22 @@ code=0
 PATH="${TEST_DIR}/missing" "${BASH_BIN}" -c 'set -e; abort() { echo "$1" >&2; exit 42; }; eval "$1"' test "${PREFLIGHT}" 2>"${TEST_DIR}/error" || code=$?
 [ "${code}" -eq 42 ]
 grep -Fq 'PM2 is unavailable' "${TEST_DIR}/error"
+# A run started by hand gets a fresh start time; a run the panel queued keeps
+# the time the panel identifies it by.
+WRITE_STATE="$(sed -n '/^write_state() {/,/^NODE$/p' "${SCRIPT}")"$'\n}'
+[ -n "${WRITE_STATE}" ]
+mkdir -p "${TEST_DIR}/state-app/.data"
+printf '{"version":"9.9.9"}' > "${TEST_DIR}/state-app/package.json"
+state_after() {
+  printf '%s' "$1" > "${TEST_DIR}/state-app/.data/update-state.json"
+  REPOSITORY=r BRANCH=b APP_ROOT="${TEST_DIR}/state-app" STATE_FILE="${TEST_DIR}/state-app/.data/update-state.json" \
+    "${BASH_BIN}" -c 'eval "$1"; write_state updating' test "${WRITE_STATE}"
+  node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).startedAt)' "${TEST_DIR}/state-app/.data/update-state.json"
+}
+stale="$(state_after '{"status":"complete","startedAt":"2020-01-01T00:00:00.000Z"}')"
+[ "${stale}" != "2020-01-01T00:00:00.000Z" ]
+node -e 'if (Date.now() - Date.parse(process.argv[1]) > 60000) process.exit(1)' "${stale}"
+[ "$(state_after '{"status":"queued","startedAt":"2020-01-01T00:00:00.000Z"}')" = "2020-01-01T00:00:00.000Z" ]
 grep -Fq '"${PM2_BIN}" save' "${SCRIPT}"
 grep -Fq '"${PM2_BIN}" startOrReload "${APP_ROOT}/ecosystem.config.js" --only panelavo' "${SCRIPT}"
 grep -Fq '/usr/bin/setsid' "${ROOT}/src/server/updates/panel-updater.ts"

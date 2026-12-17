@@ -5,6 +5,7 @@ import { createSession, TWO_FACTOR_CHALLENGE_SECONDS } from "@/server/auth/sessi
 import {
   completePanelavoSso,
   PanelavoSsoConnectionError,
+  panelavoReturnPath,
 } from "@/server/auth/panelavo-sso";
 import {
   consumePanelavoSsoTransaction,
@@ -103,6 +104,9 @@ async function handleGET(request: Request) {
             ...(context?.connectionId
               ? { connectionId: context.connectionId }
               : {}),
+            ...(!context && result.transaction.returnPath
+              ? { returnPath: result.transaction.returnPath }
+              : {}),
           },
         },
         {
@@ -138,7 +142,9 @@ async function handleGET(request: Request) {
       linkId: result.link.id,
     });
     return clearTransaction(
-      NextResponse.redirect(`${result.transaction.nativeOrigin}/sites`),
+      NextResponse.redirect(
+        `${result.transaction.nativeOrigin}${panelavoReturnPath(result.transaction.returnPath) ?? "/sites"}`,
+      ),
     );
   } catch (error) {
     audit("authentication.panelavo_sso", "failure", {

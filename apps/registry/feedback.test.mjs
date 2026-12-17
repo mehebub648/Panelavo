@@ -89,3 +89,15 @@ test("redaction removes complete credential headers, every environment assignmen
     assert.equal(persisted.includes(secret), false, secret);
   assert.match(persisted, /REDACTED/);
 });
+
+test("the report inbox is bounded and lets finished reports go first", async () => {
+  const state = { feedbackReports: Array.from({ length: 2_000 }, (_, index) => ({ id: String(index), reporterKey: "other", fingerprint: String(index), createdAt: new Date(0).toISOString(), status: index === 5 ? "resolved" : "received" })) };
+  const store = { mutate: async (change) => change(state) };
+  const submit = (title) => submitFeedback({ store, input: { category: "bug", title, description: "D" }, authorize: () => ({ installationId: "one", source: "native-panel" }) });
+  await submit("first");
+  assert.equal(state.feedbackReports.length, 2_000);
+  assert.equal(state.feedbackReports.some((item) => item.id === "5"), false);
+  assert.equal(state.feedbackReports[0].id, "0");
+  await submit("second");
+  assert.equal(state.feedbackReports[0].id, "1");
+});

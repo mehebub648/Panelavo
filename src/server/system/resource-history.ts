@@ -5,7 +5,8 @@ import type { ResourceHistoryPoint } from "@/types/cloudpanel";
 import { evaluateResourceAlerts } from "@/server/monitoring/resource-alerts";
 
 // In-process resource sampler: one point per minute (CPU / memory / disk
-// percentages), kept for 24 hours and mirrored to disk so history survives
+// percentages, plus CPU steal: time the hypervisor gave this VM's vCPUs to
+// other guests), kept for 24 hours and mirrored to disk so history survives
 // panel restarts. Each complete hour is also kept as an average for 30 days,
 // in its own file. Reading /proc and statfs needs no privileges, so this runs
 // inside the Next.js server rather than the root bridge.
@@ -23,7 +24,8 @@ type SamplerState = {
   points: ResourceHistoryPoint[];
   hourly: ResourceHistoryPoint[];
   timer?: NodeJS.Timeout;
-  lastCpu?: { total: number; idle: number };
+  // `steal` is missing on counters an older module copy primed.
+  lastCpu?: { total: number; idle: number; steal?: number };
   sinceLastPersist: number;
   loaded: boolean;
 };
@@ -57,9 +59,16 @@ export function rollUpHours(
   for (let hour = stored === undefined ? first : Math.max(stored + HOUR_MS, first); hour < current; hour += HOUR_MS) {
     const inHour = points.filter((point) => point.t >= hour && point.t < hour + HOUR_MS);
     if (!inHour.length) continue;
-    const average = (key: "cpu" | "mem" | "disk") =>
-      Math.round((inHour.reduce((sum, point) => sum + point[key], 0) / inHour.length) * 10) / 10;
-    next.push({ t: hour, cpu: average("cpu"), mem: average("mem"), disk: average("disk") });
+    const average = (values: number[]) =>
+      Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 10) / 10;
+    const steal = inHour.flatMap((point) => (point.steal === undefined ? [] : [point.steal]));
+    next.push({
+      t: hour,
+      cpu: average(inHour.map((point) => point.cpu)),
+      mem: average(inHour.map((point) => point.mem)),
+      disk: average(inHour.map((point) => point.disk)),
+      ...(steal.length ? { steal: average(steal), stealMax: Math.max(...steal) } : {}),
+    });
   }
   return next.length > MAX_HOURLY ? next.slice(-MAX_HOURLY) : next;
 }
@@ -114,14 +123,32 @@ async function persist() {
   await writeJson(historyFile(), state.points);
 }
 
-async function readCpu(): Promise<{ total: number; idle: number } | null> {
+/** Aggregate jiffies from the first `/proc/stat` line; steal is its eighth field. */
+export function parseCpuLine(stat: string): { total: number; idle: number; steal: number } | null {
+  const match = /^cpu\s+(.+)$/m.exec(stat);
+  if (!match) return null;
+  const parts = match[1].trim().split(/\s+/).map(Number);
+  const idle = (parts[3] ?? 0) + (parts[4] ?? 0);
+  return { total: parts.reduce((sum, value) => sum + value, 0), idle, steal: parts[7] ?? 0 };
+}
+
+/** Busy and steal percentages between two readings, or null without a full interval. */
+export function cpuPercentages(
+  previous: { total: number; idle: number; steal?: number } | undefined,
+  current: { total: number; idle: number; steal: number },
+) {
+  if (!previous || current.total <= previous.total) return null;
+  const total = current.total - previous.total;
+  const percent = (value: number) => Math.round(Math.max(0, Math.min(100, (value / total) * 100)) * 10) / 10;
+  return {
+    cpu: percent(total - (current.idle - previous.idle)),
+    steal: previous.steal === undefined ? undefined : percent(current.steal - previous.steal),
+  };
+}
+
+async function readCpu() {
   try {
-    const stat = await readFile("/proc/stat", "utf8");
-    const match = /^cpu\s+(.+)$/m.exec(stat);
-    if (!match) return null;
-    const parts = match[1].trim().split(/\s+/).map(Number);
-    const idle = (parts[3] ?? 0) + (parts[4] ?? 0);
-    return { total: parts.reduce((sum, value) => sum + value, 0), idle };
+    return parseCpuLine(await readFile("/proc/stat", "utf8"));
   } catch {
     return null;
   }
@@ -131,10 +158,10 @@ async function sample() {
   try {
     const point: ResourceHistoryPoint = { t: Date.now(), cpu: 0, mem: 0, disk: 0 };
     const cpu = await readCpu();
-    if (cpu && state.lastCpu && cpu.total > state.lastCpu.total) {
-      const total = cpu.total - state.lastCpu.total;
-      const idle = cpu.idle - state.lastCpu.idle;
-      point.cpu = Math.round(Math.max(0, Math.min(100, (1 - idle / total) * 100)) * 10) / 10;
+    const usage = cpu && cpuPercentages(state.lastCpu, cpu);
+    if (usage) {
+      point.cpu = usage.cpu;
+      if (usage.steal !== undefined) point.steal = usage.steal;
     }
     if (cpu) state.lastCpu = cpu;
     try {

@@ -25,7 +25,10 @@ import { openAccountSshKey, sealAccountSshKey } from "./account-ssh.mjs";
 import { openSshPrivateKey, sealSshPrivateKey } from "./cloud-ssh.mjs";
 import { keyringPathFor, loadRegistryKeyring } from "./keyring.mjs";
 import { createMfaSetup, createRecoveryCodes, mfaSetupUri, openMfaSecret, verifyMfaCode } from "./mfa.mjs";
+import QRCode from "qrcode";
+import { createPasskeyRoutes } from "./passkeys.mjs";
 import {
+  hasStrongAuth,
   isValidPassword,
   isValidUsername,
   normalizeConnectionLabel,
@@ -154,7 +157,7 @@ function makeSession(account, secret, currentTime, options = {}) {
 }
 
 function hasRecentPrivilegeAuth(session, account, currentTime) {
-  return Boolean(account?.mfa?.encryptedSecret) && Number.isInteger(session?.authTime) && Number.isInteger(session?.mfaTime) && currentTime - session.authTime <= RECENT_AUTH_SECONDS && currentTime - session.mfaTime <= RECENT_AUTH_SECONDS;
+  return hasStrongAuth(account) && Number.isInteger(session?.authTime) && Number.isInteger(session?.mfaTime) && currentTime - session.authTime <= RECENT_AUTH_SECONDS && currentTime - session.mfaTime <= RECENT_AUTH_SECONDS;
 }
 
 function readSession(req, secret, currentTime) {
@@ -393,6 +396,12 @@ export async function createRegistryServer(options = {}) {
   });
   const views = options.views ?? registryViews;
   const privilegeAuthOkay = (session, account, currentTime) => options.requireRecentAuth === false || hasRecentPrivilegeAuth(session, account, currentTime);
+  const pendingMfaSetup = async (record) => {
+    if (!record.mfaPending?.encryptedSecret || record.mfaPending.expiresAt <= Date.now()) return null;
+    const secret = openMfaSecret(record.mfaPending.encryptedSecret, keyring.mfa, record.id);
+    const uri = mfaSetupUri(secret, record.username);
+    return { secret, uri, qr: await QRCode.toString(uri, { type: "svg", margin: 2, errorCorrectionLevel: "M" }) };
+  };
   const pluginOAuth = createAccountPluginOAuth({
     store,
     origin: config.origin,
@@ -409,6 +418,17 @@ export async function createRegistryServer(options = {}) {
   const permitApi = rateLimiter({ limit: 120, windowMs: 60 * 1000 });
   const permitPlugin = rateLimiter({ limit: 240, windowMs: 60 * 1000 });
   const permitSensitive = rateLimiter({ limit: 8, windowMs: 15 * 60 * 1000 });
+  const passkeys = createPasskeyRoutes({
+    store,
+    origin: config.origin,
+    json,
+    body,
+    verifyPassword,
+    createRecoveryCodes: () => createRecoveryCodes(keyring.mfa),
+    startSession: (res, account) => setSessionCookie(res, makeSession(account, config.sessionSecret, Math.floor(Date.now() / 1000), { mfa: true })),
+    safeNext: (value) => safeNext(value, config.origin),
+    permit: rateLimiter({ limit: 40, windowMs: 15 * 60 * 1000 }),
+  });
 
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
@@ -433,6 +453,8 @@ export async function createRegistryServer(options = {}) {
       if (await pluginOAuth.handle(req, res, url, { account, session, csrf: sessionCsrf })) return;
       if (await pluginMcp.handle(req, res, url)) return;
 
+      if (await passkeys.handle(req, res, url, { record: accountRecord, session, csrf: sessionCsrf, ip, recent: hasRecentPrivilegeAuth(session, accountRecord, currentTime) })) return;
+
       if (url.pathname === "/sso/token" || url.pathname === "/sso/authorize" || url.pathname === "/api/account/servers" || /^\/api\/account\/servers\/[0-9a-f-]{36}\/label$/i.test(url.pathname)) {
         if (!permitApi(ip)) return json(res, 429, { error: "rate_limited" });
       }
@@ -456,6 +478,7 @@ export async function createRegistryServer(options = {}) {
         const state = store.snapshot();
         const grants = account ? state.pluginGrants.filter((grant) => grant.accountId === account.id && !grant.revokedAt && grant.expiresAt > Date.now()).map((grant) => ({ id: grant.id, clientName: grant.clientName, createdAt: grant.createdAt, expiresAt: grant.expiresAt, capabilityRevision: grant.capabilityRevision ?? 1, canAdminister: grant.canAdminister === true, canUseAccountSsh: grant.canUseAccountSsh === true })) : [];
         const connections = account ? state.connections.filter((item) => item.accountId === account.id && item.status === "active").map(sanitizeConnection) : [];
+        const aiServers = account ? state.connections.filter((item) => item.accountId === account.id && item.status !== "disconnected").map(sanitizeConnection) : [];
         const sshAccount = accountRecord ? { ...account, sessionVersion: accountRecord.sessionVersion } : null;
         const ssh = sshAccount && accountSsh?.model ? await Promise.all(connections.map(async (connection) => ({ connectionId: connection.id, connection, active: true, ...(await accountSsh.model({ account: sshAccount, connectionId: connection.id })) }))) : [];
         const knownSsh = new Set(ssh.map((item) => item.connectionId));
@@ -463,7 +486,7 @@ export async function createRegistryServer(options = {}) {
           const authorizations = (state.accountSshAuthorizations ?? []).filter((item) => item.accountId === account.id && item.connectionId === connection.id && item.status === "revocation_pending").map((item) => Object.fromEntries(["id", "connectionId", "unixUser", "uid", "isRoot", "status", "publicKeyFingerprint", "hostKeyFingerprint", "createdAt", "updatedAt"].map((name) => [name, item[name] ?? null])));
           if (authorizations.length) ssh.push({ connectionId: connection.id, connection: sanitizeConnection(connection), active: false, authorizations });
         }
-        return html(res, (views.renderChatgpt ?? registryViews.renderChatgpt)({ account, csrf: sessionCsrf, grants, connections, policies: account ? state.appPolicies.filter((item) => item.accountId === account.id) : [], policyEvents: account ? state.appPolicyEvents.filter((item) => item.accountId === account.id).slice(-20).reverse() : [], accountSsh: ssh, disconnected: url.searchParams.get("disconnected") === "1", saved: url.searchParams.get("saved") === "1", policyError: text(url.searchParams.get("policy_error"), 240), sshMessage: url.searchParams.get("ssh") }));
+        return html(res, (views.renderChatgpt ?? registryViews.renderChatgpt)({ account, csrf: sessionCsrf, grants, connections, aiServers, policies: account ? state.appPolicies.filter((item) => item.accountId === account.id) : [], policyEvents: account ? state.appPolicyEvents.filter((item) => item.accountId === account.id).slice(-20).reverse() : [], accountSsh: ssh, disconnected: url.searchParams.get("disconnected") === "1", saved: url.searchParams.get("saved") === "1", policyError: text(url.searchParams.get("policy_error"), 240), sshMessage: url.searchParams.get("ssh") }));
       }
       if (req.method === "GET" && url.pathname === "/signup") {
         const next = safeNext(url.searchParams.get("next"), config.origin);
@@ -518,7 +541,7 @@ export async function createRegistryServer(options = {}) {
           });
           if (!authenticated) return html(res, views.renderLogin({ error: "This authentication code was already used. Try another code.", next }), 401);
         }
-        setSessionCookie(res, makeSession(authenticated, config.sessionSecret, currentTime, { mfa: Boolean(loginAccount.mfa) }));
+        setSessionCookie(res, makeSession(authenticated, config.sessionSecret, currentTime, { mfa: Boolean(loginAccount.mfa?.encryptedSecret) }));
         return redirect(res, next);
       }
 
@@ -534,7 +557,7 @@ export async function createRegistryServer(options = {}) {
         return redirect(res, server ? `/servers?server=${encodeURIComponent(server)}` : "/servers");
       }
 
-      if (url.pathname === "/servers" || url.pathname === "/dashboard" || url.pathname === "/switch-server" || url.pathname === "/owner" || url.pathname === "/admin" || url.pathname === "/account" || url.pathname === "/account/profile" || url.pathname === "/account/mfa" || url.pathname === "/account/reauthenticate" || url.pathname.startsWith("/admin/") || url.pathname === "/logout" || url.pathname.startsWith("/servers/") || url.pathname.startsWith("/chatgpt/")) {
+      if (url.pathname === "/servers" || url.pathname === "/dashboard" || url.pathname === "/switch-server" || url.pathname === "/owner" || url.pathname === "/admin" || url.pathname === "/account" || url.pathname === "/account/profile" || url.pathname === "/account/mfa" || url.pathname === "/account/passkeys/remove" || url.pathname === "/account/reauthenticate" || url.pathname.startsWith("/admin/") || url.pathname === "/logout" || url.pathname.startsWith("/servers/") || url.pathname.startsWith("/chatgpt/")) {
         if (!account) {
           if (req.method !== "GET") return json(res, 401, { error: "unauthorized" });
           const next = ["/dashboard", "/switch-server"].includes(url.pathname) || url.pathname.startsWith("/servers/") || url.pathname.startsWith("/chatgpt/approvals/") || url.pathname.startsWith("/chatgpt/native-approvals/")
@@ -553,7 +576,11 @@ export async function createRegistryServer(options = {}) {
         if (req.method === "GET" && url.pathname === "/owner") return redirect(res, "/admin");
         const reconnectId = url.pathname.match(/^\/servers\/([0-9a-f-]{36})\/reconnect$/i)?.[1];
         if (req.method === "POST" && (url.pathname === "/servers/connect" || reconnectId || /^\/servers\/[0-9a-f-]{36}\/ssh\/(?:request|run)$/i.test(url.pathname)) && !privilegeAuthOkay(session, accountRecord, currentTime))
-          return redirect(res, `/account?reauth=required${reconnectId ? `&serverId=${reconnectId}` : ""}`);
+        {
+          // Keep the typed address, so the visitor returns to it after confirming.
+          const server = url.pathname === "/servers/connect" ? panelOrigin((await body(req, "form")).origin) : null;
+          return redirect(res, `/account?reauth=required${reconnectId ? `&serverId=${reconnectId}` : server ? `&server=${encodeURIComponent(server)}` : ""}`);
+        }
         if (url.pathname.startsWith("/servers/") && await cloudManagement.handle(req, res, url, account, sessionCsrf, { ...account, sessionVersion: accountRecord.sessionVersion })) return;
         if (req.method === "GET" && url.pathname === "/servers") {
           const state = store.snapshot();
@@ -575,13 +602,9 @@ export async function createRegistryServer(options = {}) {
           return html(res, views.renderOwner(ownerViewModel(state, account, sessionCsrf)));
         }
         if (req.method === "GET" && url.pathname === "/account") {
-          let mfaSetup = null;
-          if (accountRecord.mfaPending?.encryptedSecret && accountRecord.mfaPending.expiresAt > Date.now()) {
-            const secret = openMfaSecret(accountRecord.mfaPending.encryptedSecret, keyring.mfa, account.id);
-            mfaSetup = { secret, uri: mfaSetupUri(secret, account.username) };
-          }
+          const mfaSetup = await pendingMfaSetup(accountRecord);
           const serverId = url.searchParams.get("serverId");
-          return html(res, views.renderAccount({ account, csrf: sessionCsrf, mfaSetup, reauthServerId: UUID.test(serverId) ? serverId : null, recent: hasRecentPrivilegeAuth(session, accountRecord, currentTime), reauthRequired: url.searchParams.get("reauth") === "required", success: url.searchParams.get("changed") === "1" ? "Password changed. Other sessions have been signed out." : url.searchParams.get("profile") === "1" ? "Account details updated." : url.searchParams.get("reauth") === "done" ? "Identity confirmed for sensitive actions." : url.searchParams.get("mfa") === "disabled" ? "MFA disabled. Other sessions were signed out." : null }));
+          return html(res, views.renderAccount({ account, csrf: sessionCsrf, mfaSetup, reauthServerId: UUID.test(serverId) ? serverId : null, pendingOrigin: panelOrigin(url.searchParams.get("server")), recent: hasRecentPrivilegeAuth(session, accountRecord, currentTime), reauthRequired: url.searchParams.get("reauth") === "required", success: url.searchParams.get("changed") === "1" ? "Password changed. Other sessions have been signed out." : url.searchParams.get("profile") === "1" ? "Account details updated." : url.searchParams.get("reauth") === "done" ? "Identity confirmed for sensitive actions." : url.searchParams.get("passkey") === "added" ? "Passkey added. You can sign in with it now." : url.searchParams.get("passkey") === "removed" ? "Passkey removed. It can no longer sign in." : url.searchParams.get("mfa") === "disabled" ? "Authenticator app turned off. Other sessions were signed out." : null }));
         }
         const approvalMatch = url.pathname.match(/^\/chatgpt\/approvals\/([A-Za-z0-9_-]{32})$/);
         const nativeApprovalMatch = url.pathname.match(/^\/chatgpt\/native-approvals\/([A-Za-z0-9_-]{32})$/);
@@ -636,9 +659,10 @@ export async function createRegistryServer(options = {}) {
         }
         if (url.pathname === "/account/reauthenticate") {
           const reauthServerId = UUID.test(form.serverId) ? form.serverId : null;
-          const model = { account, csrf: sessionCsrf, reauthServerId };
+          const pendingOrigin = panelOrigin(form.server);
+          const model = { account, csrf: sessionCsrf, reauthServerId, pendingOrigin, reauthRequired: true };
           if (!permitSensitive(`${account.id}:${ip}`)) return html(res, views.renderAccount({ ...model, error: "Too many verification attempts. Try again later." }), 429);
-          if (!accountRecord.mfa?.encryptedSecret) return html(res, views.renderAccount({ ...model, error: "Enable MFA before confirming sensitive actions." }), 403);
+          if (!hasStrongAuth(accountRecord)) return html(res, views.renderAccount({ ...model, error: "Add a passkey or an authenticator app first." }), 403);
           if (!(await verifyPassword(form.currentPassword, accountRecord.passwordHash))) return html(res, views.renderAccount({ ...model, error: "The current password is incorrect." }), 401);
           const verification = verifyMfaCode(accountRecord, form.mfaCode, keyring.mfa);
           if (!verification) return html(res, views.renderAccount({ ...model, error: "The authentication code is not valid." }), 401);
@@ -654,27 +678,46 @@ export async function createRegistryServer(options = {}) {
           });
           if (!confirmed) return json(res, 409, { error: "account_changed" });
           setSessionCookie(res, makeSession(confirmed, config.sessionSecret, currentTime, { mfa: true }));
-          return redirect(res, reauthServerId ? `/servers/${reauthServerId}` : "/account?reauth=done");
+          return redirect(res, reauthServerId ? `/servers/${reauthServerId}` : pendingOrigin ? `/servers?server=${encodeURIComponent(pendingOrigin)}` : "/account?reauth=done");
+        }
+        if (url.pathname === "/account/passkeys/remove") {
+          if (!hasRecentPrivilegeAuth(session, accountRecord, currentTime)) return redirect(res, "/account?reauth=required");
+          const removed = await store.mutate((state) => {
+            const current = state.accounts.find((candidate) => candidate.id === account.id && candidate.sessionVersion === session.sessionVersion);
+            if (!current?.passkeys?.some((item) => item.id === form.passkeyId)) return null;
+            current.passkeys = current.passkeys.filter((item) => item.id !== form.passkeyId);
+            // Recovery codes only matter while a strong sign-in remains.
+            if (!hasStrongAuth(current)) delete current.mfa;
+            return current;
+          });
+          return redirect(res, removed ? "/account?passkey=removed" : "/account");
         }
         if (url.pathname === "/account/mfa") {
-          if (!permitSensitive(`${account.id}:${ip}`)) return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "Too many verification attempts. Try again later." }), 429);
+          const pendingOrigin = panelOrigin(form.server);
+          const reauthServerId = UUID.test(form.serverId) ? form.serverId : null;
+          // A mistyped code keeps the setup and the visitor's next step on the page.
+          const model = { account, csrf: sessionCsrf, mfaSetup: await pendingMfaSetup(accountRecord), pendingOrigin, reauthServerId };
+          if (!permitSensitive(`${account.id}:${ip}`)) return html(res, views.renderAccount({ ...model, error: "Too many verification attempts. Try again later." }), 429);
           const operation = String(form.operation ?? "");
-          if (!(await verifyPassword(form.currentPassword, accountRecord.passwordHash))) return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "The current password is incorrect." }), 401);
+          if (!(await verifyPassword(form.currentPassword, accountRecord.passwordHash))) return html(res, views.renderAccount({ ...model, error: "The current password is incorrect." }), 401);
+          const recentlyConfirmed = hasRecentPrivilegeAuth(session, accountRecord, currentTime);
+          // With a passkey on the account, a password alone must not add another strong sign-in.
+          if (["start", "confirm"].includes(operation) && accountRecord.passkeys?.length && !recentlyConfirmed) return html(res, views.renderAccount({ ...model, mfaSetup: null, reauthRequired: true, error: "Confirm it’s you first, then set up the authenticator app." }), 403);
           if (operation === "start") {
             if (accountRecord.mfa?.encryptedSecret) return json(res, 409, { error: "mfa_already_enabled" });
             const setup = createMfaSetup(keyring.mfa, account.id, account.username, config.origin);
             await store.mutate((state) => {
-              const current = state.accounts.find((candidate) => candidate.id === account.id && candidate.sessionVersion === session.sessionVersion && !candidate.mfa);
+              const current = state.accounts.find((candidate) => candidate.id === account.id && candidate.sessionVersion === session.sessionVersion && !candidate.mfa?.encryptedSecret);
               if (!current) return null;
               current.mfaPending = { encryptedSecret: setup.encryptedSecret, expiresAt: Date.now() + 10 * 60_000 };
               return current;
             });
-            return redirect(res, "/account?mfa=setup");
+            return redirect(res, `/account?mfa=setup${reauthServerId ? `&serverId=${reauthServerId}` : pendingOrigin ? `&server=${encodeURIComponent(pendingOrigin)}` : ""}`);
           }
           if (operation === "confirm") {
-            if (!accountRecord.mfaPending?.encryptedSecret || accountRecord.mfaPending.expiresAt <= Date.now()) return json(res, 409, { error: "mfa_setup_expired" });
+            if (!accountRecord.mfaPending?.encryptedSecret || accountRecord.mfaPending.expiresAt <= Date.now()) return html(res, views.renderAccount({ ...model, error: "This setup expired. Start it again to get a new key." }), 409);
             const pending = { ...accountRecord, mfa: { encryptedSecret: accountRecord.mfaPending.encryptedSecret, recoveryCodeHashes: [] } };
-            if (verifyMfaCode(pending, form.mfaCode, keyring.mfa)?.type !== "totp") return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "The authentication code is not valid." }), 401);
+            if (verifyMfaCode(pending, form.mfaCode, keyring.mfa)?.type !== "totp") return html(res, views.renderAccount({ ...model, error: "The code is not valid. Enter the newest code from your authenticator app." }), 401);
             const recovery = createRecoveryCodes(keyring.mfa);
             const enabled = await store.mutate((state) => {
               const current = state.accounts.find((candidate) => candidate.id === account.id && candidate.sessionVersion === session.sessionVersion && candidate.mfaPending?.encryptedSecret === accountRecord.mfaPending.encryptedSecret);
@@ -688,23 +731,28 @@ export async function createRegistryServer(options = {}) {
             const nextSessionToken = makeSession(enabled, config.sessionSecret, currentTime, { mfa: true });
             setSessionCookie(res, nextSessionToken);
             const nextSession = readSession({ headers: { cookie: `${COOKIE_NAME}=${nextSessionToken}` } }, config.sessionSecret, currentTime);
-            return html(res, views.renderAccount({ account: publicAccount(enabled), csrf: csrf(nextSession, config.sessionSecret), recoveryCodes: recovery.codes, recent: true, success: "MFA enabled. Save these recovery codes now; they will not be shown again." }));
+            return html(res, views.renderAccount({ account: publicAccount(enabled), csrf: csrf(nextSession, config.sessionSecret), recoveryCodes: recovery.codes, recent: true, pendingOrigin, reauthServerId, success: "Authenticator app turned on. Save these recovery codes now; they will not be shown again." }));
           }
           if (operation === "disable") {
+            if (!accountRecord.mfa?.encryptedSecret) return redirect(res, "/account");
             const verification = verifyMfaCode(accountRecord, form.mfaCode, keyring.mfa);
             if (!verification) return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "The authentication code is not valid." }), 401);
             const disabled = await store.mutate((state) => {
               const current = state.accounts.find((candidate) => candidate.id === account.id && candidate.sessionVersion === session.sessionVersion);
               if (!current) return null;
               if (verification.type === "recovery" && !current.mfa.recoveryCodeHashes.includes(verification.hash)) return null;
-              delete current.mfa; delete current.mfaPending; current.sessionVersion += 1; return current;
+              // Passkeys keep their recovery codes.
+              if (current.passkeys?.length) current.mfa = { recoveryCodeHashes: current.mfa.recoveryCodeHashes.filter((hash) => hash !== verification.hash) };
+              else delete current.mfa;
+              delete current.mfaPending; current.sessionVersion += 1; return current;
             });
             if (!disabled) return json(res, 409, { error: "account_changed" });
             setSessionCookie(res, makeSession(disabled, config.sessionSecret, currentTime));
             return redirect(res, "/account?mfa=disabled");
           }
           if (operation === "regenerate") {
-            const verification = verifyMfaCode(accountRecord, form.mfaCode, keyring.mfa);
+            if (!accountRecord.mfa) return redirect(res, "/account");
+            const verification = recentlyConfirmed ? { type: "recent" } : verifyMfaCode(accountRecord, form.mfaCode, keyring.mfa);
             if (!verification) return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "The authentication code is not valid." }), 401);
             const recovery = createRecoveryCodes(keyring.mfa);
             const regenerated = await store.mutate((state) => {
@@ -721,6 +769,25 @@ export async function createRegistryServer(options = {}) {
             return html(res, views.renderAccount({ account: publicAccount(regenerated), csrf: csrf(nextSession, config.sessionSecret), recoveryCodes: recovery.codes, recent: true, success: "Recovery codes replaced. All previous recovery codes are now invalid." }));
           }
           return json(res, 400, { error: "invalid_operation" });
+        }
+        if (url.pathname === "/chatgpt/server-access") {
+          // Which connected servers AI apps may use. All are on by default;
+          // turning one back on widens access, so it needs a recent strong sign-in.
+          const connectionId = String(form.connectionId ?? "").toLowerCase();
+          const enable = form.aiAccess === "on";
+          if (!enable && form.aiAccess !== "off") return json(res, 400, { error: "invalid_operation" });
+          if (enable && !privilegeAuthOkay(session, accountRecord, currentTime)) return redirect(res, "/account?reauth=required");
+          const changed = await store.mutate((state) => {
+            const connection = state.connections.find((item) => item.id === connectionId && item.accountId === account.id && item.status !== "disconnected");
+            if (!connection) return null;
+            if ((connection.aiAccess !== false) === enable) return connection;
+            if (enable) delete connection.aiAccess;
+            else connection.aiAccess = false;
+            state.appPolicyEvents.push({ id: randomUUID(), type: enable ? "app.server_enabled" : "app.server_disabled", at: nowIso(), accountId: account.id, serverId: connection.id });
+            return connection;
+          });
+          if (!changed) return json(res, 404, { error: "server_not_found" });
+          return redirect(res, "/chatgpt?saved=1#permissions");
         }
         if (url.pathname === "/chatgpt/access-policy") {
           const serverId = form.serverId === "account" || !form.serverId ? null : String(form.serverId).toLowerCase();
@@ -754,7 +821,7 @@ export async function createRegistryServer(options = {}) {
               return reset ? success("reset") : missingServer();
             }
             if (!privilegeAuthOkay(session, accountRecord, currentTime)) return wantsJson
-              ? json(res, 403, { ok: false, error: "strong_auth_required", message: "Enable MFA and confirm your identity before changing sensitive access." })
+              ? json(res, 403, { ok: false, error: "strong_auth_required", message: "Confirm your identity with a passkey or authenticator app before changing sensitive access." })
               : redirect(res, "/account?reauth=required");
             const updated = await accessPolicy.setPolicy({ accountId: account.id, serverId, tool, action, mode: String(form.mode ?? ""), acknowledgeSshRisk: form.acknowledgeSshRisk === "1" });
             return updated ? success("save") : missingServer();
@@ -839,6 +906,16 @@ function html(res, content, status = 200) {
 }
 
 async function handleAdmin({ res, url, form, store, secret, views, csrfToken, account }) {
+  const reportMatch = url.pathname.match(/^\/admin\/reports\/([0-9a-f-]+)$/i);
+  if (reportMatch && UUID.test(reportMatch[1])) {
+    if (!["received", "resolved"].includes(form.status)) return json(res, 400, { error: "invalid_request" });
+    const updated = await store.mutate((state) => {
+      const report = state.feedbackReports.find((item) => item.id === reportMatch[1].toLowerCase());
+      if (report) report.status = form.status;
+      return Boolean(report);
+    });
+    return updated ? redirect(res, "/admin#feedback-heading") : json(res, 404, { error: "not_found" });
+  }
   if (url.pathname === "/admin/clients") {
     const name = text(form.name, 100);
     if (!name) return json(res, 400, { error: "name_required" });

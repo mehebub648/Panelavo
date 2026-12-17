@@ -96,6 +96,11 @@ test("native feedback requires an active installation token and is visible only 
   assert.equal(model.feedbackReports[0].installationId, installationId);
   assert.equal("fingerprint" in model.feedbackReports[0], false);
   const html = renderOwner(model);
+  const mark = (cookie, status) => { const options = form({ csrf: model.csrf, status }); return request(fx.base, `/admin/reports/${receipt.reportId}`, { method: "POST", ...options, headers: { ...options.headers, cookie } }); };
+  assert.equal((await mark(ownerCookie, "resolved")).status, 303);
+  assert.equal(fx.store.snapshot().feedbackReports[0].status, "resolved");
+  assert.equal((await mark(ownerCookie, "deleted")).status, 400);
+  assert.equal((await mark("", "received")).status, 401);
   for (const label of ["Bug reports", "Panelavo limitations", "Improvement suggestions"]) assert.match(html, new RegExp(label));
   assert.equal(html.includes("<script>bad()</script>"), false);
   assert.match(html, /&lt;script&gt;bad\(\)&lt;\/script&gt;/);
@@ -423,11 +428,11 @@ test("shared metadata uses generic previews and keeps private pages out of searc
   });
   const privateDocument = new JSDOM(privateHtml).window.document;
 
-  assert.equal(publicDocument.querySelector('link[rel="icon"][type="image/svg+xml"]')?.getAttribute("href"), "/branding/favicon.svg?v=199");
-  assert.equal(publicDocument.querySelector('link[rel="manifest"]')?.getAttribute("href"), "/site.webmanifest?v=199");
-  assert.equal(publicDocument.querySelector('meta[property="og:image"]')?.getAttribute("content"), "https://panelavo.cloud/branding/social-preview.png?v=199");
+  assert.equal(publicDocument.querySelector('link[rel="icon"][type="image/svg+xml"]')?.getAttribute("href"), "/branding/favicon.svg?v=343");
+  assert.equal(publicDocument.querySelector('link[rel="manifest"]')?.getAttribute("href"), "/site.webmanifest?v=343");
+  assert.equal(publicDocument.querySelector('meta[property="og:image"]')?.getAttribute("content"), "https://panelavo.cloud/branding/social-preview.png?v=343");
   assert.equal(publicDocument.querySelector('meta[name="twitter:card"]')?.getAttribute("content"), "summary_large_image");
-  assert.equal(publicDocument.querySelector('meta[name="theme-color"]')?.getAttribute("content"), "#168447");
+  assert.equal(publicDocument.querySelector('meta[name="theme-color"]')?.getAttribute("content"), "#17689f");
   assert.equal(publicDocument.querySelector('meta[name="robots"]'), null);
   assert.equal(privateDocument.querySelector('meta[name="robots"]')?.getAttribute("content"), "noindex,nofollow");
   assert.equal(privateDocument.querySelector('meta[property="og:title"]')?.getAttribute("content"), "Panelavo Cloud · Your servers. One clear view.");
@@ -624,6 +629,37 @@ test("app policy forms require CSRF and can change only the signed-in account's 
   assert.equal(fixture.store.snapshot().appPolicies.length, 0);
   assert.equal(fixture.store.snapshot().appPolicyEvents.at(-1).type, "app.policy_reset");
   assert.equal(JSON.stringify(fixture.store.snapshot().appPolicyEvents).includes("password"), false);
+});
+
+test("server access forms turn AI apps off and on for the signed-in account's servers only", async (t) => {
+  const fixture = await start();
+  t.after(() => new Promise((resolve) => fixture.server.close(resolve)));
+  const serverId = "123e4567-e89b-42d3-a456-426614174000";
+  const otherId = "223e4567-e89b-42d3-a456-426614174000";
+  await fixture.store.mutate((state) => {
+    state.connections.push({ id: serverId, accountId: state.accounts[0].id, origin: "https://panel.example", status: "active", encryptedCredentials: "encrypted" });
+    state.connections.push({ id: otherId, accountId: "323e4567-e89b-42d3-a456-426614174000", origin: "https://other.example", status: "active" });
+  });
+  let response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password: "correct horse battery staple" }) });
+  const cookie = response.headers.get("set-cookie").split(";", 1)[0];
+  response = await request(fixture.base, "/servers", { headers: { cookie } });
+  const csrf = (await response.json()).csrf;
+  const save = (values) => request(fixture.base, "/chatgpt/server-access", { method: "POST", headers: { cookie, origin: "https://panelavo.cloud", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(values) });
+  const own = () => fixture.store.snapshot().connections.find((item) => item.id === serverId);
+  assert.equal((await save({ csrf: "wrong", connectionId: serverId, aiAccess: "off" })).status, 403);
+  assert.equal((await save({ csrf, connectionId: serverId, aiAccess: "maybe" })).status, 400);
+  assert.equal((await save({ csrf, connectionId: otherId, aiAccess: "off" })).status, 404);
+  assert.equal("aiAccess" in fixture.store.snapshot().connections.find((item) => item.id === otherId), false);
+  response = await save({ csrf, connectionId: serverId, aiAccess: "off" });
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get("location"), "/chatgpt?saved=1#permissions");
+  assert.equal(own().aiAccess, false);
+  assert.equal(fixture.store.snapshot().appPolicyEvents.at(-1).type, "app.server_disabled");
+  response = await request(fixture.base, "/chatgpt", { headers: { cookie } });
+  assert.match(await response.text(), /Hidden from AI apps/);
+  assert.equal((await save({ csrf, connectionId: serverId, aiAccess: "on" })).status, 303);
+  assert.equal("aiAccess" in own(), false);
+  assert.equal(fixture.store.snapshot().appPolicyEvents.at(-1).type, "app.server_enabled");
 });
 
 test("app policy JSON saves return authoritative exact state without changing form security", async (t) => {
@@ -1102,4 +1138,59 @@ test("legacy registry files gain account collections without losing client histo
   assert.deepEqual(persisted.ssoCodes, []);
   assert.deepEqual(persisted.appPolicies, []);
   assert.deepEqual(persisted.accountSshAuthorizations, []);
+});
+
+test("adding a server without MFA leads through setup and back to the typed address", async (t) => {
+  const registryViews = await import("./views.mjs");
+  const fixture = await start({ requireRecentAuth: true, views: registryViews });
+  t.after(() => new Promise((resolve) => fixture.server.close(resolve)));
+  const password = "correct horse battery staple";
+  let response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password }) });
+  let cookie = response.headers.get("set-cookie").split(";", 1)[0];
+  const page = async (path) => (await request(fixture.base, path, { headers: { cookie } })).text();
+  const post = async (path, values) => request(fixture.base, path, { method: "POST", headers: { cookie, origin: "https://panelavo.cloud", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...values }) });
+  let html = await page("/servers");
+  let csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
+  assert.match(html, /needs a passkey or authenticator app first/);
+
+  const server = "https://panel.example.com";
+  response = await post("/servers/connect", { origin: `${server}/` });
+  const back = `/account?reauth=required&server=${encodeURIComponent(server)}`;
+  assert.equal(response.headers.get("location"), back);
+  html = await page(back);
+  assert.match(html, /Protect your account to add panel\.example\.com/);
+  assert.doesNotMatch(html, /mfaCode/, "no code is requested before there is one");
+  assert.ok(html.indexOf("Set up authenticator app") < html.indexOf("Save profile"), "the next step comes first");
+
+  response = await post("/account/mfa", { operation: "start", currentPassword: password, server });
+  assert.equal(response.headers.get("location"), `/account?mfa=setup&server=${encodeURIComponent(server)}`);
+  html = await page(response.headers.get("location"));
+  const secret = html.match(/<code>([A-Z2-7]+)<\/code>/)[1];
+  const right = totp(secret);
+  response = await post("/account/mfa", { operation: "confirm", currentPassword: password, mfaCode: right === "000000" ? "111111" : "000000", server });
+  html = await response.text();
+  assert.equal(response.status, 401);
+  assert.ok(html.includes(secret), "a mistyped code keeps the same setup key");
+  assert.ok(html.includes(`name="server" value="${server}"`));
+
+  response = await post("/account/mfa", { operation: "confirm", currentPassword: password, mfaCode: totp(secret), server });
+  html = await response.text();
+  assert.equal(response.status, 200);
+  const next = `/servers?server=${encodeURIComponent(server)}`;
+  assert.ok(html.includes(`href="${next}"`));
+  cookie = response.headers.get("set-cookie").split(";", 1)[0];
+  html = await page(next);
+  csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
+  assert.ok(html.includes(`value="${server}"`), "the address is filled in again");
+
+  response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password, mfaCode: totp(secret) }) });
+  assert.equal(response.status, 303);
+
+  html = registryViews.renderAccount({ account: { username: "owner", mfaEnabled: true }, csrf, reauthRequired: true, pendingOrigin: server });
+  assert.match(html, /Confirm it’s you to add panel\.example\.com/);
+  assert.equal(html.match(/action="\/account\/reauthenticate"/g).length, 1);
+  response = await post("/account/reauthenticate", { currentPassword: password, mfaCode: totp(secret), server });
+  assert.equal(response.headers.get("location"), next);
+  response = await post("/account/reauthenticate", { currentPassword: password, mfaCode: totp(secret), server: "javascript:alert(1)" });
+  assert.equal(response.headers.get("location"), "/account?reauth=done", "an unsafe address is ignored");
 });

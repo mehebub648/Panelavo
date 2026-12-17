@@ -88,6 +88,9 @@ async function handleGET(request: NextRequest) {
         intent: "login",
         ...(context ? { context } : {}),
         ...(!context && connectionId ? { connectionId } : {}),
+        ...(!context
+          ? { returnPath: request.nextUrl.searchParams.get("path") ?? undefined }
+          : {}),
       }),
       request,
       !context,

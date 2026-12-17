@@ -99,7 +99,8 @@ export function PanelAddress() {
         </label>
         <p className="text-xs leading-5 text-slate-500">
           You will sign in once on the new domain. Personal API/OAuth clients
-          may need reconnection.
+          may need reconnection. Passkeys belong to the current domain: everyone
+          signs in with their password on the new one and adds them again.
         </p>
         <Button
           disabled={busy || !current || !hostname || confirmation !== hostname}

@@ -91,8 +91,10 @@ export function createRecoveryCodes(keyring, count = 10) {
 
 export function verifyMfaCode(account, submitted, keyring, now = Date.now()) {
   const code = String(submitted ?? "").trim().toUpperCase();
-  if (!account?.mfa?.encryptedSecret) return null;
+  if (!account?.mfa) return null;
   if (CODE.test(code)) {
+    // Passkey-only accounts have recovery codes but no authenticator app.
+    if (!account.mfa.encryptedSecret) return null;
     const secret = openMfaSecret(account.mfa.encryptedSecret, keyring, account.id);
     for (const offset of [-30_000, 0, 30_000]) if (equal(totp(secret, now + offset), code)) return { type: "totp" };
     return null;

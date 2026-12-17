@@ -413,3 +413,93 @@ test("server workspace opens the exact linked manager in a new tab without prepa
   assert.equal(oldAction.status, 405, "management now uses the native server's own APIs and permissions");
 });
 
+
+test("server overview reads live panel data, deep-links websites and restarts only through the panel's own tool", async () => {
+  const { manager, remote, store } = await fixture();
+  const id = "823e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID,
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    status: "active", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "access", refreshToken: "refresh", expiresAt: Date.now() + 60_000 }, SECRET),
+  }));
+  const calls = [];
+  remote.withClient = async (_connection, _credentials, work) => work({
+    async listTools() { return { tools: ["panelavo_list_sites", "panelavo_get_server_resources", "panelavo_restart_site"].map((name) => ({ name })) }; },
+    async callTool({ name, arguments: args }) {
+      calls.push({ name, args });
+      if (name === "panelavo_whoami") return toolResult({ id: "local-user-id", username: "local-user", role: "admin" });
+      if (name === "panelavo_get_installation_identity") return toolResult({ installationId: INSTALLATION_ID, version: "0.1.344", publicIp: "8.8.8.8" });
+      if (name === "panelavo_get_server_resources") return toolResult({ uptimeSeconds: 90_000, cpu: { usedPercent: 12, cores: 4, load1: 0.5 }, memory: { usedPercent: 93, usedBytes: 7e9, totalBytes: 8e9 }, disk: { usedPercent: 40, usedBytes: 4e10, totalBytes: 1e11 }, websites: [{ domain: "app.example.com", cpuPercent: 3, memoryBytes: 2e8 }] });
+      if (name === "panelavo_list_sites") return toolResult({ sites: [
+        { domain: "app.example.com", type: "nodejs", uptime: { status: "down" } },
+        { domain: "blog.example.com", type: "php", label: "<b>Blog</b>" },
+        { domain: "../etc", type: "nodejs" },
+      ] });
+      if (name === "panelavo_restart_site") return toolResult({ ok: true });
+      throw new Error(`Unexpected tool ${name}`);
+    },
+  });
+  const page = response();
+  await manager.handle(request("GET"), page, new URL(`${ORIGIN}/servers/${id}`), ALICE, "alice-csrf");
+  assert.equal(page.status, 200);
+  assert.match(page.body, /Overview/);
+  assert.match(page.body, /93%/);
+  assert.match(page.body, /meter-danger/);
+  assert.match(page.body, new RegExp(`start\\?connection=${id}&amp;path=%2Fsites%2Fapp\\.example\\.com`));
+  assert.match(page.body, /&lt;b&gt;Blog&lt;\/b&gt;/);
+  assert.doesNotMatch(page.body, /\.\.\/etc/);
+  assert.match(page.body, /1 down/);
+  assert.equal((page.body.match(/sites\/restart/g) ?? []).length, 1, "only Node.js and Docker sites offer a restart");
+
+  const bad = response();
+  await manager.handle(request("POST", { csrf: "alice-csrf", domain: "app.example.com", runtime: "bash" }), bad, new URL(`${ORIGIN}/servers/${id}/sites/restart`), ALICE, "alice-csrf");
+  assert.match(bad.body, /Choose a website application to restart/);
+  assert.equal(calls.some((call) => call.name === "panelavo_restart_site"), false);
+
+  const forged = response();
+  await manager.handle(request("POST", { csrf: "bob-csrf", domain: "app.example.com", runtime: "pm2" }), forged, new URL(`${ORIGIN}/servers/${id}/sites/restart`), ALICE, "alice-csrf");
+  assert.equal(forged.status, 403);
+
+  const done = response();
+  await manager.handle(request("POST", { csrf: "alice-csrf", domain: "APP.example.com", runtime: "pm2" }), done, new URL(`${ORIGIN}/servers/${id}/sites/restart`), ALICE, "alice-csrf");
+  assert.match(done.body, /Restarted app\.example\.com/);
+  assert.deepEqual(calls.find((call) => call.name === "panelavo_restart_site").args, { domain: "app.example.com", runtime: "pm2" });
+  assert.ok(store.snapshot().events.some((item) => item.type === "site.restarted" && item.connectionId === id && item.domain === "app.example.com"));
+
+  const other = response();
+  await manager.handle(request("POST", { csrf: "bob-csrf", domain: "app.example.com", runtime: "pm2" }), other, new URL(`${ORIGIN}/servers/${id}/sites/restart`), BOB, "bob-csrf");
+  assert.equal(other.status, 404);
+});
+
+test("server status comes from the server, refreshes an old version and stays private to its account", async () => {
+  const { manager, remote, store } = await fixture();
+  await begin(manager);
+  const id = "323e4567-e89b-42d3-a456-426614174000";
+  const row = { id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, serverIp: "8.8.8.8", version: "0.1.209", status: "active", remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" }, lastCheckedAt: "2026-11-25T14:33:31.750Z", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 600_000 }, SECRET) };
+  await store.mutate((state) => state.connections.push(row));
+  let state = "offline";
+  remote.probe = async () => state;
+  const read = async (path = "/status", account = ALICE) => { const res = response(); await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/${id}${path}`), account, "csrf"); return res; };
+
+  assert.deepEqual(JSON.parse((await read()).body), { state: "offline", version: "0.1.209", lastCheckedAt: row.lastCheckedAt });
+  assert.equal(remote.calls.withClient.length, 0, "an offline server is not contacted again");
+  const page = await read("");
+  assert.equal(page.status, 502);
+  assert.match(page.body, /offline or cannot be reached/);
+  assert.match(page.body, />Offline</);
+  assert.equal((await read("/status", BOB)).status, 404);
+
+  state = "online";
+  const next = await fixtureClock(() => read());
+  const result = JSON.parse(next.body);
+  assert.equal(result.state, "online");
+  assert.notEqual(result.version, "0.1.209");
+  assert.ok(Date.parse(result.lastCheckedAt) > Date.parse(row.lastCheckedAt));
+});
+
+// Moves past the 20 seconds during which a check is shared.
+async function fixtureClock(work) {
+  const now = Date.now;
+  Date.now = () => now() + 21_000;
+  try { return await work(); } finally { Date.now = now; }
+}
