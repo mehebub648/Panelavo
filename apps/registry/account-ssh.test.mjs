@@ -89,6 +89,18 @@ test("native refusal identifies the failed stage and withholds unrecognized remo
   assert.equal(fx.runs.length, 0);
 });
 
+test("an authorization the server retired is dropped and explained, not run", async () => {
+  const fx = fixture();
+  await fx.controller.request({ account: fx.account, connectionId: SERVER, unixUser: "root" });
+  fx.options.status = "revoked";
+  await assert.rejects(fx.controller.run({ account: fx.account, connectionId: SERVER, authorizationId: AUTH, command: "id" }), /no longer authorized.*Connect the SSH account again/);
+  assert.equal(fx.state.accountSshAuthorizations[0].status, "revoked");
+  assert.equal(fx.state.accountSshAuthorizations[0].encryptedPrivateKey, null);
+  assert.equal(fx.runs.length, 0);
+  fx.options.status = "pending";
+  await fx.controller.request({ account: fx.account, connectionId: SERVER, unixUser: "root" });
+});
+
 test("changed UID, host key, IP, and local account session block execution before SSH", async () => {
   for (const change of ["uid", "host", "ip", "session"]) {
     const fx = fixture(); await fx.controller.request({ account: fx.account, connectionId: SERVER, unixUser: "root" }); fx.options.status = "approved";

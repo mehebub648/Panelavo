@@ -304,6 +304,31 @@ describe("actor-aware website domains", () => {
     },
   );
 
+  it("explains that CloudPanel needs the primary domain when only aliases are selected", async () => {
+    mocks.getSiteMeta.mockResolvedValue({ id: 20001, category: "sites", aliases: ["example.com"], block: "none" });
+    mocks.resolveDnsOriginStatus.mockResolvedValueOnce([
+      { name: "site.example.test", pointed: false },
+      { name: "example.com", pointed: true },
+    ]);
+    await expect(
+      manageSiteDomainsForActor(actor, "site.example.test", { action: "issue-ssl", domains: ["example.com"] }, "203.0.113.10"),
+    ).rejects.toThrow("CloudPanel always includes the website's primary domain (site.example.test)");
+    expect(mocks.issueSiteSsl).not.toHaveBeenCalled();
+  });
+
+  it("issues a certificate for the CloudPanel domain of a site created outside the panel", async () => {
+    mocks.getSiteMeta.mockResolvedValue(null);
+    mocks.resolveDnsOriginStatus.mockResolvedValue([{ name: "site.example.test", pointed: true }]);
+    await manageSiteDomainsForActor(actor, "site.example.test", { action: "issue-ssl", domains: ["site.example.test", "other.example.com"] }, "203.0.113.10");
+    expect(mocks.issueSiteSsl).toHaveBeenCalledWith(actor.cloudPanel, "site.example.test", []);
+    await manageSiteDomainsForActor(actor, "site.example.test", { action: "ensure-ssl" }, "203.0.113.10");
+    expect(mocks.planSiteSsl).toHaveBeenCalledWith(expect.objectContaining({ systemDomain: "site.example.test", aliases: [] }));
+    await expect(
+      manageSiteDomainsForActor(actor, "site.example.test", { action: "add-alias", domain: "example.com" }, "203.0.113.10"),
+    ).rejects.toThrow("no domain metadata");
+    expect(mocks.setSiteMeta).not.toHaveBeenCalled();
+  });
+
   it("explains a provider verification failure before manual SSL issuance", async () => {
     mocks.getSiteMeta.mockResolvedValue({
       id: 20001,

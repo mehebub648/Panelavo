@@ -218,6 +218,7 @@ export function createAccountSshController({ store, secret, management, generate
       if (typeof command !== "string" || !command.length || command.length > 4000 || command.includes("\0") || (cwd !== undefined && (typeof cwd !== "string" || cwd.length > 512 || !cwd.startsWith("/") || cwd.includes("\0"))) || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 300) throw new Error("Use a command of at most 4,000 characters, an absolute working directory, and a timeout of 1–300 seconds.");
       await controller.refresh({ account, connectionId, authorizationId });
       const record = recordFor(account, connectionId, authorizationId);
+      if (["revoked", "revocation_pending", "denied"].includes(record.status)) throw new Error("This SSH account is no longer authorized on the server: it was revoked, denied, or belonged to an earlier connection of this server. Connect the SSH account again in Panelavo Cloud.");
       if (record.status !== "approved" || !record.encryptedPrivateKey) throw new Error("Approve this SSH account in the native panel first.");
       const prepared = await withClient(account, connectionId, async (client) => data(await client.callTool({ name: toolNames[3], arguments: { id: record.id, command, ...(cwd ? { cwd } : {}), timeoutSeconds } }), "command preparation"));
       const issuedAt = now();

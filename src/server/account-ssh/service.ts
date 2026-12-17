@@ -82,6 +82,28 @@ function safe(item: AccountSshAuthorization) {
 function matches(actor: PanelActor, item: AccountSshAuthorization) {
   return item.actorId === String(actor.user.id) && item.actorUsername === actor.user.username && item.grantId === actor.credentialId;
 }
+// Renewing the Cloud connection issues a new grant. The same Super Admin may then
+// see and retire authorizations of their own earlier grant once it is no longer
+// active, so they are not stranded as "approved" with a key nobody can use.
+async function isStaleOwnAuthorization(actor: PanelActor, item: AccountSshAuthorization) {
+  return item.actorId === String(actor.user.id) && item.actorUsername === actor.user.username && item.grantId !== actor.credentialId &&
+    !(await isMcpCloudInterfaceGrantActive(item.grantId, item.actorId));
+}
+async function revokeAuthorization(actor: PanelActor, item: AccountSshAuthorization) {
+  invalidateAuthorizationCommands(item.id);
+  await mutateAccountSsh((state) => {
+    const current = state.authorizations.find((row) => row.id === item.id)!;
+    current.status = "revocation_pending"; delete current.approvalTokenHash;
+  });
+  await getCloudPanelClient().manageAccountSsh(actor.cloudPanel, {
+    action: "revoke", authorizationId: item.id, targetUnixUser: item.targetUnixUser,
+    expectedUid: item.targetUid, expectedActorId: item.actorId,
+  });
+  return mutateAccountSsh((state) => {
+    const current = state.authorizations.find((row) => row.id === item.id)!;
+    current.status = "revoked"; current.revokedAt = new Date().toISOString(); return safe(current);
+  });
+}
 async function currentTarget(actor: PanelActor, item: Pick<AccountSshAuthorization, "targetUnixUser">) {
   const target = await getCloudPanelClient().manageAccountSsh(actor.cloudPanel, { action: "inspect", targetUnixUser: item.targetUnixUser });
   return target;
@@ -120,6 +142,11 @@ export async function getAccountSshAuthorization(actor: PanelActor, submitted: u
   await assertLiveGrant(actor);
   const id = z.object({ id: z.string().uuid() }).strict().parse(submitted).id;
   const item = await readAccountSsh((state) => state.authorizations.find((row) => row.id === id));
+  if (item && !matches(actor, item) && (await isStaleOwnAuthorization(actor, item))) {
+    if (["revoked", "denied"].includes(item.status)) return safe(item);
+    // The key stays forced to prepared commands, so a failed removal is safe to retry later.
+    return revokeAuthorization(actor, item).catch(() => ({ ...safe(item), status: "revocation_pending" as const }));
+  }
   if (!item || !matches(actor, item)) throw new AppError("SITE_NOT_FOUND", "Unix account SSH authorization not found.", 404);
   return item.status === "approved" ? { ...safe(item), serverIp: (await getInstallationIdentity()).publicIp } : safe(item);
 }
@@ -159,22 +186,10 @@ export async function revokeAccountSshAuthorization(actor: PanelActor, submitted
   await assertLiveGrant(actor);
   const id = z.object({ id: z.string().uuid() }).strict().parse(submitted).id;
   const item = await readAccountSsh((state) => state.authorizations.find((row) => row.id === id));
-  if (!item || !matches(actor, item)) throw new AppError("SITE_NOT_FOUND", "Unix account SSH authorization not found.", 404);
-  invalidateAuthorizationCommands(id);
-  await mutateAccountSsh((state) => {
-    const current = state.authorizations.find((row) => row.id === id)!;
-    current.status = "revocation_pending"; delete current.approvalTokenHash;
-  });
+  if (!item || !(matches(actor, item) || (await isStaleOwnAuthorization(actor, item)))) throw new AppError("SITE_NOT_FOUND", "Unix account SSH authorization not found.", 404);
   try {
-    await getCloudPanelClient().manageAccountSsh(actor.cloudPanel, {
-      action: "revoke", authorizationId: item.id, targetUnixUser: item.targetUnixUser,
-      expectedUid: item.targetUid, expectedActorId: item.actorId,
-    });
+    return await revokeAuthorization(actor, item);
   } catch { throw new AppError("CLOUDPANEL_UNAVAILABLE", "SSH use is blocked, but the forced public key still needs removal from the server.", 503); }
-  return mutateAccountSsh((state) => {
-    const current = state.authorizations.find((row) => row.id === id)!;
-    current.status = "revoked"; current.revokedAt = new Date().toISOString(); return safe(current);
-  });
 }
 
 export async function prepareAccountSshCommand(actor: PanelActor, submitted: unknown) {

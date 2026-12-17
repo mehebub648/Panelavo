@@ -15,7 +15,7 @@ vi.mock("./store", () => ({
   mutateAccountSsh: mocks.mutate, newAuthorizationId: vi.fn(() => "36f58c46-d784-4eb6-a708-967242026307"),
   readAccountSsh: mocks.read, secretHash: vi.fn(() => "hash"),
 }));
-import { claimAccountSshCommand, decideAccountSshAuthorization, requestAccountSshAuthorization } from "./service";
+import { claimAccountSshCommand, decideAccountSshAuthorization, getAccountSshAuthorization, requestAccountSshAuthorization, revokeAccountSshAuthorization } from "./service";
 
 const actor = { authentication: "mcp" as const, credentialId: "grant", cloudPanel: { cookies: {} }, user: { id: "actor", username: "owner", canCreateSites: true, panelRole: "super-admin" as const } };
 const target = { username: "root", uid: 0, gid: 0, home: "/root", shell: "/bin/bash", hostKey: "ssh-ed25519 host", hostKeyFingerprint: "SHA256:host" };
@@ -45,6 +45,26 @@ describe("Unix account SSH live security", () => {
   it("redacts the submitted public key from the Cloud-facing request result", async () => {
     const result = await requestAccountSshAuthorization(actor, { connectionId: authorization.connectionId, cloudAccountId: "cloud", cloudUsername: "cloud", unixUser: "root", publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH" });
     expect(result).not.toHaveProperty("publicKey"); expect(result).toHaveProperty("publicKeyFingerprint");
+  });
+  it("retires the owner's authorization from an expired earlier grant instead of hiding it", async () => {
+    const row = { ...authorization, status: "approved" as const, grantId: "old-grant" };
+    const saved = { authorizations: [{ ...row }] };
+    mocks.read.mockImplementation((fn: (state: unknown) => unknown) => fn({ authorizations: [row] }));
+    mocks.mutate.mockImplementation((fn: (state: unknown) => unknown) => fn(saved));
+    mocks.grant.mockImplementation(async (grantId: string) => grantId === "grant");
+    await expect(getAccountSshAuthorization(actor, { id: row.id })).resolves.toMatchObject({ id: row.id, status: "revoked" });
+    expect(mocks.manage).toHaveBeenCalledWith(actor.cloudPanel, expect.objectContaining({ action: "revoke", authorizationId: row.id, targetUnixUser: "root", expectedActorId: "actor" }));
+    expect(saved.authorizations[0].status).toBe("revoked");
+  });
+  it("keeps another grant's live authorization and other owners' authorizations hidden", async () => {
+    const row = { ...authorization, status: "approved" as const, grantId: "old-grant" };
+    mocks.read.mockImplementation((fn: (state: unknown) => unknown) => fn({ authorizations: [row] }));
+    await expect(getAccountSshAuthorization(actor, { id: row.id })).rejects.toThrow("not found");
+    await expect(revokeAccountSshAuthorization(actor, { id: row.id })).rejects.toThrow("not found");
+    mocks.grant.mockImplementation(async (grantId: string) => grantId === "grant");
+    mocks.read.mockImplementation((fn: (state: unknown) => unknown) => fn({ authorizations: [{ ...row, actorId: "someone-else" }] }));
+    await expect(getAccountSshAuthorization(actor, { id: row.id })).rejects.toThrow("not found");
+    expect(mocks.manage).not.toHaveBeenCalled();
   });
   it("blocks a role downgrade and changed UID when claiming", async () => {
     mocks.consume.mockReturnValue({ authorizationId: authorization.id, actor, command: "id", digest: "digest", targetUnixUser: "root", targetUid: 0, timeoutSeconds: 180, expiresAt: Date.now() + 60_000 });

@@ -169,13 +169,23 @@ async function manageSiteDomains(
   const { site } = await writableSiteForActor(actor, requestedDomain);
   const domain = site.domain;
   const input = siteDomainActionSchema.parse(submitted);
-  const meta = await getSiteMeta(domain);
-  if (!meta)
+  const stored = await getSiteMeta(domain);
+  // A site created outside the panel still has its CloudPanel domain, so it can
+  // get a certificate for that domain; alias and block changes need metadata.
+  const certificateOnly =
+    input.action === "issue-ssl" || input.action === "ensure-ssl";
+  if (!stored && !certificateOnly)
     throw new AppError(
       "INVALID_REQUEST",
       "This website was created outside the panel and has no domain metadata.",
       409,
     );
+  const meta: SiteMeta = stored ?? {
+    id: 0,
+    category: "",
+    aliases: [],
+    block: "none",
+  };
   const warnings: string[] = [];
 
   if (input.action === "add-alias") {
@@ -330,6 +340,12 @@ async function manageSiteDomains(
       serverIp,
     );
     const failing = statuses.find((status) => !status.pointed);
+    if (failing && !failing.providerError && failing.name === domain && !requested.includes(domain))
+      throw new AppError(
+        "INVALID_REQUEST",
+        `CloudPanel always includes the website's primary domain (${domain}) in its certificate, so it must also publicly reach this server (${serverIp}), even when only other domains are selected.`,
+        409,
+      );
     if (failing)
       throw new AppError(
         "INVALID_REQUEST",
@@ -357,7 +373,7 @@ async function manageSiteDomains(
       await issueSiteSsl(actor.cloudPanel, domain, plan.san);
     }
     const [first] = meta.aliases;
-    if (first) await pushCanonicalWarning(warnings, domain, meta, first);
+    if (first && stored) await pushCanonicalWarning(warnings, domain, meta, first);
   }
 
   const dns = await resolveDnsOriginStatus(
