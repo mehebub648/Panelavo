@@ -356,10 +356,12 @@ test("home page and AI assistants page cover ChatGPT, Claude and Claude Code", a
   const { renderHome } = await import("./views.mjs");
   const home = new JSDOM(renderHome()).window.document;
   assert.match(home.querySelector("h1").textContent, /ChatGPT or Claude/);
-  assert.deepEqual([...home.querySelectorAll(".assistant-chips li")].map((item) => item.textContent), ["ChatGPT", "Codex", "Claude", "Claude Code"]);
+  assert.deepEqual([...home.querySelectorAll(".demo-request input")].map((item) => item.value), ["allow", "ask", "block"], "the demo shows each rule");
+  for (const mode of ["allow", "ask", "block"]) assert.ok(home.querySelector(`.demo-answer.demo-${mode} .demo-reply`), mode);
+  assert.equal(home.querySelectorAll(".demo-request input:checked").length, 1);
   assert.equal(home.querySelectorAll(".step-grid li").length, 3);
   assert.ok(home.querySelectorAll(".faq-item").length >= 5);
-  for (const id of ["chatgpt", "codex", "claude", "claude-code"]) assert.ok(home.querySelector(`a.assistant-card[href="/chatgpt#${id}"]`), id);
+  for (const id of ["chatgpt", "claude", "claude-code", "codex", "cursor", "vscode", "gemini", "other"]) assert.ok(home.querySelector(`a.assistant-card[href="/chatgpt#${id}"]`), id);
 
   for (const page of [renderChatgpt({}), renderChatgpt({ account: { id: "a", username: "member" }, csrf: "c" })]) {
     const document = new JSDOM(page).window.document;
@@ -375,4 +377,28 @@ test("home page and AI assistants page cover ChatGPT, Claude and Claude Code", a
     assert.match(document.getElementById("connect").textContent, /submits a short report/);
     assert.ok(document.querySelector('nav a[href="/chatgpt"]').textContent.includes("AI assistants"));
   }
+});
+
+test("the servers page leads to each overview and starts a new account with the connect form", async () => {
+  const { renderDashboard } = await import("./views.mjs");
+  const account = { id: "a", username: "member" };
+  const id = "123e4567-e89b-42d3-a456-426614174000";
+  const server = { id, origin: "https://panel.example", serverIp: "203.0.113.10", region: "Dhaka", status: "active" };
+  const page = (model) => new JSDOM(renderDashboard({ account, csrf: "c", ...model })).window.document;
+
+  const empty = page({ connections: [] });
+  assert.ok(empty.querySelector('.first-server form[action="/servers/connect"] input[name="origin"]'));
+  assert.equal(empty.querySelectorAll('input[name="origin"]').length, 1);
+  assert.equal(empty.querySelector(".connect-server"), null);
+
+  const listed = page({ connections: [server] });
+  assert.equal(listed.querySelector(`.server-card-head a[href="/servers/${id}"]`)?.textContent, "Overview");
+  assert.equal(listed.querySelector("#server-search"), null, "a short list needs no search");
+  assert.ok(listed.querySelector('.connect-server input[name="origin"]'));
+  assert.ok(page({ connections: [{ ...server, status: "reauthorize" }] }).querySelector(`.server-card-head form[action="/servers/${id}/reconnect"]`));
+
+  const noMatch = page({ connections: [], query: "nothing" });
+  assert.equal(noMatch.querySelector("#server-search").value, "nothing");
+  assert.equal(noMatch.querySelector("[data-filter-empty]").hidden, false);
+  assert.ok(noMatch.querySelector('[data-filter-empty] a[href="/servers"]'));
 });

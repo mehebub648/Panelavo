@@ -271,8 +271,6 @@
       const server = form.closest('.server-policy-row');
       const count = server?.querySelector('.server-policy-summary .policy-count');
       if (count && Number.isInteger(result.overrideCount)) count.textContent = result.overrideCount ? `${result.overrideCount} overrides` : "Uses defaults";
-      const total = document.querySelector('.metric-strip .metric-item:last-child strong');
-      if (total) total.textContent = String([...document.querySelectorAll('.server-policy-summary .policy-count')].reduce((sum, node) => sum + (parseInt(node.textContent, 10) || 0), 0));
       return true;
     } catch (error) {
       showPolicyStatus(state, error instanceof Error ? error.message : "Could not save. Your changes are still here; try again.", true);
