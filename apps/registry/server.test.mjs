@@ -631,6 +631,37 @@ test("app policy forms require CSRF and can change only the signed-in account's 
   assert.equal(JSON.stringify(fixture.store.snapshot().appPolicyEvents).includes("password"), false);
 });
 
+test("server access forms turn AI apps off and on for the signed-in account's servers only", async (t) => {
+  const fixture = await start();
+  t.after(() => new Promise((resolve) => fixture.server.close(resolve)));
+  const serverId = "123e4567-e89b-42d3-a456-426614174000";
+  const otherId = "223e4567-e89b-42d3-a456-426614174000";
+  await fixture.store.mutate((state) => {
+    state.connections.push({ id: serverId, accountId: state.accounts[0].id, origin: "https://panel.example", status: "active", encryptedCredentials: "encrypted" });
+    state.connections.push({ id: otherId, accountId: "323e4567-e89b-42d3-a456-426614174000", origin: "https://other.example", status: "active" });
+  });
+  let response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password: "correct horse battery staple" }) });
+  const cookie = response.headers.get("set-cookie").split(";", 1)[0];
+  response = await request(fixture.base, "/servers", { headers: { cookie } });
+  const csrf = (await response.json()).csrf;
+  const save = (values) => request(fixture.base, "/chatgpt/server-access", { method: "POST", headers: { cookie, origin: "https://panelavo.cloud", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(values) });
+  const own = () => fixture.store.snapshot().connections.find((item) => item.id === serverId);
+  assert.equal((await save({ csrf: "wrong", connectionId: serverId, aiAccess: "off" })).status, 403);
+  assert.equal((await save({ csrf, connectionId: serverId, aiAccess: "maybe" })).status, 400);
+  assert.equal((await save({ csrf, connectionId: otherId, aiAccess: "off" })).status, 404);
+  assert.equal("aiAccess" in fixture.store.snapshot().connections.find((item) => item.id === otherId), false);
+  response = await save({ csrf, connectionId: serverId, aiAccess: "off" });
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get("location"), "/chatgpt?saved=1#permissions");
+  assert.equal(own().aiAccess, false);
+  assert.equal(fixture.store.snapshot().appPolicyEvents.at(-1).type, "app.server_disabled");
+  response = await request(fixture.base, "/chatgpt", { headers: { cookie } });
+  assert.match(await response.text(), /Hidden from AI apps/);
+  assert.equal((await save({ csrf, connectionId: serverId, aiAccess: "on" })).status, 303);
+  assert.equal("aiAccess" in own(), false);
+  assert.equal(fixture.store.snapshot().appPolicyEvents.at(-1).type, "app.server_enabled");
+});
+
 test("app policy JSON saves return authoritative exact state without changing form security", async (t) => {
   const fixture = await start();
   t.after(() => new Promise((resolve) => fixture.server.close(resolve)));

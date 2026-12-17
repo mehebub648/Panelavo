@@ -51,21 +51,42 @@ describe("AI access guide", () => {
     expect(mcpAccessSummary("user").detail).toContain("view-only");
   });
 
-  it("shows the steps of the chosen app for this panel's own address", () => {
+  it("connects through the Panelavo account, plugin first", () => {
     render(
       <McpSetupGuide
         user={user("admin")}
         initialConnections={[]}
         mcpUrl="https://panel.example.com/mcp"
+        accountConnectUrl="https://panelavo.cloud/connect?server=https%3A%2F%2Fpanel.example.com"
       />,
     );
 
-    // ChatGPT first, with the address to paste.
+    // The Claude Code plugin comes first.
+    expect(screen.getByRole("button", { name: /^Claude Code/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.getByRole("button", { name: "Download Claude Code plugin" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText("/plugin install panelavo@panelavo-local"),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "Add server" })).toHaveAttribute(
+      "href",
+      "https://panelavo.cloud/connect?server=https%3A%2F%2Fpanel.example.com",
+    );
+    expect(screen.getByRole("link", { name: "Choose servers" })).toHaveAttribute(
+      "href",
+      "https://panelavo.cloud/chatgpt#permissions",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^ChatGPT/ }));
     expect(screen.getByRole("link", { name: "Open ChatGPT plugins" })).toHaveAttribute(
       "href",
       "https://chatgpt.com/plugins",
     );
-    expect(screen.getByText("https://panel.example.com/mcp")).toBeVisible();
+    expect(screen.getByText("https://panelavo.cloud/mcp")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: /^Claude Web/ }));
     const claude = new URL(
@@ -73,12 +94,12 @@ describe("AI access guide", () => {
     );
     expect(claude.origin).toBe("https://claude.ai");
     expect(claude.searchParams.get("connectorUrl")).toBe(
-      "https://panel.example.com/mcp",
+      "https://panelavo.cloud/mcp",
     );
 
     fireEvent.click(screen.getByRole("button", { name: /^Codex/ }));
     expect(
-      screen.getByText("codex mcp add panelavo --url https://panel.example.com/mcp"),
+      screen.getByText("codex mcp add panelavo --url https://panelavo.cloud/mcp"),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: /^Codex/ })).toHaveAttribute(
       "aria-pressed",
@@ -91,11 +112,13 @@ describe("AI access guide", () => {
       "https://panelavo.cloud/chatgpt",
     );
     expect(screen.queryByText(/Bearer token/i)).not.toBeInTheDocument();
+    // This server's own address stays available as a fallback.
+    expect(screen.getByText("https://panel.example.com/mcp")).toBeInTheDocument();
   });
 
   it("falls back to the address in the browser", () => {
     render(<McpSetupGuide user={user("admin")} initialConnections={[]} />);
-    expect(screen.getByText("http://localhost:3000/mcp")).toBeVisible();
+    expect(screen.getByText("http://localhost:3000/mcp")).toBeInTheDocument();
   });
 
   it("builds editor links that carry only the address", () => {
@@ -118,7 +141,7 @@ describe("AI access guide", () => {
     });
   });
 
-  it("keeps the earlier connection and plugin downloads collapsed", async () => {
+  it("keeps other ways to connect collapsed and downloads the plugin", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       blob: async () => new Blob(["zip"]),
@@ -140,7 +163,7 @@ describe("AI access guide", () => {
       />,
     );
 
-    const summary = screen.getByText("Plugin downloads and earlier connections");
+    const summary = screen.getByText("Other ways to connect");
     const details = summary.closest("details")!;
     expect(details.open).toBe(false);
     fireEvent.click(summary);

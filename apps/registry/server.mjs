@@ -478,6 +478,7 @@ export async function createRegistryServer(options = {}) {
         const state = store.snapshot();
         const grants = account ? state.pluginGrants.filter((grant) => grant.accountId === account.id && !grant.revokedAt && grant.expiresAt > Date.now()).map((grant) => ({ id: grant.id, clientName: grant.clientName, createdAt: grant.createdAt, expiresAt: grant.expiresAt, capabilityRevision: grant.capabilityRevision ?? 1, canAdminister: grant.canAdminister === true, canUseAccountSsh: grant.canUseAccountSsh === true })) : [];
         const connections = account ? state.connections.filter((item) => item.accountId === account.id && item.status === "active").map(sanitizeConnection) : [];
+        const aiServers = account ? state.connections.filter((item) => item.accountId === account.id && item.status !== "disconnected").map(sanitizeConnection) : [];
         const sshAccount = accountRecord ? { ...account, sessionVersion: accountRecord.sessionVersion } : null;
         const ssh = sshAccount && accountSsh?.model ? await Promise.all(connections.map(async (connection) => ({ connectionId: connection.id, connection, active: true, ...(await accountSsh.model({ account: sshAccount, connectionId: connection.id })) }))) : [];
         const knownSsh = new Set(ssh.map((item) => item.connectionId));
@@ -485,7 +486,7 @@ export async function createRegistryServer(options = {}) {
           const authorizations = (state.accountSshAuthorizations ?? []).filter((item) => item.accountId === account.id && item.connectionId === connection.id && item.status === "revocation_pending").map((item) => Object.fromEntries(["id", "connectionId", "unixUser", "uid", "isRoot", "status", "publicKeyFingerprint", "hostKeyFingerprint", "createdAt", "updatedAt"].map((name) => [name, item[name] ?? null])));
           if (authorizations.length) ssh.push({ connectionId: connection.id, connection: sanitizeConnection(connection), active: false, authorizations });
         }
-        return html(res, (views.renderChatgpt ?? registryViews.renderChatgpt)({ account, csrf: sessionCsrf, grants, connections, policies: account ? state.appPolicies.filter((item) => item.accountId === account.id) : [], policyEvents: account ? state.appPolicyEvents.filter((item) => item.accountId === account.id).slice(-20).reverse() : [], accountSsh: ssh, disconnected: url.searchParams.get("disconnected") === "1", saved: url.searchParams.get("saved") === "1", policyError: text(url.searchParams.get("policy_error"), 240), sshMessage: url.searchParams.get("ssh") }));
+        return html(res, (views.renderChatgpt ?? registryViews.renderChatgpt)({ account, csrf: sessionCsrf, grants, connections, aiServers, policies: account ? state.appPolicies.filter((item) => item.accountId === account.id) : [], policyEvents: account ? state.appPolicyEvents.filter((item) => item.accountId === account.id).slice(-20).reverse() : [], accountSsh: ssh, disconnected: url.searchParams.get("disconnected") === "1", saved: url.searchParams.get("saved") === "1", policyError: text(url.searchParams.get("policy_error"), 240), sshMessage: url.searchParams.get("ssh") }));
       }
       if (req.method === "GET" && url.pathname === "/signup") {
         const next = safeNext(url.searchParams.get("next"), config.origin);
@@ -768,6 +769,25 @@ export async function createRegistryServer(options = {}) {
             return html(res, views.renderAccount({ account: publicAccount(regenerated), csrf: csrf(nextSession, config.sessionSecret), recoveryCodes: recovery.codes, recent: true, success: "Recovery codes replaced. All previous recovery codes are now invalid." }));
           }
           return json(res, 400, { error: "invalid_operation" });
+        }
+        if (url.pathname === "/chatgpt/server-access") {
+          // Which connected servers AI apps may use. All are on by default;
+          // turning one back on widens access, so it needs a recent strong sign-in.
+          const connectionId = String(form.connectionId ?? "").toLowerCase();
+          const enable = form.aiAccess === "on";
+          if (!enable && form.aiAccess !== "off") return json(res, 400, { error: "invalid_operation" });
+          if (enable && !privilegeAuthOkay(session, accountRecord, currentTime)) return redirect(res, "/account?reauth=required");
+          const changed = await store.mutate((state) => {
+            const connection = state.connections.find((item) => item.id === connectionId && item.accountId === account.id && item.status !== "disconnected");
+            if (!connection) return null;
+            if ((connection.aiAccess !== false) === enable) return connection;
+            if (enable) delete connection.aiAccess;
+            else connection.aiAccess = false;
+            state.appPolicyEvents.push({ id: randomUUID(), type: enable ? "app.server_enabled" : "app.server_disabled", at: nowIso(), accountId: account.id, serverId: connection.id });
+            return connection;
+          });
+          if (!changed) return json(res, 404, { error: "server_not_found" });
+          return redirect(res, "/chatgpt?saved=1#permissions");
         }
         if (url.pathname === "/chatgpt/access-policy") {
           const serverId = form.serverId === "account" || !form.serverId ? null : String(form.serverId).toLowerCase();

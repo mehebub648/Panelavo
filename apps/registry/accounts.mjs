@@ -58,6 +58,7 @@ export function sanitizeConnection(connection) {
     connectedAt: connection.connectedAt ?? null,
     lastCheckedAt: connection.lastCheckedAt ?? null,
     status: connection.status === "disconnected" ? "disconnected" : connection.status === "reauthorize" ? "reauthorize" : "active",
+    aiAccess: connection.aiAccess !== false,
   };
 }
 

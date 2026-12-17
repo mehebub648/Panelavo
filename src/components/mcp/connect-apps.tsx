@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { Download, ExternalLink, LoaderCircle } from "lucide-react";
 import {
   connectApps,
   textParts,
   type ConnectApp,
+  type ConnectStep,
 } from "../../../apps/registry/connect-apps.mjs";
 import { Button } from "@/components/ui/button";
 import { CopyValue } from "@/components/ui/copy-value";
@@ -34,7 +35,18 @@ function StepText({ text }: { text: string }) {
   );
 }
 
-function Steps({ app }: { app: ConnectApp }) {
+type PluginDownload = {
+  onDownload: (client: NonNullable<ConnectStep["download"]>["client"]) => void;
+  busy: boolean;
+};
+
+function Steps({
+  app,
+  download,
+}: {
+  app: ConnectApp;
+  download?: PluginDownload;
+}) {
   return (
     <>
       <ol className="space-y-5">
@@ -61,6 +73,21 @@ function Steps({ app }: { app: ConnectApp }) {
                   </a>
                 </Button>
               ) : null}
+              {step.download && download ? (
+                <Button
+                  type="button"
+                  className="mt-3"
+                  disabled={download.busy}
+                  onClick={() => download.onDownload(step.download!.client)}
+                >
+                  {download.busy ? (
+                    <LoaderCircle className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Download className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {step.download.label}
+                </Button>
+              ) : null}
               {step.copy ? (
                 <CopyValue
                   value={step.copy}
@@ -84,9 +111,15 @@ function Steps({ app }: { app: ConnectApp }) {
   );
 }
 
-/** Pick an AI app, then follow its few steps. */
-export function ConnectApps({ url }: { url: string }) {
-  const apps = connectApps(url);
+/** Pick an AI app, then follow its few steps. With `download` the plugin comes first. */
+export function ConnectApps({
+  url,
+  download,
+}: {
+  url: string;
+  download?: PluginDownload;
+}) {
+  const apps = connectApps(url, { plugin: Boolean(download) });
   const [selected, setSelected] = useState(apps[0].id);
   const app = apps.find((item) => item.id === selected) ?? apps[0];
   return (
@@ -118,7 +151,7 @@ export function ConnectApps({ url }: { url: string }) {
       </div>
       <section aria-label={`Connect ${app.name}`} className="min-w-0">
         <h4 className="mb-4 font-semibold text-ink">Connect {app.name}</h4>
-        <Steps app={app} />
+        <Steps app={app} download={download} />
       </section>
     </div>
   );

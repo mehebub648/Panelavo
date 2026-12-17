@@ -135,10 +135,13 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
     if (!row) throw new Error("Your Panelavo account connection expired. Connect this app again.");
     return row;
   };
+  // A server the account owner turned off for AI apps is out of reach, as if not connected.
+  const usable = (row) => row.accountId === auth.accountId && row.status !== "disconnected" && row.aiAccess !== false;
   const linked = (id) => {
     account();
     const row = store.snapshot().connections.find((candidate) => candidate.id === id && candidate.accountId === auth.accountId && candidate.status !== "disconnected");
     if (!row) throw new Error("This server is not currently connected to your Panelavo account.");
+    if (!usable(row)) throw new Error("AI apps are turned off for this server. The account owner can turn them on in Panelavo Cloud under AI assistants → Permissions.");
     return row;
   };
   const owned = (id) => {
@@ -216,7 +219,7 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
     inputSchema: z.object({}).strict(), annotations: readHints,
   }, async () => {
     account();
-    const rows = store.snapshot().connections.filter((row) => row.accountId === auth.accountId && row.status !== "disconnected");
+    const rows = store.snapshot().connections.filter(usable);
     const results = new Array(rows.length);
     let cursor = 0;
     await Promise.all(Array.from({ length: Math.min(3, rows.length) }, async () => {
@@ -240,7 +243,7 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
       }
     }));
     account();
-    const currentIds = new Set(store.snapshot().connections.filter((row) => row.accountId === auth.accountId && row.status !== "disconnected").map((row) => row.id));
+    const currentIds = new Set(store.snapshot().connections.filter(usable).map((row) => row.id));
     return objectResult({ servers: results.filter((row) => currentIds.has(row.serverId)), manageConnectionsUrl: `${origin}/dashboard` });
   });
   const selection = z.object({ serverId: z.string().uuid() }).strict();
@@ -254,7 +257,7 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
   }, async ({ serverId, offset, limit }, context) => {
     account();
     if (serverId) linked(serverId);
-    const rows = store.snapshot().connections.filter((row) => row.accountId === auth.accountId && row.status !== "disconnected" && (!serverId || row.id === serverId));
+    const rows = store.snapshot().connections.filter((row) => usable(row) && (!serverId || row.id === serverId));
     const results = new Array(rows.length);
     let cursor = 0;
     await Promise.all(Array.from({ length: Math.min(3, rows.length) }, async () => {
@@ -280,7 +283,7 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
       }
     }));
     account();
-    const currentIds = new Set(store.snapshot().connections.filter((row) => row.accountId === auth.accountId && row.status !== "disconnected").map((row) => row.id));
+    const currentIds = new Set(store.snapshot().connections.filter(usable).map((row) => row.id));
     const current = results.filter((row) => currentIds.has(row.serverId));
     const totalWebsites = current.reduce((sum, row) => sum + row.totalWebsites, 0);
     let skipped = 0, remaining = limit;

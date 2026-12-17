@@ -1,14 +1,16 @@
 // How to connect each AI app to one Panelavo address. The Cloud page and the
 // panel's AI access page both render this list, so the steps are written once.
 // It lives here because the Cloud is deployed from this folder alone.
-// Text between ** is bold and text between ` is code.
+// Text between ** is bold and text between ` is code. With `plugin: true` (the
+// panel, which can package the plugin) Claude Code installs the Panelavo plugin
+// first; a `download` step names the package the page downloads.
 const json = (value) => JSON.stringify(value, null, 2);
 const base64 = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 
-export function connectApps(url) {
+export function connectApps(url, { plugin = false } = {}) {
   const encoded = encodeURIComponent(url);
   const signIn = "Choose **Connect**, sign in to Panelavo and allow access.";
-  return [
+  const apps = [
     {
       id: "chatgpt", name: "ChatGPT", hint: "Web and desktop",
       steps: [
@@ -27,7 +29,16 @@ export function connectApps(url) {
       ],
       note: "On Team and Enterprise plans an owner adds it first, under Organization settings → Connectors.",
     },
-    {
+    plugin ? {
+      id: "claude-code", name: "Claude Code", hint: "Plugin",
+      steps: [
+        { text: "Download the Panelavo plugin and unzip it.", download: { label: "Download Claude Code plugin", client: "claude" } },
+        { text: "In Claude Code, in the folder that holds `panelavo-claude`, add it.", copy: "/plugin marketplace add ./panelavo-claude" },
+        { text: "Install it, then restart Claude Code.", copy: "/plugin install panelavo@panelavo-local" },
+        { text: "Run `/mcp`, choose **panelavo**, then **Authenticate** and sign in to your Panelavo account." },
+      ],
+      note: `Without the plugin: \`claude mcp add --transport http panelavo ${url}\`, then \`claude mcp login panelavo\`.`,
+    } : {
       id: "claude-code", name: "Claude Code", hint: "Terminal",
       steps: [
         { text: "Run this in your terminal.", copy: `claude mcp add --transport http panelavo ${url}` },
@@ -75,6 +86,8 @@ export function connectApps(url) {
       ],
     },
   ];
+  // The plugin is the main way in, so its app comes first.
+  return plugin ? [...apps.filter((app) => app.steps.some((step) => step.download)), ...apps.filter((app) => !app.steps.some((step) => step.download))] : apps;
 }
 
 /** Splits a step into plain, bold and code parts. */

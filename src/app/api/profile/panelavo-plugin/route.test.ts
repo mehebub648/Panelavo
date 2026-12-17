@@ -16,6 +16,10 @@ vi.mock("@/server/plugin/config", () => ({
   pluginUrls: mocks.pluginUrls,
 }));
 vi.mock("@/server/plugin/package", () => ({
+  CLOUD_PLUGIN_CONNECTION: {
+    origin: "https://panelavo.cloud",
+    resource: "https://panelavo.cloud/mcp",
+  },
   buildPanelavoPluginZip: mocks.buildPanelavoPluginZip,
   buildPanelavoClaudePluginZip: mocks.buildPanelavoClaudePluginZip,
 }));
@@ -36,17 +40,16 @@ describe("Panelavo plugin download", () => {
     );
   });
 
-  it("packages the Claude Code plugin when asked", async () => {
+  it("packages the Claude Code plugin for the Panelavo account", async () => {
     const response = await GET(
       new NextRequest(
         "https://selected.panel.example/api/profile/panelavo-plugin?client=claude",
       ),
     );
     expect(mocks.requireUser).toHaveBeenCalled();
+    expect(mocks.pluginUrls).not.toHaveBeenCalled();
     expect(mocks.buildPanelavoClaudePluginZip).toHaveBeenCalledWith(
-      expect.objectContaining({
-        resource: "https://selected.panel.example/connect/openai/mcp",
-      }),
+      expect.objectContaining({ resource: "https://panelavo.cloud/mcp" }),
     );
     expect(mocks.buildPanelavoPluginZip).not.toHaveBeenCalled();
     expect(response.headers.get("content-disposition")).toContain(
@@ -65,9 +68,19 @@ describe("Panelavo plugin download", () => {
     expect(mocks.buildPanelavoClaudePluginZip).not.toHaveBeenCalled();
   });
 
-  it("requires a panel user and packages the selected hosted connection", async () => {
+  it("rejects an unknown connection", async () => {
+    const response = await GET(
+      new NextRequest(
+        "https://selected.panel.example/api/profile/panelavo-plugin?connection=other",
+      ),
+    );
+    expect(response.status).toBe(400);
+    expect(mocks.buildPanelavoPluginZip).not.toHaveBeenCalled();
+  });
+
+  it("requires a panel user and packages the panel's hosted connection on request", async () => {
     const request = new NextRequest(
-      "https://selected.panel.example/api/profile/panelavo-plugin",
+      "https://selected.panel.example/api/profile/panelavo-plugin?connection=panel",
     );
     const response = await GET(request);
 
@@ -97,7 +110,7 @@ describe("Panelavo plugin download", () => {
 
     const response = await GET(
       new NextRequest(
-        "https://selected.panel.example/api/profile/panelavo-plugin",
+        "https://selected.panel.example/api/profile/panelavo-plugin?connection=panel",
       ),
     );
 

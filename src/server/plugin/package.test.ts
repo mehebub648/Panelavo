@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  CLOUD_PLUGIN_CONNECTION,
   buildPanelavoClaudePluginZip,
   buildPanelavoPluginZip,
 } from "./package";
@@ -239,5 +240,32 @@ describe("downloadable Panelavo plugin", () => {
         .toString("utf8"),
     ).toContain("panelavo_report_issue");
     expect(archive.readUInt32LE(archive.length - 22)).toBe(0x06054b50);
+  });
+});
+
+describe("Panelavo account plugin", () => {
+  const json = (archive: Buffer, name: string) =>
+    JSON.parse(storedFiles(archive).get(name)!.toString("utf8"));
+
+  it("connects the Claude Code plugin to the Panelavo account", async () => {
+    const archive = await buildPanelavoClaudePluginZip(CLOUD_PLUGIN_CONNECTION);
+    const root = "panelavo-claude/plugins/panelavo";
+    expect(json(archive, `${root}/.mcp.json`).mcpServers.panelavo.url).toBe(
+      "https://panelavo.cloud/mcp",
+    );
+    expect(
+      json(archive, `${root}/.claude-plugin/plugin.json`).homepage,
+    ).toBe("https://panelavo.cloud");
+  });
+
+  it("keeps the account plugin's own Cloud links", async () => {
+    const archive = await buildPanelavoPluginZip(CLOUD_PLUGIN_CONNECTION);
+    expect(
+      json(archive, "panelavo-servers/mcp.json").mcpServers.panelavo.url,
+    ).toBe("https://panelavo.cloud/mcp");
+    expect(
+      json(archive, "panelavo-servers/plugin.json").extensions["com.openai"]
+        .interface.websiteURL,
+    ).toBe("https://panelavo.cloud/chatgpt");
   });
 });

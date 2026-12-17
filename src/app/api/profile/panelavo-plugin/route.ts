@@ -5,6 +5,7 @@ import { AppError } from "@/server/cloudpanel/errors";
 import { fail } from "@/server/http";
 import { pluginUrls } from "@/server/plugin/config";
 import {
+  CLOUD_PLUGIN_CONNECTION,
   buildPanelavoClaudePluginZip,
   buildPanelavoPluginZip,
 } from "@/server/plugin/package";
@@ -28,8 +29,18 @@ async function handleGET(request: NextRequest) {
         "Choose the openai or claude plugin package.",
         400,
       );
+    // Plugins connect to the Panelavo account; `connection=panel` keeps the
+    // earlier package for this panel's own hosted gateway.
+    const connection = request.nextUrl.searchParams.get("connection") ?? "cloud";
+    if (connection !== "cloud" && connection !== "panel")
+      throw new AppError(
+        "INVALID_REQUEST",
+        "Choose the cloud or panel plugin connection.",
+        400,
+      );
     const selected = packages[client];
-    const urls = pluginUrls(request);
+    const urls =
+      connection === "panel" ? pluginUrls(request) : CLOUD_PLUGIN_CONNECTION;
     const archive = await selected.build(urls);
     return new Response(new Uint8Array(archive), {
       headers: {

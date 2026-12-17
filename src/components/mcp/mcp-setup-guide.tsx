@@ -10,6 +10,7 @@ import {
   LoaderCircle,
   MessageSquare,
   Plug,
+  Server,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
@@ -50,6 +51,10 @@ export function mcpAccessSummary(role: PanelRole | undefined) {
   };
 }
 
+/** AI apps connect to the Panelavo account, which reaches all its servers. */
+export const ACCOUNT_MCP_URL = "https://panelavo.cloud/mcp";
+const ACCOUNT_SERVERS_URL = "https://panelavo.cloud/chatgpt#permissions";
+
 function formatDate(value: string | number | undefined) {
   if (!value) return "Not used yet";
   const date = new Date(value);
@@ -62,12 +67,14 @@ export function McpSetupGuide({
   mcpUrl = "",
   apiBase = "/api/profile/mcp-connections",
   pluginDownloadUrl = "/api/profile/panelavo-plugin",
+  accountConnectUrl = "https://panelavo.cloud/connect",
 }: {
   user: CloudPanelUser;
   initialConnections: PublicMcpConnection[];
   mcpUrl?: string;
   apiBase?: string;
   pluginDownloadUrl?: string;
+  accountConnectUrl?: string;
 }) {
   const [connections, setConnections] = useState(initialConnections);
   const [disconnecting, setDisconnecting] =
@@ -169,15 +176,64 @@ export function McpSetupGuide({
         <CardHeader
           icon={Bot}
           title="Connect an AI app"
-          description="Choose your app and follow its steps. You sign in here in your browser; no password or token goes into the app."
+          description="Your AI app connects to your Panelavo account, not to this one server. It can use every server on the account, and you choose which. You sign in in your browser; no password or token goes into the app."
         />
-        {address ? (
-          <ConnectApps url={address} />
-        ) : (
-          <CardBody className="text-sm text-slate-500">
-            Preparing this panel&apos;s address…
-          </CardBody>
-        )}
+        <ol className="grid gap-3 border-b border-slate-100 px-5 py-4 text-sm leading-6 text-slate-600 sm:px-6 md:grid-cols-3">
+          <li className="flex gap-2.5">
+            <Server
+              className="mt-1 h-4 w-4 shrink-0 text-panel-600"
+              aria-hidden="true"
+            />
+            <span>
+              <b className="text-slate-800">Add this server</b> to your
+              Panelavo account, if it is not there yet.{" "}
+              <a
+                className="font-semibold text-panel-700 underline underline-offset-2"
+                href={accountConnectUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Add server
+              </a>
+            </span>
+          </li>
+          <li className="flex gap-2.5">
+            <Download
+              className="mt-1 h-4 w-4 shrink-0 text-panel-600"
+              aria-hidden="true"
+            />
+            <span>
+              <b className="text-slate-800">Install the Panelavo plugin</b> in
+              your AI app with the steps below, then sign in to your Panelavo
+              account.
+            </span>
+          </li>
+          <li className="flex gap-2.5">
+            <ShieldCheck
+              className="mt-1 h-4 w-4 shrink-0 text-panel-600"
+              aria-hidden="true"
+            />
+            <span>
+              <b className="text-slate-800">All servers are included.</b>{" "}
+              <a
+                className="font-semibold text-panel-700 underline underline-offset-2"
+                href={ACCOUNT_SERVERS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Choose servers
+              </a>{" "}
+              to leave some out.
+            </span>
+          </li>
+        </ol>
+        <ConnectApps
+          url={ACCOUNT_MCP_URL}
+          download={{
+            onDownload: (client) => void downloadPlugin(client),
+            busy: downloading !== null,
+          }}
+        />
         <div className="grid gap-4 border-t border-slate-100 px-5 py-5 text-sm leading-6 text-slate-600 sm:px-6 lg:grid-cols-3">
           <p className="flex gap-2.5">
             <ShieldCheck
@@ -185,7 +241,9 @@ export function McpSetupGuide({
               aria-hidden="true"
             />
             <span>
-              <b className="text-slate-800">Your access: {access.title}.</b>{" "}
+              <b className="text-slate-800">
+                Your access here: {access.title}.
+              </b>{" "}
               {access.detail} Changes to your role apply at once.
             </span>
           </p>
@@ -207,8 +265,9 @@ export function McpSetupGuide({
               aria-hidden="true"
             />
             <span>
-              <b className="text-slate-800">Several servers?</b> Connect them
-              all at once with the free{" "}
+              <b className="text-slate-800">One sign-in, every server.</b>{" "}
+              Servers you add to your account later are included. Manage apps
+              and servers in{" "}
               <a
                 className="font-semibold text-panel-700 underline underline-offset-2"
                 href="https://panelavo.cloud/chatgpt"
@@ -216,8 +275,8 @@ export function McpSetupGuide({
                 rel="noopener noreferrer"
               >
                 Panelavo Cloud
-              </a>{" "}
-              address instead.
+              </a>
+              .
             </span>
           </p>
         </div>
@@ -301,9 +360,24 @@ export function McpSetupGuide({
 
       <CollapsibleCard
         icon={Download}
-        title="Plugin downloads and earlier connections"
-        description="Only needed for the earlier connection service, or to install Panelavo as a local plugin."
+        title="Other ways to connect"
+        description="Only this server without a Panelavo account, the Codex plugin package and the earlier connection service."
       >
+        <CardSection
+          title="Only this server"
+          description="Without a Panelavo account, or while Panelavo Cloud is unavailable. Use this address in place of the account address in the steps above. The app then reaches this server only."
+        >
+          <div className="p-5 sm:px-6">
+            {address ? (
+              <CopyValue
+                value={address}
+                className="w-full justify-between rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-700 hover:border-panel-300"
+              >
+                {address}
+              </CopyValue>
+            ) : null}
+          </div>
+        </CardSection>
         <CardSection
           title="Panelavo plugin in ChatGPT"
           description="A private plugin for accounts that were given access. Everyone else uses the steps above."
@@ -337,24 +411,11 @@ export function McpSetupGuide({
           </div>
         </CardSection>
         <CardSection
-          title="Local plugin packages"
-          description="They use the earlier connection address and include Panelavo's guides."
+          title="Codex plugin package"
+          description="The Panelavo plugin for ChatGPT and Codex, with Panelavo's guides. It connects to your Panelavo account."
         >
           <div className="space-y-3 p-5 text-sm leading-6 text-slate-500 sm:px-6">
             <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={downloading !== null}
-                onClick={() => void downloadPlugin("claude")}
-              >
-                {downloading === "claude" ? (
-                  <LoaderCircle className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Download className="h-4 w-4" />
-                )}
-                Download Claude Code plugin
-              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -369,11 +430,6 @@ export function McpSetupGuide({
                 Download Codex plugin
               </Button>
             </div>
-            <p>
-              Claude Code: unzip it, run{" "}
-              <code>/plugin marketplace add ./panelavo-claude</code>, then{" "}
-              <code>/plugin install panelavo@panelavo-local</code>.
-            </p>
           </div>
         </CardSection>
       </CollapsibleCard>

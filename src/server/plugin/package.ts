@@ -8,6 +8,17 @@ const packageFiles = [
   "assets/icon-dark.png",
 ];
 
+/**
+ * The Panelavo account (Panelavo Cloud). Plugins connect there by default and
+ * reach every server on the account that the user lets AI apps use.
+ */
+export const CLOUD_PLUGIN_CONNECTION = {
+  origin: "https://panelavo.cloud",
+  resource: "https://panelavo.cloud/mcp",
+} as const;
+
+const isCloud = (origin: string) => origin === CLOUD_PLUGIN_CONNECTION.origin;
+
 /** Every skill folder, so a new skill needs no packaging change. */
 async function skillFiles(source: string) {
   const entries = await readdir(path.join(source, "skills"), {
@@ -88,7 +99,8 @@ export async function buildPanelavoPluginZip(connection: {
         };
         config.mcpServers.panelavo.url = connection.resource;
         data = Buffer.from(`${JSON.stringify(config, null, 2)}\n`);
-      } else if (name === "plugin.json") {
+      } else if (name === "plugin.json" && !isCloud(connection.origin)) {
+        // The source manifest already links to Panelavo Cloud's pages.
         const manifest = JSON.parse(data.toString("utf8")) as {
           name: string;
           homepage: string;
@@ -146,7 +158,8 @@ const CLAUDE_PLUGIN = "panelavo";
 
 /**
  * Claude Code plugin: a one-plugin local marketplace that reuses the portable
- * plugin's metadata and skills, and points at this panel's hosted OAuth gateway.
+ * plugin's metadata and skills, and points at the Panelavo account (or, on
+ * request, this panel's hosted OAuth gateway).
  * Claude Code registers itself through dynamic client registration; the archive
  * carries no credentials.
  */
@@ -170,7 +183,9 @@ export async function buildPanelavoClaudePluginZip(connection: {
       data: await readFile(path.join(source, ...name.split("/"))),
     })),
   );
-  const homepage = `${connection.origin}/connect`;
+  const homepage = isCloud(connection.origin)
+    ? connection.origin
+    : `${connection.origin}/connect`;
   const pluginRoot = `plugins/${CLAUDE_PLUGIN}`;
   const jsonFile = (name: string, value: unknown) => ({
     name,
