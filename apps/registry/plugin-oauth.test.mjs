@@ -122,7 +122,7 @@ test("privileged plugin consent requires a freshly verified second factor", asyn
   const fx = await fixture({ requireStrongAuth: () => false });
   const { next, opaque } = await authorize(fx);
   const consent = await call(fx.provider, "GET", next, undefined, undefined, fx.context);
-  assert.match(consent.body, /Enable MFA and confirm your password/);
+  assert.match(consent.body, /Confirm it’s you with a passkey or your authenticator app/);
   assert.match(consent.body, /value="approve" disabled>Allow these permissions/);
   const denied = await call(fx.provider, "POST", "/plugin/oauth/authorize", { request: opaque, csrf: "csrf-token", decision: "approve" }, "form", fx.context, { origin: ORIGIN });
   assert.equal(denied.status, 403);

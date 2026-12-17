@@ -14,6 +14,11 @@ export function isValidPassword(value) {
   return typeof value === "string" && value.length >= 12 && value.length <= 128;
 }
 
+// Strong sign-in: an authenticator app or at least one passkey.
+export function hasStrongAuth(account) {
+  return Boolean(account?.mfa?.encryptedSecret || account?.passkeys?.length);
+}
+
 export function publicAccount(account) {
   return {
     id: account.id,
@@ -22,6 +27,7 @@ export function publicAccount(account) {
     role: account.role,
     createdAt: account.createdAt,
     mfaEnabled: Boolean(account.mfa?.encryptedSecret),
+    passkeys: (account.passkeys ?? []).map(({ id, name, synced, createdAt, lastUsedAt }) => ({ id, name, synced, createdAt, lastUsedAt })),
   };
 }
 

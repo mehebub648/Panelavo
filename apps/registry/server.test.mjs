@@ -1120,16 +1120,16 @@ test("adding a server without MFA leads through setup and back to the typed addr
   const post = async (path, values) => request(fixture.base, path, { method: "POST", headers: { cookie, origin: "https://panelavo.cloud", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...values }) });
   let html = await page("/servers");
   let csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
-  assert.match(html, /needs MFA first/);
+  assert.match(html, /needs a passkey or authenticator app first/);
 
   const server = "https://panel.example.com";
   response = await post("/servers/connect", { origin: `${server}/` });
   const back = `/account?reauth=required&server=${encodeURIComponent(server)}`;
   assert.equal(response.headers.get("location"), back);
   html = await page(back);
-  assert.match(html, /Set up MFA to add panel\.example\.com/);
-  assert.doesNotMatch(html, /mfaCode/, "no code is requested before MFA exists");
-  assert.ok(html.indexOf("Set up MFA to add") < html.indexOf("Save profile"), "the next step comes first");
+  assert.match(html, /Protect your account to add panel\.example\.com/);
+  assert.doesNotMatch(html, /mfaCode/, "no code is requested before there is one");
+  assert.ok(html.indexOf("Set up authenticator app") < html.indexOf("Save profile"), "the next step comes first");
 
   response = await post("/account/mfa", { operation: "start", currentPassword: password, server });
   assert.equal(response.headers.get("location"), `/account?mfa=setup&server=${encodeURIComponent(server)}`);

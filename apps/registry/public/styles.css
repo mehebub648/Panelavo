@@ -4022,3 +4022,88 @@ form[aria-busy="true"] { opacity: .75; }
   overflow-wrap: anywhere;
   user-select: all;
 }
+.mfa-steps summary {
+  cursor: pointer;
+  font-size: 14px;
+}
+.mfa-qr {
+  width: 200px;
+  max-width: 100%;
+  margin: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.mfa-qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.account-intro {
+  max-width: 620px;
+  margin-bottom: 20px;
+}
+.account-intro h2,
+.account-intro p {
+  margin: 0;
+}
+.account-intro p {
+  margin-top: 8px;
+  color: #475569;
+}
+.card-action {
+  margin: 24px 0 0;
+}
+.passkey-list {
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.passkey-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.passkey-list div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.passkey-list span {
+  display: block;
+  margin-top: 2px;
+  color: #5b6b80;
+  font-size: 13px;
+}
+.passkey-message {
+  margin: 12px 0 0;
+  color: #9c2929;
+  font-size: 14px;
+}
+.passkey-signin {
+  margin-top: 28px;
+}
+.passkey-signin + .stack-form {
+  margin-top: 0;
+}
+.or-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 22px 0;
+  color: #5b6b80;
+  font-size: 14px;
+}
+.or-line::before,
+.or-line::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.passkey-signin[hidden],
+.passkey-message[hidden],
+.account-grid[hidden] {
+  display: none;
+}

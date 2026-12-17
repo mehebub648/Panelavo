@@ -77,6 +77,7 @@ const icon = (name, className = "") => {
     external: '<path d="M14 3h7v7M21 3l-9 9M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
     settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="currentColor"/><circle cx="15" cy="17" r="3" fill="currentColor"/>',
+    passkey: '<circle cx="9" cy="8" r="4"/><path d="M2 21v-1a6 6 0 0 1 9-5.2"/><circle cx="17.5" cy="13.5" r="3"/><path d="M17.5 16.5V22l2-1.6M17.5 19h1.6"/>',
     key: '<circle cx="8" cy="15" r="5"/><path d="m11.5 11.5 8-8M16 7l3 3M18 5l3 3"/>',
     chevron: '<path d="m8 5 7 7-7 7"/>',
     copy: '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/>',
@@ -130,8 +131,8 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-353">
-  <script src="/app.js?v=cloud-353" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-354">
+  <script src="/app.js?v=cloud-354" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header${nav === "dashboard" ? " app-header" : ""}"><div class="header-inner">${brand()}
@@ -209,7 +210,7 @@ export function renderHome() {
       <ul class="safeguards">
         <li>${icon("shield")}<div><h3>Permissions are checked live</h3><p>If your role changes or a website is taken away from you, the next request already follows it.</p></div></li>
         <li>${icon("lock")}<div><h3>No server password is stored</h3><p>Connections use encrypted access that you can revoke at any time.</p></div></li>
-        <li>${icon("key")}<div><h3>Powerful access needs a second factor</h3><p>Administration and SSH need MFA, and SSH also needs approval on the server.</p></div></li>
+        <li>${icon("key")}<div><h3>Powerful access needs a second factor</h3><p>Administration and SSH need a passkey or authenticator code, and SSH also needs approval on the server.</p></div></li>
       </ul>
     </section>
 
@@ -395,12 +396,13 @@ export function renderLogin({ error, next = "/servers" } = {}) {
     bodyClass: "auth-main",
     body: `<section class="auth-wrap"><div class="auth-card"><h1>Sign in</h1><p>Open your connected servers and AI apps.</p>
       ${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}
+      <div class="passkey-signin" data-passkey="signin" data-next="${escapeHtml(returnTo)}" hidden><button class="button button-wide" type="button">${icon("passkey")} Sign in with a passkey</button><p class="passkey-message" role="alert" hidden></p><p class="or-line"><span>or use your password</span></p></div>
       <form method="post" action="/login" class="stack-form">
         <input type="hidden" name="next" value="${escapeHtml(returnTo)}">
         <div class="field-row"><label for="username">Username</label><input id="username" name="username" autocomplete="username" required maxlength="120"></div>
         <div class="field-row"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
-        <div class="field-row"><label for="mfa-code">Authentication or recovery code <span class="field-hint">Only if you turned on MFA</span></label><input id="mfa-code" name="mfaCode" autocomplete="one-time-code" inputmode="numeric" maxlength="11"></div>
-        <button class="button button-wide" type="submit">Sign in</button>
+        <div class="field-row"><label for="mfa-code">Authenticator or recovery code <span class="field-hint">Only if you use an authenticator app</span></label><input id="mfa-code" name="mfaCode" autocomplete="one-time-code" inputmode="numeric" maxlength="11"></div>
+        <button class="button button-wide button-quiet" type="submit">Sign in</button>
       </form><p class="form-note">New to Panelavo Cloud? <a href="/signup?next=${encodeURIComponent(returnTo)}">Create an account</a>.</p></div></section>`,
   });
 }
@@ -622,7 +624,7 @@ export function renderDashboard(model = {}) {
   const csrf = model.csrf || "";
   const connections = Array.isArray(model.connections) ? model.connections : [];
   const flash = model.flash;
-  const connectForm = (quiet = false) => `<form method="post" action="/servers/connect" class="connect-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label for="panel-origin">Panelavo address of the server</label><div><input id="panel-origin" name="origin" type="url" inputmode="url" placeholder="https://panel.example.com" value="${escapeHtml(model.pendingOrigin || "")}" required pattern="https://.*"><button class="button${quiet ? " button-small" : ""}" type="submit">Continue</button></div><p>Next, you sign in and approve access on that server. Its password stays there.${account.mfaEnabled ? "" : " Your account needs MFA first; we take you through it."}</p></form>`;
+  const connectForm = (quiet = false) => `<form method="post" action="/servers/connect" class="connect-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label for="panel-origin">Panelavo address of the server</label><div><input id="panel-origin" name="origin" type="url" inputmode="url" placeholder="https://panel.example.com" value="${escapeHtml(model.pendingOrigin || "")}" required pattern="https://.*"><button class="button${quiet ? " button-small" : ""}" type="submit">Continue</button></div><p>Next, you sign in and approve access on that server. Its password stays there.${account.mfaEnabled || account.passkeys?.length ? "" : " Your account needs a passkey or authenticator app first; we take you through it."}</p></form>`;
   const firstRun = !connections.length && !model.query;
   return layout({
     title: "Servers",
@@ -702,20 +704,37 @@ export function renderAccount({
 } = {}) {
   const next = pendingOrigin ? `add ${new URL(pendingOrigin).hostname}` : reauthServerId ? "manage this server" : "continue";
   const nextUrl = pendingOrigin ? `/servers?server=${encodeURIComponent(pendingOrigin)}` : reauthServerId ? `/servers/${pathPart(reauthServerId)}` : "";
-  // The one step that blocks what the visitor was doing comes first on the page.
-  const mfaFirst = !account.mfaEnabled && Boolean(mfaSetup || reauthRequired || nextUrl);
-  const confirmFirst = Boolean(account.mfaEnabled && reauthRequired && !recent);
+  const passkeys = Array.isArray(account.passkeys) ? account.passkeys : [];
+  const strong = Boolean(account.mfaEnabled || passkeys.length);
+  const locked = strong && !recent;
+  // What blocks the visitor's action comes first on the page.
+  const setupFirst = !strong && Boolean(mfaSetup || reauthRequired || nextUrl);
+  const confirmFirst = locked && reauthRequired;
   const hidden = (operation) => `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">${operation ? `<input type="hidden" name="operation" value="${operation}">` : ""}${reauthServerId ? `<input type="hidden" name="serverId" value="${escapeHtml(reauthServerId)}">` : ""}${pendingOrigin ? `<input type="hidden" name="server" value="${escapeHtml(pendingOrigin)}">` : ""}`;
   const password = (prefix) => `<div class="field-row"><label for="${prefix}-password">Your Panelavo Cloud password</label><input id="${prefix}-password" name="currentPassword" type="password" autocomplete="current-password" required></div>`;
   const anyCode = (prefix) => `<div class="field-row"><label for="${prefix}-code">Authenticator or recovery code</label><input id="${prefix}-code" name="mfaCode" autocomplete="one-time-code" required></div>`;
   const card = (name, title, text, content, first) => `<section class="section-card account-card${first ? " account-step" : ""}"><div class="section-heading"><span class="section-icon">${icon(name)}</span><div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(text)}</p></div></div>${content}</section>`;
+  const confirmLink = (label) => `<a class="button button-quiet" href="/account?reauth=required">${escapeHtml(label)}</a>`;
+  const passkeyNotes = '<p class="passkey-message" role="alert" hidden></p><p class="form-note" data-passkey-unsupported>This browser cannot use passkeys. Open this page in a current browser over HTTPS.</p>';
+  const context = `data-csrf="${escapeHtml(csrf)}" data-next="${escapeHtml(nextUrl)}"`;
+  const passkeyList = passkeys.length ? `<ul class="passkey-list">${passkeys.map((item) => `<li><div><strong>${escapeHtml(item.name)}</strong><span>Added ${formatDate(item.createdAt).split(",")[0]}. ${item.lastUsedAt ? `Last used ${formatDate(item.lastUsedAt).split(",")[0]}.` : "Not used yet."}</span></div>${locked ? "" : `<form method="post" action="/account/passkeys/remove" data-confirm="Remove the passkey ${escapeHtml(item.name)}? It can no longer sign in.${passkeys.length === 1 && !account.mfaEnabled ? " It is your only strong sign-in, so you will need a new one to add servers." : ""}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="passkeyId" value="${escapeHtml(item.id)}"><button class="button button-small button-quiet" type="submit" aria-label="Remove ${escapeHtml(item.name)}">Remove</button></form>`}</li>`).join("")}</ul>` : "";
+  const passkeyCard = card("passkey", "Passkeys", passkeys.length ? "Sign in with your fingerprint, face or device PIN. Add one for each device you use." : "Sign in with your fingerprint, face or device PIN, without a password or code. The easiest choice.", `${passkeyList}${locked
+    ? `<p class="card-action">${confirmLink("Confirm it’s you to change passkeys")}</p>`
+    : `<form class="stack-form" data-passkey="add" ${context}><div class="field-row"><label for="passkey-name">Name <span class="field-hint">So you recognise it later</span></label><input id="passkey-name" name="name" maxlength="60" placeholder="For example: my phone" autocomplete="off"></div>${strong ? "" : password("passkey")}<button class="button" type="submit" disabled>${icon("plus")} ${passkeys.length ? "Add another passkey" : "Add a passkey"}</button>${passkeyNotes}</form>`}`);
   const mfaForm = mfaSetup
-    ? `<ol class="mfa-steps"><li>Open an authenticator app, such as Google Authenticator, Microsoft Authenticator or 1Password.</li><li>Add an account and enter this key: <code>${escapeHtml(mfaSetup.secret)}</code> On this phone? <a href="${escapeHtml(mfaSetup.uri)}">Open your authenticator app</a></li><li>Enter the six-digit code it shows.</li></ol><form method="post" action="/account/mfa" class="stack-form">${hidden("confirm")}<div class="field-row"><label for="mfa-code">Six-digit code</label><input id="mfa-code" name="mfaCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></div>${password("mfa")}<button class="button" type="submit">Turn on MFA</button></form>`
+    ? `<ol class="mfa-steps"><li>Open Google Authenticator, Microsoft Authenticator or a similar app.</li><li>Scan this code:${mfaSetup.qr ? `<div class="mfa-qr" role="img" aria-label="QR code for your authenticator app">${mfaSetup.qr}</div>` : ""}<details><summary>Cannot scan it?</summary><p>Enter this key in the app:</p><code>${escapeHtml(mfaSetup.secret)}</code><p>On this phone? <a href="${escapeHtml(mfaSetup.uri)}">Open your authenticator app</a></p></details></li><li>Enter the six-digit code the app shows.</li></ol><form method="post" action="/account/mfa" class="stack-form">${hidden("confirm")}<div class="field-row"><label for="mfa-code">Six-digit code</label><input id="mfa-code" name="mfaCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></div>${password("mfa")}<button class="button" type="submit">Turn on authenticator app</button></form>`
     : account.mfaEnabled
-      ? `<form method="post" action="/account/mfa" class="stack-form">${hidden("regenerate")}${password("regenerate")}${anyCode("regenerate")}<button class="button" type="submit">Replace recovery codes</button></form><form method="post" action="/account/mfa" class="stack-form">${hidden("disable")}${password("disable")}${anyCode("disable")}<button class="button button-danger" type="submit">Disable MFA</button></form>`
-      : `<form method="post" action="/account/mfa" class="stack-form">${hidden("start")}${password("mfa")}<button class="button" type="submit">Set up MFA</button></form>`;
-  const mfaCard = card("shield", mfaFirst ? `Set up MFA to ${next}` : "Multi-factor authentication (MFA)", account.mfaEnabled ? "Enabled for sign-in and sensitive actions." : mfaFirst ? "Connected servers are protected by a code from an app on your phone. You set this up once." : "Required before adding servers and granting administration or SSH access.", mfaForm, mfaFirst);
-  const confirmCard = account.mfaEnabled ? card("key", confirmFirst ? `Confirm it’s you to ${next}` : "Confirm sensitive actions", recent ? "Identity confirmed for the next few minutes." : "Enter your password and a code from your authenticator app.", `<form method="post" action="/account/reauthenticate" class="stack-form">${hidden()}${password("confirm")}${anyCode("confirm")}<button class="button" type="submit">Confirm and continue</button></form>`, confirmFirst) : "";
+      ? `<details class="help-details"><summary>Turn off the authenticator app</summary><form method="post" action="/account/mfa" class="stack-form">${hidden("disable")}${password("disable")}${anyCode("disable")}<button class="button button-danger" type="submit">Turn off</button></form></details>`
+      : passkeys.length && locked
+        ? `<p class="card-action">${confirmLink("Confirm it’s you to set it up")}</p>`
+        : `<form method="post" action="/account/mfa" class="stack-form">${hidden("start")}${password("mfa")}<button class="button${setupFirst ? " button-quiet" : ""}" type="submit">Set up authenticator app</button></form><p class="form-note">Turning it on signs out your other browsers and disconnects AI apps. You connect those again once.</p>`;
+  const mfaCard = card("shield", "Authenticator app (2FA)", account.mfaEnabled ? "On. Signing in with your password also needs a code from the app." : `A six-digit code from Google Authenticator or a similar app, on top of your password.${passkeys.length ? " It is off, so your password alone can still sign in." : ""}`, mfaForm);
+  const recoveryCard = strong ? card("key", "Recovery codes", "Use one with your password if you lose your phone or passkey.", `<form method="post" action="/account/mfa" class="stack-form" data-confirm="Create new recovery codes? Your old ones stop working.">${hidden("regenerate")}${password("regenerate")}${recent ? "" : anyCode("regenerate")}<button class="button button-quiet" type="submit">Create new recovery codes</button></form>`) : "";
+  const codeForm = `<form method="post" action="/account/reauthenticate" class="stack-form">${hidden()}${password("confirm")}${anyCode("confirm")}<button class="button${passkeys.length ? " button-quiet" : ""}" type="submit">Confirm and continue</button></form>`;
+  const confirmCard = card("lock", `Confirm it’s you to ${next}`, passkeys.length ? "Use a passkey, or your password and a code." : "Enter your password and a code from your authenticator app.", passkeys.length ? `<div class="card-action" data-passkey="confirm" ${context}><button class="button" type="button" disabled>${icon("passkey")} Use a passkey</button>${passkeyNotes}</div><details class="help-details"><summary>${account.mfaEnabled ? "Use a code instead" : "Use a recovery code instead"}</summary>${codeForm}</details>` : codeForm, true);
+  const profileCard = `<section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon("user")}</span><div><h2>Profile</h2><p>Your Panelavo Cloud identity.</p></div></div><form method="post" action="/account/profile" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="account-display-name">Name</label><input id="account-display-name" name="displayName" autocomplete="name" maxlength="100" value="${escapeHtml(account.displayName || "")}" required></div><div class="field-row"><label for="account-username">Username</label><input id="account-username" name="username" autocomplete="username" minlength="3" maxlength="64" value="${escapeHtml(account.username || "")}" required></div><button class="button" type="submit">Save profile</button></form></section>`;
+  const passwordCard = `<section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon("lock")}</span><div><h2>Password</h2><p>Changes only your Cloud password.</p></div></div><form method="post" action="/account" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="current-password">Current password</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field-row"><label for="new-password">New password <span class="field-hint">12+ characters</span></label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" required></div><button class="button" type="submit">Change password</button></form><p class="form-note">Connected server passwords are unchanged.</p></section>`;
+  const cards = setupFirst ? [mfaSetup ? mfaCard + passkeyCard : passkeyCard + mfaCard, profileCard, passwordCard] : [profileCard, passwordCard, passkeyCard, mfaCard, recoveryCard];
   return layout({
     title: "Account",
     description: "Manage your Panelavo Cloud account.",
@@ -727,10 +746,10 @@ export function renderAccount({
     body: `<section class="page-shell account-page"><div class="dashboard-heading"><div><h1 class="page-heading">Account</h1><p class="page-subtitle">Signed in as ${escapeHtml(account.displayName || account.username || "")} (${escapeHtml(account.username || "")}).</p></div><form method="post" action="/logout"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="button button-quiet" type="submit">${icon("logout")} Sign out</button></form></div>
       ${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}${success ? `<div class="alert alert-success" role="status">${escapeHtml(success)}</div>` : ""}
       ${recoveryCodes.length ? `<section class="section-card"><h2>Save your recovery codes</h2><p>Each code works once. Store them offline; they cannot be shown again.</p><pre>${recoveryCodes.map(escapeHtml).join("\n")}</pre>${nextUrl ? `<p><a class="button" href="${escapeHtml(nextUrl)}">I saved them, ${pendingOrigin ? "add" : "go to"} the server</a></p>` : ""}</section>` : ""}
-      ${mfaFirst ? mfaCard : confirmFirst ? confirmCard : ""}
-      <div class="field-grid account-grid"><section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon("user")}</span><div><h2>Profile</h2><p>Your Panelavo Cloud identity.</p></div></div><form method="post" action="/account/profile" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="account-display-name">Name</label><input id="account-display-name" name="displayName" autocomplete="name" maxlength="100" value="${escapeHtml(account.displayName || "")}" required></div><div class="field-row"><label for="account-username">Username</label><input id="account-username" name="username" autocomplete="username" minlength="3" maxlength="64" value="${escapeHtml(account.username || "")}" required></div><button class="button" type="submit">Save profile</button></form></section>
-      <section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon("lock")}</span><div><h2>Password</h2><p>Changes only your Cloud password.</p></div></div><form method="post" action="/account" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="current-password">Current password</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field-row"><label for="new-password">New password <span class="field-hint">12+ characters</span></label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" required></div><button class="button" type="submit">Change password</button></form><p class="form-note">Connected server passwords are unchanged.</p></section>
-      ${mfaFirst ? "" : mfaCard}${confirmFirst ? "" : confirmCard}</div>
+      <section class="section-card" data-recovery hidden><h2>Save your recovery codes</h2><p>Each code works once with your password, if you lose your passkey. They cannot be shown again.</p><pre></pre><p><a class="button" href="${escapeHtml(nextUrl || "/account?passkey=added")}">I saved them, continue</a></p></section>
+      ${confirmFirst ? confirmCard : ""}
+      ${setupFirst ? `<div class="account-intro"><h2>Protect your account to ${escapeHtml(next)}</h2><p>A connected server can be fully managed from here, so a password alone is not enough. ${mfaSetup ? "Finish the authenticator app, or add a passkey instead." : "Choose one. You do this once."}</p></div>` : ""}
+      <div class="field-grid account-grid">${cards.join("\n")}</div>
     </section>`,
   });
 }
