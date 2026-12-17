@@ -3,7 +3,7 @@ import { panelOrigin, remotePanel, requestedScope, ServerAuthorizationError } fr
 import { isPublicIp } from "./location.mjs";
 import { renderServerAuthorization, renderFullServerWorkspace } from "./views.mjs";
 import { createCloudSshController } from "./cloud-ssh.mjs";
-import { normalizeConnectionLabel } from "./accounts.mjs";
+import { readNickname } from "./accounts.mjs";
 
 const legacyKey = (secret) => createHash("sha256").update("panelavo-cloud-delegation\0").update(secret).digest();
 const currentKey = (secret) => Buffer.isBuffer(secret?.key) ? secret.key : legacyKey(secret);
@@ -29,10 +29,26 @@ export function openCredentials(value, secret) {
   return JSON.parse(Buffer.concat([decipher.update(Buffer.from(bytes, "base64url")), decipher.final()]).toString("utf8"));
 }
 
+export const SYNC_INTERVAL_MS = 10 * 60_000;
+const SERVER_STATES = new Set(["online", "offline", "panel_down", "certificate"]);
+
+// The uptime record the server keeps about itself (panel-uptime.ts), checked field by field.
+export function readUptime(value) {
+  if (!value || typeof value !== "object") return null;
+  const time = (item) => Number.isFinite(item) && item > 0 ? Math.trunc(item) : null;
+  const percent = (item) => Number.isFinite(item) && item >= 0 && item <= 100 ? item : null;
+  return {
+    upSince: time(value.upSince),
+    recordedSince: time(value.recordedSince),
+    percent: { day: percent(value.percent?.day), week: percent(value.percent?.week), month: percent(value.percent?.month) },
+    outages: (Array.isArray(value.outages) ? value.outages : []).slice(0, 10).map((item) => ({ from: time(item?.from), to: time(item?.to) })).filter((item) => item.from && item.to && item.to >= item.from),
+  };
+}
+
 export function publicConnection(row) {
   const remoteUser = row.remoteUser ? { id: row.remoteUser.id, username: row.remoteUser.username, panelRole: row.remoteUser.panelRole } : null;
-  const label = normalizeConnectionLabel(row.label) ?? null;
-  return { id: row.id, accountId: row.accountId, origin: row.origin, installationId: row.installationId, serverIp: row.serverIp, region: row.region, label, version: row.version, remoteUser, connectedAt: row.connectedAt, lastCheckedAt: row.lastCheckedAt, status: row.status };
+  const state = SERVER_STATES.has(row.state) ? row.state : null;
+  return { id: row.id, accountId: row.accountId, origin: row.origin, installationId: row.installationId, serverIp: row.serverIp, region: row.region, nickname: readNickname(row.nickname), version: row.version, remoteUser, connectedAt: row.connectedAt, lastCheckedAt: row.lastCheckedAt, status: row.status, state, stateCheckedAt: state ? row.stateCheckedAt ?? null : null, uptime: row.uptime ?? null };
 }
 
 function resultData(response) {
@@ -195,7 +211,7 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
     const id = information.installationId ?? information.serverId;
     if (typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id) || typeof information.version !== "string") throw new Error("Update this Panelavo server before connecting it to your account.");
     const ip = isPublicIp(information.publicIp) ? information.publicIp : isPublicIp(who.serverIp) ? who.serverIp : null;
-    return { installationId: id, serverIp: ip, region: ip ? lookupRegion(ip) : null, version: information.version.slice(0, 64), remoteUser: { id: who.id, username: who.username.slice(0, 256), panelRole: who.role.slice(0, 80) } };
+    return { installationId: id, serverIp: ip, region: ip ? lookupRegion(ip) : null, version: information.version.slice(0, 64), nickname: readNickname(information.nickname), uptime: readUptime(information.uptime), remoteUser: { id: who.id, username: who.username.slice(0, 256), panelRole: who.role.slice(0, 80) } };
   }
   async function updateMetadata(account, id, metadata) {
     await store.mutate((state) => {
@@ -204,7 +220,8 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
       if (live.status === "reauthorize") throw new ServerAuthorizationError();
       if (live.version && live.version !== metadata.version) event(state, "installation.version_changed", { accountId: account.id, connectionId: id, installationId: metadata.installationId, fromVersion: live.version, version: metadata.version });
       if (live.serverIp && metadata.serverIp && live.serverIp !== metadata.serverIp) event(state, "server.address_changed", { accountId: account.id, connectionId: id, installationId: metadata.installationId, fromIp: live.serverIp, toIp: metadata.serverIp });
-      Object.assign(live, metadata, { lastCheckedAt: new Date().toISOString(), status: "active" });
+      const at = new Date().toISOString();
+      Object.assign(live, metadata, { lastCheckedAt: at, status: "active", state: "online", stateCheckedAt: at });
       const legacy = state.installations.find((item) => item.id === metadata.installationId);
       if (legacy) Object.assign(legacy, { serverIp: metadata.serverIp, region: metadata.region });
     });
@@ -261,7 +278,7 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
         if (!previous && state.connections.filter((item) => item.accountId === account.id && item.status !== "disconnected").length >= 50) throw new Error("Disconnect an unused server before adding another.");
         replacedGrant = previous?.encryptedCredentials ? openCredentials(previous.encryptedCredentials, secret) : null;
         const at = new Date().toISOString();
-        const next = { id: previous?.id ?? randomUUID(), accountId: account.id, origin: pending.origin, ...metadata, administrationConsent: pending.requestAdministration === true, encryptedCredentials: sealCredentials(grant, secret), connectedAt: previous?.connectedAt ?? at, lastCheckedAt: at, status: "active" };
+        const next = { id: previous?.id ?? randomUUID(), accountId: account.id, origin: pending.origin, ...metadata, administrationConsent: pending.requestAdministration === true, encryptedCredentials: sealCredentials(grant, secret), connectedAt: previous?.connectedAt ?? at, lastCheckedAt: at, status: "active", state: "online", stateCheckedAt: at };
         if (previous) Object.assign(previous, next); else state.connections.push(next);
         event(state, "installation.registered", { accountId: account.id, connectionId: next.id, installationId: metadata.installationId, version: metadata.version });
         const legacy = state.installations.find((item) => item.id === metadata.installationId);
@@ -275,21 +292,61 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
     if (replacedGrant) await remote.revoke(pending.origin, { client_id: replacedGrant.clientId, token: replacedGrant.refreshToken, token_type_hint: "refresh_token" });
     redirect(res, `/servers/${row.id}`);
   }
-  // What the server pages show: a live answer, never the stored authorization status.
-  async function status(res, account, id) {
-    const row = findOwned(account.id, id);
-    let state = row.status === "active" ? await serverState(row.origin) : row.status;
-    if (state === "online" && !(Date.now() - Date.parse(row.lastCheckedAt) < 10 * 60_000)) {
-      const refresh = withClient(account, id, async (client) => updateMetadata(account, id, await identity(client)))
-        .catch((error) => { if (error instanceof ServerAuthorizationError) state = "reauthorize"; });
-      let timer;
-      await Promise.race([refresh, new Promise((resolve) => { timer = setTimeout(resolve, 12_000); })]);
-      clearTimeout(timer);
-    }
-    const current = findOwned(account.id, id);
+  // What the server pages show: the state from the last sync, never a live ping.
+  function status(res, account, id) {
+    const row = publicConnection(findOwned(account.id, id));
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-    res.end(JSON.stringify({ state, version: current.version ?? null, lastCheckedAt: current.lastCheckedAt ?? null }));
+    res.end(JSON.stringify({ state: row.status === "active" ? row.state : row.status, stateCheckedAt: row.stateCheckedAt, version: row.version ?? null, lastCheckedAt: row.lastCheckedAt ?? null }));
   }
+  async function recordState(row, state) {
+    await store.mutate((value) => {
+      const live = value.connections.find((item) => item.id === row.id && item.accountId === row.accountId);
+      if (!live || live.status !== "active") return;
+      live.state = state;
+      live.stateCheckedAt = new Date().toISOString();
+    });
+  }
+  // One server: read its identity, nickname and own uptime record; when that
+  // fails, tell offline, a stopped panel and a certificate problem apart.
+  async function syncConnection(row) {
+    try {
+      await withClient({ id: row.accountId }, row.id, async (client) => updateMetadata({ id: row.accountId }, row.id, await identity(client)));
+      return "online";
+    } catch (error) {
+      if (error instanceof ServerAuthorizationError) return "reauthorize";
+      const state = await serverState(row.origin);
+      // The panel answers its health check but not this account: keep it visible as a panel problem.
+      const stored = state === "online" ? "panel_down" : state;
+      await recordState(row, stored).catch(() => undefined);
+      return stored;
+    }
+  }
+  // Every active connection, a few at a time. Runs every ten minutes from start.mjs.
+  let syncing = null;
+  function syncAll({ concurrency = 4 } = {}) {
+    if (syncing) return syncing;
+    syncing = (async () => {
+      const rows = store.snapshot().connections.filter((item) => item.status === "active" && item.encryptedCredentials);
+      const results = {};
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(concurrency, rows.length) }, async () => {
+        while (next < rows.length) {
+          const row = rows[next++];
+          results[row.id] = await syncConnection(row).catch(() => "error");
+        }
+      }));
+      return results;
+    })().finally(() => { syncing = null; });
+    return syncing;
+  }
+  let timer = null;
+  function startSync({ intervalMs = SYNC_INTERVAL_MS, firstDelayMs = 15_000 } = {}) {
+    if (timer) return;
+    const run = () => void syncAll().catch((error) => console.error("Server sync failed:", error?.message ?? error));
+    timer = setTimeout(function tick() { run(); timer = setTimeout(tick, intervalMs); timer.unref?.(); }, firstDelayMs);
+    timer.unref?.();
+  }
+  function stopSync() { clearTimeout(timer); timer = null; }
   async function workspace(req, res, url, account, csrf, id, suffix, authAccount) {
     let connection = findOwned(account.id, id);
     const model = { account, connection: publicConnection(connection), csrf };
@@ -319,6 +376,7 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
     try {
       if (connection.status === "active") {
         model.state = await serverState(connection.origin);
+        if (model.state !== "online") await recordState(connection, model.state).catch(() => undefined);
         if (model.state !== "online") throw Object.assign(new Error({
           offline: "This server is offline or cannot be reached. Check it at your hosting provider, then reload this page.",
           panel_down: "The server answers, but its Panelavo panel does not. Restart the panel on the server, then reload this page.",
@@ -368,6 +426,7 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
   }
   return {
     setAccountSshController(controller) { accountSsh = controller; },
+    syncAll, startSync, stopSync,
     withAccountClient: (accountId, id, work, elicit) => withClient({ id: accountId }, id, work, elicit),
     async handle(req, res, url, account, csrf, authAccount) {
       if (!url.pathname.startsWith("/servers/")) return false;
@@ -379,7 +438,7 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
           const match = url.pathname.match(/^\/servers\/([0-9a-f-]{36})(\/status|\/reconnect|\/action|\/disconnect|\/sites\/restart|\/ssh\/(?:request|revoke|run))?$/i);
           if (!match) return false;
           if (req.method === "GET" && match[2] === "/status") {
-            try { await status(res, account, match[1]); }
+            try { status(res, account, match[1]); }
             catch (error) { json(res, error.status ?? 502, "unavailable"); }
           } else if (req.method === "POST" && match[2] === "/reconnect") await begin(req, res, account, csrf, match[1]);
           else await workspace(req, res, url, account, csrf, match[1], match[2] ?? "", authAccount);

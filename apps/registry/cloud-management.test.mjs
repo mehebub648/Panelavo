@@ -48,7 +48,7 @@ function fakeClient(calls = []) {
     async callTool({ name }) {
       calls.push(name);
       if (name === "panelavo_whoami") return toolResult({ id: "local-user-id", username: "local-user", role: "admin" });
-      if (name === "panelavo_get_installation_identity") return toolResult({ installationId: INSTALLATION_ID, version: "1.2.3", publicIp: "8.8.8.8" });
+      if (name === "panelavo_get_installation_identity") return toolResult({ installationId: INSTALLATION_ID, version: "1.2.3", publicIp: "8.8.8.8", nickname: " Server 2 ", uptime: { upSince: 1, recordedSince: 1, percent: { day: 100, week: 99.9, month: 99.5 }, outages: [{ from: 5, to: 9 }, { from: "x" }] } });
       if (name === "panelavo_list_sites") return toolResult({ sites: [{ domain: "example.com" }] });
       throw new Error(`Unexpected tool ${name}`);
     },
@@ -471,30 +471,40 @@ test("server overview reads live panel data, deep-links websites and restarts on
   assert.equal(other.status, 404);
 });
 
-test("server status comes from the server, refreshes an old version and stays private to its account", async () => {
+test("server state comes from the ten-minute sync, never from a page view, and stays private to its account", async () => {
   const { manager, remote, store } = await fixture();
   await begin(manager);
   const id = "323e4567-e89b-42d3-a456-426614174000";
   const row = { id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, serverIp: "8.8.8.8", version: "0.1.209", status: "active", remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" }, lastCheckedAt: "2026-11-25T14:33:31.750Z", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 600_000 }, SECRET) };
   await store.mutate((state) => state.connections.push(row));
   let state = "offline";
-  remote.probe = async () => state;
+  let probes = 0;
+  remote.probe = async () => { probes += 1; return state; };
   const read = async (path = "/status", account = ALICE) => { const res = response(); await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/${id}${path}`), account, "csrf"); return res; };
 
-  assert.deepEqual(JSON.parse((await read()).body), { state: "offline", version: "0.1.209", lastCheckedAt: row.lastCheckedAt });
-  assert.equal(remote.calls.withClient.length, 0, "an offline server is not contacted again");
-  const page = await read("");
-  assert.equal(page.status, 502);
-  assert.match(page.body, /offline or cannot be reached/);
-  assert.match(page.body, />Offline</);
+  assert.deepEqual(JSON.parse((await read()).body), { state: null, stateCheckedAt: null, version: "0.1.209", lastCheckedAt: row.lastCheckedAt });
+  assert.equal(probes + remote.calls.withClient.length, 0, "reading the status contacts nobody");
   assert.equal((await read("/status", BOB)).status, 404);
 
+  // The server cannot be reached: the sync records why, from a health check.
+  const realWithClient = remote.withClient;
+  remote.withClient = async () => { throw new Error("connect ECONNREFUSED"); };
+  assert.deepEqual(await manager.syncAll(), { [id]: "offline" });
+  const offline = JSON.parse((await read()).body);
+  assert.equal(offline.state, "offline");
+  assert.ok(offline.stateCheckedAt);
+
+  // Back online: the sync reads the server's own nickname and uptime record.
+  remote.withClient = realWithClient;
   state = "online";
-  const next = await fixtureClock(() => read());
-  const result = JSON.parse(next.body);
-  assert.equal(result.state, "online");
-  assert.notEqual(result.version, "0.1.209");
-  assert.ok(Date.parse(result.lastCheckedAt) > Date.parse(row.lastCheckedAt));
+  assert.deepEqual(await manager.syncAll(), { [id]: "online" });
+  const synced = store.snapshot().connections.find((item) => item.id === id);
+  assert.equal(synced.state, "online");
+  assert.equal(synced.nickname, "Server 2");
+  assert.equal(synced.uptime.percent.month, 99.5);
+  assert.notEqual(synced.version, "0.1.209");
+  assert.ok(Date.parse(synced.lastCheckedAt) > Date.parse(row.lastCheckedAt));
+  assert.equal(JSON.parse((await read()).body).state, "online");
 });
 
 // Moves past the 20 seconds during which a check is shared.

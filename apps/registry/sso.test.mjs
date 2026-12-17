@@ -239,7 +239,7 @@ test("server-list endpoint is bearer-only, account-scoped and returns metadata w
     serverIp: "203.0.113.8",
     region: "Test Region",
     remoteUser: { id: "second-local-user", username: "bob", panelRole: "user" },
-    label: "Second server",
+    nickname: "Second server",
   };
   await fx.store.mutate((state) => state.connections.push(otherConnection, second, { ...second, id: "823e4567-e89b-42d3-a456-426614174000", status: "disconnected" }));
   const issued = await issue(fx, { scope: SERVER_LIST_SCOPE });
@@ -269,56 +269,17 @@ test("server-list endpoint is bearer-only, account-scoped and returns metadata w
   assert.equal(res.headers["cache-control"], "no-store");
 });
 
-test("label-write scope edits only same-account connection labels and old read grants remain read-only", async () => {
+test("server labels are retired: the label endpoint changes nothing, even with the old label scope", async () => {
   const fx = await fixture();
-  const otherConnection = { ...fx.connection, id: SECOND_CONNECTION_ID, accountId: OTHER_ACCOUNT_ID, origin: "https://other.example", encryptedCredentials: "other-secret" };
-  await fx.store.mutate((state) => state.connections.push(otherConnection));
-  const exchange = async (scope) => {
-    const issued = await issue(fx, { scope });
-    const res = await token(fx.provider, { grant_type: "authorization_code", code: issued.callback.searchParams.get("code"), redirect_uri: REDIRECT, client_id: CLIENT, code_verifier: VERIFIER });
-    return JSON.parse(res.body).panelavo_server_list_token;
-  };
-
-  const readOnly = await exchange(SERVER_LIST_SCOPE);
-  let res = await serverLabel(fx.provider, readOnly, CONNECTION_ID, "Denied");
-  assert.equal(res.status, 403);
-  assert.equal(JSON.parse(res.body).error, "insufficient_scope");
-  assert.equal(fx.store.snapshot().connections[0].label, undefined);
-
-  const writable = await exchange(SERVER_LABEL_SCOPE);
-  assert.equal(fx.store.snapshot().serverListGrants.find((grant) => grant.tokenHash === createHash("sha256").update(writable).digest("hex")).canEditLabels, true);
-  res = await serverLabel(fx.provider, writable, CONNECTION_ID, "  Server1  ");
-  assert.equal(res.status, 200);
-  assert.deepEqual(JSON.parse(res.body), { label: "Server1" });
-  assert.equal(fx.store.snapshot().connections[0].label, "Server1");
-  assert.equal(fx.store.snapshot().events.at(-1).type, "server.label_changed");
-
-  res = await serverLabel(fx.provider, writable, SECOND_CONNECTION_ID, "Foreign");
-  assert.equal(res.status, 404);
-  assert.equal(fx.store.snapshot().connections.find((item) => item.id === SECOND_CONNECTION_ID).label, undefined);
-  res = await serverLabel(fx.provider, writable, CONNECTION_ID, "x".repeat(81));
-  assert.equal(res.status, 400);
-  assert.equal(fx.store.snapshot().connections[0].label, "Server1");
-  res = await serverLabel(fx.provider, writable, CONNECTION_ID, "   ");
-  assert.equal(res.status, 200);
-  assert.deepEqual(JSON.parse(res.body), { label: null });
-  assert.equal("label" in fx.store.snapshot().connections[0], false);
-});
-
-test("label-write endpoint rejects expired or revoked server-list grants", async () => {
-  for (const mutation of [
-    (state) => { state.serverListGrants[0].expiresAt = Date.now() - 1; },
-    (state) => { state.connections[0].status = "disconnected"; state.connections[0].encryptedCredentials = null; },
-  ]) {
-    const fx = await fixture();
-    const issued = await issue(fx, { scope: SERVER_LABEL_SCOPE });
-    const exchange = await token(fx.provider, { grant_type: "authorization_code", code: issued.callback.searchParams.get("code"), redirect_uri: REDIRECT, client_id: CLIENT, code_verifier: VERIFIER });
-    const bearer = JSON.parse(exchange.body).panelavo_server_list_token;
-    await fx.store.mutate(mutation);
-    const res = await serverLabel(fx.provider, bearer, CONNECTION_ID, "Denied");
-    assert.equal(res.status, 401);
-    assert.equal(fx.store.snapshot().connections[0].label, undefined);
+  const issued = await issue(fx, { scope: SERVER_LABEL_SCOPE });
+  const exchange = await token(fx.provider, { grant_type: "authorization_code", code: issued.callback.searchParams.get("code"), redirect_uri: REDIRECT, client_id: CLIENT, code_verifier: VERIFIER });
+  const bearer = JSON.parse(exchange.body).panelavo_server_list_token;
+  for (const credential of [bearer, null]) {
+    const res = await serverLabel(fx.provider, credential, CONNECTION_ID, "Server1");
+    assert.equal(res.status, 410);
+    assert.equal(JSON.parse(res.body).error, "labels_retired");
   }
+  assert.equal("label" in fx.store.snapshot().connections[0], false);
 });
 
 test("server-list endpoint revokes on expiry, account session change, or source connection change", async () => {

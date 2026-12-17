@@ -32,7 +32,7 @@ function fixture({ nativeConfirmation = false, nativeFailure = false, accessPoli
       { id: OTHER, username: "other", displayName: "Other", sessionVersion: 0 },
     ],
     connections: [
-      { id: SERVER, accountId: ACCOUNT, status: "active", encryptedCredentials: "encrypted", serverIp: "91.108.104.57", region: "Mumbai", label: "Main", origin: "https://first.example", remoteUser: { id: "local-1", username: "mukut", panelRole: "admin" } },
+      { id: SERVER, accountId: ACCOUNT, status: "active", encryptedCredentials: "encrypted", serverIp: "91.108.104.57", region: "Mumbai", nickname: "Main", origin: "https://first.example", remoteUser: { id: "local-1", username: "mukut", panelRole: "admin" } },
       { id: OTHER_SERVER, accountId: OTHER, status: "active", encryptedCredentials: "encrypted", serverIp: "203.0.113.9", region: "Other", origin: "https://other.example", remoteUser: { id: "local-other", username: "other-local", panelRole: "admin" } },
     ],
   };
@@ -124,7 +124,7 @@ test("SDK client lists dynamic own servers with live local identities and permis
   let result = await connected.client.callTool({ name: "panelavo_connected_servers", arguments: {} });
   assert.equal(result.structuredContent.servers.length, 1);
   assert.deepEqual(result.structuredContent.servers[0], {
-    serverId: SERVER, serverIp: "91.108.104.57", label: "Main", region: "Mumbai", origin: "https://first.example", localUsername: "mukut", status: "active", available: true,
+    serverId: SERVER, serverIp: "91.108.104.57", nickname: "Main", region: "Mumbai", origin: "https://first.example", localUsername: "mukut", status: "active", available: true,
     identity: { id: "local-1", username: "mukut", role: "Admin", capabilities: { readWebsites: true, manageWebsites: true, createWebsites: false, hostWebsiteRepairs: false } },
   });
   fx.state.connections.push({ id: LATER_SERVER, accountId: ACCOUNT, status: "active", encryptedCredentials: "encrypted", serverIp: "187.124.29.68", region: "Frankfurt", origin: "https://later.example", remoteUser: { id: "local-later", username: "mukut", panelRole: "admin" } });

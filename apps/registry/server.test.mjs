@@ -471,20 +471,19 @@ test("finished views load shared styles and protect dashboard forms with CSRF", 
   assert.match(dashboard, new RegExp(`href="https://panel\\.example/api/auth/panelavo/start\\?connection=${connectionId}" target="_blank" rel="noopener noreferrer"`));
   assert.match(dashboard, /Open in panel/);
   assert.match(dashboard, /Cloud SSH &amp; history/);
-  const labeledDashboard = renderDashboard({ account, csrf, connections: [{ id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", label: '<script>alert("x")</script>', status: "active" }] });
+  const labeledDashboard = renderDashboard({ account, csrf, connections: [{ id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", nickname: '<script>alert("x")</script>', status: "active" }] });
   const labeledDashboardDocument = new JSDOM(labeledDashboard).window.document;
-  assert.equal(labeledDashboardDocument.querySelector(".server-identity h2")?.textContent, "203.0.113.10");
-  assert.equal(labeledDashboardDocument.querySelector(".server-label")?.textContent, '<script>alert("x")</script>');
+  assert.equal(labeledDashboardDocument.querySelector(".server-identity h2")?.textContent, '<script>alert("x")</script>');
+  assert.equal(labeledDashboardDocument.querySelector(".server-label")?.textContent, "203.0.113.10");
   assert.doesNotMatch(labeledDashboard, /<script>alert/);
-  assert.match(labeledDashboard, new RegExp(`action="/servers/${connectionId}/label"`));
-  assert.match(labeledDashboard, /aria-label="Edit server label"/);
+  assert.doesNotMatch(labeledDashboard, /\/label"|Edit server label/, "names are set on the server, not here");
   const switcher = renderSwitchServer({
     account,
     csrf,
     currentOrigin: "https://panel.example",
-    connections: [{ id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", region: "Dhaka, Bangladesh", label: "Edge", status: "active", remoteUser: { username: "member" } }],
+    connections: [{ id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", region: "Dhaka, Bangladesh", nickname: "Edge", status: "active", remoteUser: { username: "member" } }],
   });
-  assert.match(switcher, /203\.0\.113\.10 \(Edge\)/);
+  assert.match(switcher, /<h2>Edge<\/h2><span class="server-label">203\.0\.113\.10<\/span>/);
   assert.match(switcher, /Dhaka, Bangladesh/);
   assert.match(switcher, /Local account<\/dt><dd>member/);
   assert.match(switcher, /current/);
@@ -499,7 +498,7 @@ test("finished views load shared styles and protect dashboard forms with CSRF", 
   const workspace = renderFullServerWorkspace({
     account,
     csrf,
-    connection: { id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", label: "Edge", status: "active" },
+    connection: { id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", nickname: "Edge", status: "active" },
     ssh: {
       available: true,
       sites: [{ domain: "example.com" }],
@@ -509,9 +508,9 @@ test("finished views load shared styles and protect dashboard forms with CSRF", 
   assert.match(workspace, /Renew approval link/);
   assert.match(workspace, /action="\/servers\/123e4567-e89b-42d3-a456-426614174000\/ssh\/request"/);
   assert.match(workspace, /name="domain" value="example\.com"/);
-  assert.match(workspace, /203\.0\.113\.10 \(Edge\)/);
-  assert.match(workspace, new RegExp(`action="/servers/${connectionId}/label"`));
-  const ownerMetadata = renderOwner({ account: { ...account, role: "owner" }, csrf, accounts: [], connections: [], installations: [{ id: connectionId, serverIp: "203.0.113.10", label: "<Owner>", status: "active" }], legacyClients: [] });
+  assert.match(workspace, /<h1>Edge<\/h1>/);
+  assert.doesNotMatch(workspace, /\/label"/);
+  const ownerMetadata = renderOwner({ account: { ...account, role: "owner" }, csrf, accounts: [], connections: [], installations: [{ id: connectionId, serverIp: "203.0.113.10", nickname: "<Owner>", status: "active" }], legacyClients: [] });
   const ownerMetadataDocument = new JSDOM(ownerMetadata).window.document;
   assert.equal(ownerMetadataDocument.querySelector("tbody strong")?.textContent, "203.0.113.10");
   assert.equal(ownerMetadataDocument.querySelector("tbody strong + span")?.textContent, "<Owner>");
@@ -549,7 +548,7 @@ test("finished views load shared styles and protect dashboard forms with CSRF", 
   assert.doesNotMatch(approval, /<script>alert/);
 });
 
-test("server labels are optional account-owned metadata with CSRF and validation", async (t) => {
+test("server names are the servers' own nicknames: Cloud labels cannot be set and stay private", async (t) => {
   const fixture = await start();
   t.after(() => new Promise((resolve) => fixture.server.close(resolve)));
   const ownId = "123e4567-e89b-42d3-a456-426614174000";
@@ -558,8 +557,8 @@ test("server labels are optional account-owned metadata with CSRF and validation
   await fixture.store.mutate((state) => {
     state.accounts.push({ id: otherAccountId, username: "other", displayName: "Other", passwordHash: fixture.passwordHash, role: "member", sessionVersion: 0, createdAt: nowForTest() });
     state.connections.push(
-      { id: ownId, accountId: state.accounts[0].id, origin: "https://own.example", installationId: ownId, serverIp: "203.0.113.10", status: "active" },
-      { id: otherId, accountId: otherAccountId, origin: "https://other.example", installationId: otherId, serverIp: "203.0.113.11", label: "Private label", status: "active" },
+      { id: ownId, accountId: state.accounts[0].id, origin: "https://own.example", installationId: ownId, serverIp: "203.0.113.10", nickname: "Server 1", status: "active" },
+      { id: otherId, accountId: otherAccountId, origin: "https://other.example", installationId: otherId, serverIp: "203.0.113.11", nickname: "Private name", status: "active" },
     );
   });
 
@@ -567,39 +566,19 @@ test("server labels are optional account-owned metadata with CSRF and validation
   const cookie = response.headers.get("set-cookie").split(";", 1)[0];
   response = await request(fixture.base, "/servers", { headers: { cookie } });
   const csrf = (await response.json()).csrf;
-  const postLabel = (id, values) => request(fixture.base, `/servers/${id}/label`, {
+  response = await request(fixture.base, `/servers/${ownId}/label`, {
     method: "POST",
     headers: { cookie, origin: "https://panelavo.cloud", "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(values),
+    body: new URLSearchParams({ csrf, label: "Renamed" }),
   });
-
-  response = await postLabel(ownId, { csrf: "wrong", label: "Server1" });
-  assert.equal(response.status, 403);
-  response = await postLabel(ownId, { csrf, label: "  Server1  ", returnTo: "/switch-server" });
-  assert.equal(response.status, 303);
-  assert.equal(response.headers.get("location"), "/servers");
-  assert.equal(fixture.store.snapshot().connections.find((item) => item.id === ownId).label, "Server1");
-  assert.equal(fixture.store.snapshot().events.at(-1).type, "server.label_changed");
-
-  response = await postLabel(ownId, { csrf, label: "x".repeat(81) });
-  assert.equal(response.status, 400);
-  assert.equal(fixture.store.snapshot().connections.find((item) => item.id === ownId).label, "Server1");
-  response = await postLabel(otherId, { csrf, label: "Owner cannot edit this" });
-  assert.equal(response.status, 404);
-  assert.equal(fixture.store.snapshot().connections.find((item) => item.id === otherId).label, "Private label");
+  assert.notEqual(response.status, 303);
+  assert.equal("label" in fixture.store.snapshot().connections.find((item) => item.id === ownId), false);
 
   response = await request(fixture.base, "/admin", { headers: { cookie } });
   const owner = await response.json();
-  assert.equal(owner.installations.find((item) => item.id === ownId)?.label, "Server1");
-  assert.equal(owner.installations.find((item) => item.id === otherId)?.label ?? null, null, "owner metadata does not expose another account's personal label");
-  assert.equal(owner.connections.find((item) => item.id === otherId)?.label ?? null, null);
-
-  response = await postLabel(ownId, { csrf, label: "", returnTo: `/servers/${ownId}` });
-  assert.equal(response.status, 303);
-  assert.equal(response.headers.get("location"), `/servers/${ownId}`);
-  assert.equal("label" in fixture.store.snapshot().connections.find((item) => item.id === ownId), false);
-  const persisted = JSON.parse(await readFile(fixture.dataPath, "utf8"));
-  assert.equal("label" in persisted.connections.find((item) => item.id === ownId), false);
+  assert.equal(owner.installations.find((item) => item.id === ownId)?.nickname, "Server 1");
+  assert.equal(owner.installations.find((item) => item.id === otherId)?.nickname ?? null, null, "owner metadata does not expose another account's server names");
+  assert.equal(owner.connections.find((item) => item.id === otherId)?.nickname ?? null, null);
 });
 
 test("app policy forms require CSRF and can change only the signed-in account's servers", async (t) => {
@@ -1233,7 +1212,7 @@ test("dashboard and activity isolate accounts and filter before pagination", asy
   const server = "123e4567-e89b-42d3-a456-426614174001";
   await fx.store.mutate(state => {
     const accountId = state.accounts[0].id;
-    state.connections.push({ id: server, accountId, label: "Staging", status: "disconnected" });
+    state.connections.push({ id: server, accountId, nickname: "Staging", status: "disconnected" });
     const at = "2026-01-01T02:00:00.000Z";
     state.events.push(
       { accountId, type: "site.restarted", connectionId: server, domain: "first.example", at },

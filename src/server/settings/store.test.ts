@@ -62,13 +62,13 @@ describe("panel settings defaults", () => {
     });
   });
 
-  it("uses the Cloud label and location until an operator sets their own", async () => {
+  it("uses Cloud's location until an operator sets one, and never its retired label", async () => {
     await recordCloudServerIdentity({
       label: "Server 2",
       region: "Mumbai, Maharashtra, India",
     });
     expect(serverDisplayIdentity(await getServerProfile())).toEqual({
-      nickname: "Server 2",
+      nickname: "",
       location: "Mumbai, Maharashtra, India",
       locationEstimated: true,
     });

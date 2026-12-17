@@ -215,7 +215,7 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
     return objectResult({ id: `panelavo-account:${row.id}`, name: row.displayName || row.username, nickname: row.username });
   });
   server.registerTool("panelavo_connected_servers", {
-    title: "List my Panelavo servers", description: "Start here. List every server connected to this Panelavo account with IP, personal label, region, exact serverId and its live local account permissions. Renewed SSH consent also lists safe authorized Unix account identities for use with panelavo_ssh_command. Newly connected servers appear automatically; unavailable servers remain visible.",
+    title: "List my Panelavo servers", description: "Start here. List every server connected to this Panelavo account with IP, nickname (set in the server's own panel), region, exact serverId and its live local account permissions. Renewed SSH consent also lists safe authorized Unix account identities for use with panelavo_ssh_command. Newly connected servers appear automatically; unavailable servers remain visible.",
     inputSchema: z.object({}).strict(), annotations: readHints,
   }, async () => {
     account();
@@ -225,7 +225,7 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
     await Promise.all(Array.from({ length: Math.min(3, rows.length) }, async () => {
       while (cursor < rows.length) {
         const index = cursor++, row = rows[index], safe = sanitizeConnection(row);
-        const base = { serverId: row.id, serverIp: safe.serverIp, label: safe.label, region: safe.region, origin: safe.origin, localUsername: safe.remoteUser?.username ?? null, status: safe.status };
+        const base = { serverId: row.id, serverIp: safe.serverIp, nickname: safe.nickname, region: safe.region, origin: safe.origin, localUsername: safe.remoteUser?.username ?? null, status: safe.status };
         try {
           const current = await withClient(row.id, async (client) => identity(await client.callTool({ name: "panelavo_whoami", arguments: {} }), row.remoteUser?.id));
           let sshAccounts;
@@ -250,9 +250,9 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
   const siteSchema = z.object({ id: z.string().nullable(), domain: z.string(), label: z.string().nullable(), aliases: z.array(z.string()) }).strict();
   server.registerTool("panelavo_list_websites", {
     title: "List websites across my servers",
-    description: "List websites directly across all connected servers, or one exact serverId. Returns IP, label, region, linked local user, per-server website counts and accessible domains. Unavailable, blocked or approval-required servers are reported separately. No action-catalog discovery is needed.",
+    description: "List websites directly across all connected servers, or one exact serverId. Returns IP, nickname, region, linked local user, per-server website counts and accessible domains. Unavailable, blocked or approval-required servers are reported separately. No action-catalog discovery is needed.",
     inputSchema: z.object({ serverId: z.string().uuid().optional(), offset: z.number().int().min(0).max(100_000).default(0), limit: z.number().int().min(1).max(100).default(100) }).strict(),
-    outputSchema: z.object({ servers: z.array(z.object({ serverId: z.string(), serverIp: z.string().nullable(), label: z.string().nullable(), region: z.string().nullable(), localUsername: z.string().nullable(), status: z.enum(["available", "blocked", "unavailable", "approval_required"]), websites: z.array(siteSchema), totalWebsites: z.number().int().nonnegative(), message: z.string().optional(), approvalUrl: z.string().optional(), reason: z.literal("server_authorization_required").optional(), reconnectUrl: z.string().optional() }).strict()), totalWebsites: z.number().int().nonnegative(), offset: z.number().int(), limit: z.number().int(), nextOffset: z.number().int().nullable() }).strict(),
+    outputSchema: z.object({ servers: z.array(z.object({ serverId: z.string(), serverIp: z.string().nullable(), nickname: z.string().nullable(), region: z.string().nullable(), localUsername: z.string().nullable(), status: z.enum(["available", "blocked", "unavailable", "approval_required"]), websites: z.array(siteSchema), totalWebsites: z.number().int().nonnegative(), message: z.string().optional(), approvalUrl: z.string().optional(), reason: z.literal("server_authorization_required").optional(), reconnectUrl: z.string().optional() }).strict()), totalWebsites: z.number().int().nonnegative(), offset: z.number().int(), limit: z.number().int(), nextOffset: z.number().int().nullable() }).strict(),
     annotations: readHints,
   }, async ({ serverId, offset, limit }, context) => {
     account();
@@ -263,7 +263,7 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
     await Promise.all(Array.from({ length: Math.min(3, rows.length) }, async () => {
       while (cursor < rows.length) {
         const index = cursor++, row = rows[index], safe = sanitizeConnection(row);
-        const base = { serverId: row.id, serverIp: safe.serverIp ?? null, label: safe.label ?? null, region: safe.region ?? null, localUsername: safe.remoteUser?.username ?? null, websites: [], totalWebsites: 0 };
+        const base = { serverId: row.id, serverIp: safe.serverIp ?? null, nickname: safe.nickname ?? null, region: safe.region ?? null, localUsername: safe.remoteUser?.username ?? null, websites: [], totalWebsites: 0 };
         try {
           const permission = await authorize(row.id, "panelavo_list_sites", {}, context, true);
           if (permission.authorized === false) { results[index] = { ...base, status: "approval_required", message: "Approve this exact read in Panelavo Cloud, then retry.", ...(permission.approvalUrl ? { approvalUrl: permission.approvalUrl } : {}) }; continue; }

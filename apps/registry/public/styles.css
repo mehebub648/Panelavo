@@ -1397,67 +1397,6 @@ footer {
   gap: 7px;
   flex-wrap: wrap;
 }
-.server-label-editor {
-  position: relative;
-  flex: none;
-}
-.server-label-editor > summary {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--muted);
-  cursor: pointer;
-  list-style: none;
-}
-.server-label-editor > summary::-webkit-details-marker {
-  display: none;
-}
-.server-label-editor > summary:hover {
-  color: var(--panel-700);
-  background: var(--panel-50);
-}
-.server-label-editor > summary .icon {
-  width: 14px;
-  height: 14px;
-}
-.server-label-editor form {
-  position: absolute;
-  left: 0;
-  z-index: 5;
-  width: min(340px, calc(100vw - 48px));
-  margin-top: 7px;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: #fff;
-  box-shadow: var(--shadow);
-}
-.server-label-editor form label {
-  display: block;
-  margin-bottom: 7px;
-  color: #475569;
-  font-size: 12px;
-  font-weight: 750;
-}
-.server-label-editor form > div {
-  display: flex;
-  gap: 7px;
-}
-.server-label-editor form input[type="text"] {
-  min-width: 0;
-  flex: 1;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  padding: 9px 10px;
-}
-.server-label-editor form p {
-  margin: 7px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-}
 .server-facts {
   display: grid;
   grid-template-columns: 1.4fr 0.7fr 1fr 0.8fr;
@@ -2026,7 +1965,6 @@ body.full-panel-main { padding: 0; }
 .full-panel-shell { width: 100%; margin: 0 auto; }
 .full-panel-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 12px; }
 .full-panel-toolbar h1 { font-size: 22px; margin: 6px 0 2px; }
-.full-panel-toolbar .server-label-editor form { left: 0; }
 .full-panel-toolbar p { color: var(--muted, #64748b); font-size: 12px; line-height: 1.6; margin: 0; }
 .full-panel-frame { display: block; width: 100%; height: calc(100dvh - 242px); min-height: 600px; border: 1px solid var(--line, #e2e8f0); border-radius: 16px; background: #fff; }
 @media (max-width: 700px) { .full-panel-main { padding: 14px 10px; } .full-panel-toolbar { align-items: flex-start; gap: 12px; } .full-panel-toolbar .server-actions { flex-direction: column; gap: 6px; } .full-panel-frame { min-height: 680px; border-radius: 10px; } }
@@ -2768,29 +2706,14 @@ html:has(#mobile-menu[open]) { overflow: hidden; }
   background: #f8fafc;
 }
 
-.app-body .server-label-editor > summary {
-  border-color: transparent;
-  background: transparent;
-}
-
-.app-body .server-label-editor > summary:hover,
-.app-body .server-label-editor[open] > summary {
-  border-color: var(--panel-200);
-  background: var(--panel-50);
-}
-
+/* The server IP beside its nickname. */
 .server-label {
   display: inline-flex;
   align-items: center;
   max-width: 100%;
-  min-height: 22px;
-  padding: 3px 8px;
-  border: 1px solid var(--panel-200);
-  border-radius: 999px;
-  color: var(--panel-700);
-  background: var(--panel-50);
+  color: var(--muted);
   font-size: 13px;
-  font-weight: 750;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
@@ -3028,18 +2951,6 @@ html:has(#mobile-menu[open]) { overflow: hidden; }
 
   .server-name-row {
     position: relative;
-  }
-
-  .server-label-editor {
-    position: static;
-  }
-
-  .server-label-editor form {
-    top: 100%;
-    right: auto;
-    left: 0;
-    width: min(340px, 100%);
-    max-width: 100%;
   }
 
   .disconnect-details > form {

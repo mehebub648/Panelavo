@@ -8,6 +8,7 @@ export async function register() {
       import("@/server/registration/scheduler"),
       import("@/server/notifications/send"),
     ]);
+    (await import("@/server/monitoring/panel-uptime")).ensurePanelUptimeRecorder();
     backups.ensureBackupScheduler();
     monitoring.ensureMonitoringScheduler();
     gateway.ensureDatabaseGatewayScheduler();

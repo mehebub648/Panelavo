@@ -49,6 +49,8 @@ import { audit, auditContext } from "@/server/security/log";
 import { rateLimit } from "@/server/security/request";
 import { getServerPublicIp } from "@/server/network/server-ip";
 import { getInstallationIdentity } from "@/server/registration/identity";
+import { getPanelUptime } from "@/server/monitoring/panel-uptime";
+import { getServerProfile } from "@/server/settings/store";
 import { issueReportSchema, reportPanelavoIssue } from "@/server/feedback/report";
 import {
   createLinkedServiceForActor,
@@ -700,7 +702,7 @@ export function createPanelavoMcpServer(
     {
       title: "Identify this Panelavo installation",
       description:
-        "Return this server's stable Panelavo installation identity, verified public address, current version, conversational access-policy protocol, and the authenticated account's live basic permissions. This never returns registration codes, reporting tokens, passwords, or website data.",
+        "Return this server's stable Panelavo installation identity, nickname, own uptime record, verified public address, current version, conversational access-policy protocol, and the authenticated account's live basic permissions. This never returns registration codes, reporting tokens, passwords, or website data.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -716,6 +718,8 @@ export function createPanelavoMcpServer(
         {},
         async () => ({
           ...(await getInstallationIdentity()),
+          nickname: (await getServerProfile()).nickname || null,
+          uptime: await getPanelUptime(),
           account: {
             id: actor.user.id,
             displayName: actor.user.displayName ?? actor.user.username,

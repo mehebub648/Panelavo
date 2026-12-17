@@ -10,7 +10,7 @@ import { chmod, mkdir, open, readFile, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isIP } from "node:net";
 import { renderHandoff } from "./views.mjs";
-import { normalizeConnectionLabel } from "./accounts.mjs";
+import { readNickname } from "./accounts.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const BASE64URL_43 = /^[A-Za-z0-9_-]{43}$/;
@@ -135,7 +135,8 @@ function publicServer(connection, includeLabel = false) {
     region: typeof connection.region === "string" ? connection.region : null,
     localUsername: typeof connection.remoteUser?.username === "string" ? connection.remoteUser.username : null,
     status: connection.status === "reauthorize" ? "reauthorize" : "active",
-    ...(includeLabel ? { label: normalizeConnectionLabel(connection.label) ?? null } : {}),
+    // `label` keeps its name for panels that read it; it carries the server's own nickname.
+    ...(includeLabel ? { label: readNickname(connection.nickname) } : {}),
   };
 }
 
@@ -276,35 +277,9 @@ export async function createSsoProvider({ store, origin, keyPath, connectionClie
       if (req.method === "GET" && url.pathname === "/sso/jwks") {
         json(res, 200, { keys: [material.publicJwk] }); return true;
       }
-      const labelMatch = url.pathname.match(/^\/api\/account\/servers\/([0-9a-f-]{36})\/label$/i);
-      if (labelMatch) {
-        if (req.method !== "POST") { json(res, 405, { error: "method_not_allowed" }); return true; }
-        const token = bearerToken(req);
-        if (!token || !SERVER_LIST_TOKEN.test(token)) { json(res, 401, { error: "invalid_token" }); return true; }
-        const initial = serverListContext(store.snapshot(), token);
-        if (!initial) { json(res, 401, { error: "invalid_token" }); return true; }
-        if (initial.grant.canEditLabels !== true) { json(res, 403, { error: "insufficient_scope" }); return true; }
-        let data;
-        try { data = await readJson(req); }
-        catch (error) { json(res, error.status ?? 400, { error: "invalid_request" }); return true; }
-        if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length !== 1 || !("label" in data)) { json(res, 400, { error: "invalid_label" }); return true; }
-        const label = data.label === null ? null : normalizeConnectionLabel(data.label);
-        if (label === undefined) { json(res, 400, { error: "invalid_label" }); return true; }
-        const connectionId = labelMatch[1].toLowerCase();
-        const changed = await store.mutate((state) => {
-          const authorized = serverListContext(state, token);
-          if (!authorized) return { error: "invalid_token" };
-          if (authorized.grant.canEditLabels !== true) return { error: "insufficient_scope" };
-          const connection = state.connections.find((candidate) => candidate.id === connectionId && candidate.accountId === authorized.account.id);
-          if (!connection) return { error: "not_found" };
-          const previous = normalizeConnectionLabel(connection.label) ?? null;
-          if (label === null) delete connection.label;
-          else connection.label = label;
-          if (previous !== label) state.events.push({ id: randomUUID(), type: "server.label_changed", at: new Date().toISOString(), accountId: authorized.account.id, connectionId, installationId: connection.installationId ?? null, fromLabel: previous, label });
-          return { label };
-        });
-        if (changed.error) json(res, changed.error === "invalid_token" ? 401 : changed.error === "insufficient_scope" ? 403 : 404, { error: changed.error });
-        else json(res, 200, changed);
+      // Server labels are retired: a server's name is the nickname set in its own panel.
+      if (/^\/api\/account\/servers\/[0-9a-f-]{36}\/label$/i.test(url.pathname)) {
+        json(res, 410, { error: "labels_retired", error_description: "Set the server's nickname in its own panel." });
         return true;
       }
       if (url.pathname === "/api/account/servers") {
