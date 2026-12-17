@@ -3998,3 +3998,27 @@ form[aria-busy="true"] { opacity: .75; }
     animation: none !important;
   }
 }
+
+.account-page > .alert + *,
+.account-page > .section-card + * {
+  margin-top: 20px;
+}
+.account-step {
+  border-color: #bcd8ea;
+}
+.mfa-steps {
+  display: grid;
+  gap: 12px;
+  margin: 24px 0 0;
+  padding-left: 20px;
+  line-height: 1.55;
+}
+.mfa-steps code {
+  display: block;
+  margin: 6px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}

@@ -1108,3 +1108,58 @@ test("legacy registry files gain account collections without losing client histo
   assert.deepEqual(persisted.appPolicies, []);
   assert.deepEqual(persisted.accountSshAuthorizations, []);
 });
+
+test("adding a server without MFA leads through setup and back to the typed address", async (t) => {
+  const registryViews = await import("./views.mjs");
+  const fixture = await start({ requireRecentAuth: true, views: registryViews });
+  t.after(() => new Promise((resolve) => fixture.server.close(resolve)));
+  const password = "correct horse battery staple";
+  let response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password }) });
+  let cookie = response.headers.get("set-cookie").split(";", 1)[0];
+  const page = async (path) => (await request(fixture.base, path, { headers: { cookie } })).text();
+  const post = async (path, values) => request(fixture.base, path, { method: "POST", headers: { cookie, origin: "https://panelavo.cloud", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...values }) });
+  let html = await page("/servers");
+  let csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
+  assert.match(html, /needs MFA first/);
+
+  const server = "https://panel.example.com";
+  response = await post("/servers/connect", { origin: `${server}/` });
+  const back = `/account?reauth=required&server=${encodeURIComponent(server)}`;
+  assert.equal(response.headers.get("location"), back);
+  html = await page(back);
+  assert.match(html, /Set up MFA to add panel\.example\.com/);
+  assert.doesNotMatch(html, /mfaCode/, "no code is requested before MFA exists");
+  assert.ok(html.indexOf("Set up MFA to add") < html.indexOf("Save profile"), "the next step comes first");
+
+  response = await post("/account/mfa", { operation: "start", currentPassword: password, server });
+  assert.equal(response.headers.get("location"), `/account?mfa=setup&server=${encodeURIComponent(server)}`);
+  html = await page(response.headers.get("location"));
+  const secret = html.match(/<code>([A-Z2-7]+)<\/code>/)[1];
+  const right = totp(secret);
+  response = await post("/account/mfa", { operation: "confirm", currentPassword: password, mfaCode: right === "000000" ? "111111" : "000000", server });
+  html = await response.text();
+  assert.equal(response.status, 401);
+  assert.ok(html.includes(secret), "a mistyped code keeps the same setup key");
+  assert.ok(html.includes(`name="server" value="${server}"`));
+
+  response = await post("/account/mfa", { operation: "confirm", currentPassword: password, mfaCode: totp(secret), server });
+  html = await response.text();
+  assert.equal(response.status, 200);
+  const next = `/servers?server=${encodeURIComponent(server)}`;
+  assert.ok(html.includes(`href="${next}"`));
+  cookie = response.headers.get("set-cookie").split(";", 1)[0];
+  html = await page(next);
+  csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
+  assert.ok(html.includes(`value="${server}"`), "the address is filled in again");
+
+  response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password, mfaCode: totp(secret) }) });
+  assert.equal(response.status, 303);
+
+  html = registryViews.renderAccount({ account: { username: "owner", mfaEnabled: true }, csrf, reauthRequired: true, pendingOrigin: server });
+  assert.match(html, /Confirm it’s you to add panel\.example\.com/);
+  assert.equal(html.match(/action="\/account\/reauthenticate"/g).length, 1);
+  response = await post("/account/reauthenticate", { currentPassword: password, mfaCode: totp(secret), server });
+  assert.equal(response.headers.get("location"), next);
+  response = await post("/account/reauthenticate", { currentPassword: password, mfaCode: totp(secret), server: "javascript:alert(1)" });
+  assert.equal(response.headers.get("location"), "/account?reauth=done", "an unsafe address is ignored");
+});
