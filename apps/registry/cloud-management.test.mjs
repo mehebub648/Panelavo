@@ -514,6 +514,15 @@ test("server state comes from the ten-minute sync, never from a page view, and s
   assert.notEqual(synced.version, "0.1.209");
   assert.ok(Date.parse(synced.lastCheckedAt) > Date.parse(row.lastCheckedAt));
   assert.equal(JSON.parse((await read()).body).state, "online");
+  // The list pages read rows through sanitizeConnection: it must keep what the sync stored.
+  const listed = sanitizeConnection(synced);
+  assert.equal(listed.state, "online");
+  assert.equal(listed.stateCheckedAt, synced.stateCheckedAt);
+  assert.equal(listed.uptime.percent.month, 99.5);
+  assert.equal(sanitizeConnection({ ...synced, state: "bogus" }).state, null);
+  const listPage = renderDashboard({ account: ALICE, connections: [listed], csrf: "alice-csrf" });
+  assert.match(listPage, />Online</);
+  assert.doesNotMatch(listPage, />Pending</);
 
   // The same sync copies the server's activity log, page by page, from its cursor.
   assert.deepEqual((await activity.list([id])).map((item) => [item.summary, item.site, item.connectionId]), [1, 2, 3, 4].map((seq) => [`Uploaded file ${seq}`, "example.com", id]));

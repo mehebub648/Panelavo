@@ -46,6 +46,7 @@ export function sanitizeConnection(connection) {
     username: connection.remoteUser.username,
     panelRole: connection.remoteUser.panelRole,
   } : null;
+  const state = ["online", "offline", "panel_down", "certificate"].includes(connection.state) ? connection.state : null;
   return {
     id: connection.id,
     accountId: connection.accountId,
@@ -60,6 +61,10 @@ export function sanitizeConnection(connection) {
     lastCheckedAt: connection.lastCheckedAt ?? null,
     status: connection.status === "disconnected" ? "disconnected" : connection.status === "reauthorize" ? "reauthorize" : "active",
     aiAccess: connection.aiAccess !== false,
+    // What the ten-minute background sync stored; list pages show it like the server page does.
+    state,
+    stateCheckedAt: state ? connection.stateCheckedAt ?? null : null,
+    uptime: connection.uptime && typeof connection.uptime === "object" ? connection.uptime : null,
   };
 }
 
