@@ -171,7 +171,7 @@ const layout = ({
     <nav class="public-nav" aria-label="Main navigation">${publicNav(navActive, next)}</nav>
   </div></header>`}
   <main id="main" class="${escapeHtml(bodyClass)}">${body}</main>
-  <footer><div class="footer-inner"><span>Panelavo Cloud</span><nav aria-label="Footer"><a href="/chatgpt">AI assistants</a><a href="/privacy">Privacy</a><a href="https://db-ip.com" rel="noreferrer">IP data: DB-IP</a></nav></div></footer>
+  <footer><div class="footer-inner"><span>Panelavo Cloud</span><nav aria-label="Footer"><a href="/chatgpt">AI assistants</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support</a><a href="https://db-ip.com" rel="noreferrer">IP data: DB-IP</a></nav></div></footer>
 </body></html>`;
 
 // One request for each rule, so a visitor sees what Permitted, Ask and Blocked do.
@@ -340,6 +340,32 @@ export function renderPrivacy() {
       <details><summary>AI connections</summary><p>Connecting the Panelavo plugin authorizes the app to use this account’s currently connected servers and servers added later. Each request uses that server’s live local permissions. ChatGPT receives the server metadata and results of requested website tools, which may include files, logs or other website information. It never receives the stored delegation tokens, local passwords, native browser sessions or Cloud SSH private keys. App bearer credentials are stored only as hashes, expire after 15 minutes, and use rotating refresh credentials for a connection lasting up to 30 days. Disconnect the app on the ChatGPT page to revoke access without disconnecting your servers. Changing the Cloud account password also invalidates app access.</p></details>
       <details><summary>Optional issue reports and suggestions</summary><p>AI assistants are instructed to submit concise bug reports, Panelavo limitations, and improvement suggestions on their own while they work, without asking each time. Tell your assistant not to report and it will not. A panel sends these only while it is registered with Panelavo Cloud; otherwise they stay on that panel. These reports store the submitted title, description, reproduction steps, expected and actual behavior, workaround, tool/client/version details, account or installation identity, optional connected server ID, and submission time. The Panelavo service owner can read them in the private Admin inbox. Reports are separate from passive metadata reporting and do not automatically collect files, logs, environment values or conversation history. Clients must omit secrets; common credential patterns are also redacted before storage. Disconnecting an app or installation stops new reports but does not erase reports already submitted.</p></details>
       <details><summary>Registration, owner visibility and removal</summary><h3>Passive registration remains separate</h3><p>Metadata-only registration reports an installation ID, public server IP, version and timestamps. It grants no server capability. The account owner can disconnect cloud management separately from passive reporting.</p><h3>Owner visibility</h3><p>The service owner may see account and server metadata for support and operations. That overview does not provide the owner with another user’s delegated server access.</p><h3>Control and removal</h3><p>Users can disconnect an authorized server and change their Panelavo Cloud password. Passive registration can also be disconnected independently.</p></details></div>
+    </section>`,
+  });
+}
+
+export function renderSupport() {
+  return layout({
+    title: "Support",
+    description: "Help with Panelavo Cloud and the Panelavo plugin for AI assistants.",
+    body: `<section class="page-shell narrow"><h1 class="page-heading">Support</h1><p class="page-subtitle">Help with Panelavo Cloud and the Panelavo plugin.</p>
+      <div class="section-card prose-card"><h2>A server is missing or unavailable</h2><p>Sign in and check that the server is connected on the Servers page and that AI access is on for it. Open the server in its own panel to confirm it is online. Each server panel keeps working when Panelavo Cloud is unavailable.</p>
+      <h2>An action is refused</h2><p>Every request uses the live permissions of your account on that server and the Permitted, Ask or Blocked policy set for the action. Ask that server’s administrator about permissions, or change the policy on the Permissions page if you own the account.</p>
+      <h2>Stop an AI app</h2><p>Disconnect it on the <a href="/chatgpt">AI assistants</a> page. Your servers stay connected. Changing your Panelavo Cloud password also ends app access.</p>
+      <h2>Report a problem</h2><p>AI assistants report Panelavo bugs, limitations and ideas on their own while they work; tell yours not to if you prefer. You can also open an issue in the <a href="https://github.com/mehebub648/Panelavo/issues" rel="noreferrer">Panelavo issue tracker</a>. Never include passwords, tokens, environment values or private website files.</p></div>
+    </section>`,
+  });
+}
+
+export function renderTerms() {
+  return layout({
+    title: "Terms",
+    description: "Terms for using Panelavo Cloud and the Panelavo plugin.",
+    body: `<section class="page-shell narrow"><h1 class="page-heading">Terms of use</h1><p class="page-subtitle">For Panelavo Cloud and the Panelavo plugin.</p>
+      <div class="section-card prose-card"><p>Use Panelavo only with servers and websites you are authorized to manage. Each server’s own account permissions apply. Follow your hosting provider’s terms and the terms of the AI assistant you use.</p>
+      <p>Website changes can affect live services. Review the selected server and the requested action, and keep backups. Actions set to Ask need your confirmation in the conversation, and Blocked actions never run.</p>
+      <p>Panelavo does not collect payments or require an AI provider API key. Hosting charges, resource limits and AI usage charges remain with your providers. Availability depends on those services and on your connected servers.</p>
+      <p>How data is handled is described in <a href="/privacy">Privacy</a>.</p></div>
     </section>`,
   });
 }

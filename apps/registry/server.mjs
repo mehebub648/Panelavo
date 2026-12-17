@@ -532,6 +532,8 @@ export async function createRegistryServer(options = {}) {
       if (req.method === "GET" && url.pathname === "/") return html(res, views.renderHome());
       if (req.method === "GET" && url.pathname === "/healthz") return json(res, 200, { ok: true });
       if (req.method === "GET" && url.pathname === "/privacy") return html(res, views.renderPrivacy());
+      if (req.method === "GET" && url.pathname === "/support") return html(res, (views.renderSupport ?? registryViews.renderSupport)());
+      if (req.method === "GET" && url.pathname === "/terms") return html(res, (views.renderTerms ?? registryViews.renderTerms)());
       if (req.method === "GET" && url.pathname === "/chatgpt") {
         const state = store.snapshot();
         const grants = account ? state.pluginGrants.filter((grant) => grant.accountId === account.id && !grant.revokedAt && grant.expiresAt > Date.now()).map((grant) => ({ id: grant.id, clientName: grant.clientName, createdAt: grant.createdAt, expiresAt: grant.expiresAt, capabilityRevision: grant.capabilityRevision ?? 1, canAdminister: grant.canAdminister === true, canUseAccountSsh: grant.canUseAccountSsh === true })) : [];

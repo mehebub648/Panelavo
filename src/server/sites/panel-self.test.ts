@@ -36,11 +36,11 @@ describe("panel-self detection", () => {
     vi.stubEnv("PANEL_SELF_DOMAIN", "panel.example.com");
     vi.stubEnv(
       "PANELAVO_PLUGIN_ORIGIN",
-      "https://connect.panelavo.cloud",
+      "https://plugin.example.com",
     );
 
-    expect(isPanelSelfDomain("CONNECT.PANELAVO.CLOUD")).toBe(true);
+    expect(isPanelSelfDomain("PLUGIN.EXAMPLE.COM")).toBe(true);
     expect(getPanelSelfDomain()).toBe("panel.example.com");
-    expect(getPanelKnownDomains()).not.toContain("connect.panelavo.cloud");
+    expect(getPanelKnownDomains()).not.toContain("plugin.example.com");
   });
 });

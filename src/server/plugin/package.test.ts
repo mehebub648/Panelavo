@@ -28,10 +28,7 @@ function storedFiles(archive: Buffer) {
 
 describe("downloadable Panelavo plugin", () => {
   it("exports a distinct public identity without changing the local package identity", async () => {
-    const connection = {
-      origin: "https://connect.panelavo.cloud",
-      resource: "https://connect.panelavo.cloud/connect/openai/mcp",
-    };
+    const connection = CLOUD_PLUGIN_CONNECTION;
     const publicFiles = storedFiles(
       await buildPanelavoPluginZip({
         ...connection,
