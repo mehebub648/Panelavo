@@ -34,6 +34,11 @@ import { normalizeDomain } from "@/schemas/sites";
 import { cn } from "@/lib/utils";
 import { isApexDomain } from "@/lib/domains";
 import {
+  DEFAULT_WWW_CANONICAL,
+  wwwPairs,
+  type WwwCanonicalMode,
+} from "@/lib/www-canonical";
+import {
   createdSiteRedirectUrl,
   localSiteProxyUrl,
   managedApplicationPort,
@@ -133,6 +138,8 @@ export function CreateSiteForm() {
   const [includeWwwChoice, setIncludeWwwChoice] = useState<boolean | null>(
     null,
   );
+  const [preferredAddress, setPreferredAddress] =
+    useState<WwwCanonicalMode>(DEFAULT_WWW_CANONICAL);
   const [values, setValues] = useState(initial);
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -204,6 +211,9 @@ export function CreateSiteForm() {
   const includeAliasWww =
     canOfferAliasWww &&
     (includeWwwChoice ?? isApexDomain(normalizedAliasDraft));
+  const formsWwwPair =
+    wwwPairs(aliases).length > 0 ||
+    (includeAliasWww && normalizedAliasDraft.length > 0);
   function change(key: keyof Values, value: string) {
     setValues((current) => ({ ...current, [key]: value }));
   }
@@ -260,6 +270,9 @@ export function CreateSiteForm() {
       type,
       category: category.id,
       aliases: [...new Set(submittedAliases)],
+      ...(wwwPairs([...new Set(submittedAliases)]).length
+        ? { preferredAddress }
+        : {}),
       siteUserPassword: values.siteUserPassword,
       label: values.label,
     };
@@ -608,6 +621,24 @@ export function CreateSiteForm() {
                       </button>
                     </span>
                   ))}
+                </div>
+              )}
+              {formsWwwPair && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-600">
+                  <span>Preferred address</span>
+                  <Select
+                    id="preferredAddress"
+                    aria-label="Preferred address for bare and www domains"
+                    className="w-full sm:w-auto sm:min-w-64"
+                    value={preferredAddress}
+                    onChange={(event) =>
+                      setPreferredAddress(event.target.value as WwwCanonicalMode)
+                    }
+                  >
+                    <option value="apex">Redirect www to the bare domain</option>
+                    <option value="www">Redirect the bare domain to www</option>
+                    <option value="both">Keep both addresses</option>
+                  </Select>
                 </div>
               )}
               <p className="mt-1.5 text-xs text-slate-400">

@@ -1,3 +1,4 @@
+import type { WwwCanonicalMode } from "@/lib/www-canonical";
 import { AppError } from "@/server/cloudpanel/errors";
 import { jsonStore } from "@/server/storage/json-store";
 
@@ -30,7 +31,7 @@ export const SITE_CATEGORIES: SiteCategory[] = [
 ];
 
 export type SubdomainBlockMode = "none" | "error" | "redirect";
-export type WwwCanonicalMode = "apex" | "www" | "both";
+export type { WwwCanonicalMode };
 
 export type SiteMeta = {
   id: number;

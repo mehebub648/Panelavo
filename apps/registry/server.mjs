@@ -100,30 +100,58 @@ function panelOrigin(value) {
   } catch { return null; }
 }
 
+// Filter by owner before resolving server labels or applying pagination.
+function activityModel(state, accountId, connections, filters) {
+  const byId = new Map(connections.map((row) => [row.id, row]));
+  const category = filters?.get("category") || "";
+  const server = filters?.get("server") || "";
+  const page = Math.max(1, Math.min(100000, parseInt(filters?.get("page"), 10) || 1));
+  const size = filters ? 30 : 5;
+  const items = [];
+  function include(event, group, id) {
+    if (event.accountId !== accountId || (category && category !== group)) return;
+    if (server && server !== (id || "account")) return;
+    if (id && !byId.has(id)) return;
+    items.push({ event, category: group, server: byId.get(id) });
+  }
+  for (const event of state.events) {
+    if (event.connectionId) include(event, event.type === "site.restarted" ? "operations" : "servers", event.connectionId);
+  }
+  for (const event of state.appPolicyEvents) {
+    const permission = /^app\.(policy_|server_)/.test(event.type);
+    include(event, permission ? "permissions" : "apps", event.serverId || event.connectionId);
+  }
+  items.sort((a, b) => String(b.event.at).localeCompare(String(a.event.at)));
+  return { items: items.slice((page - 1) * size, page * size), more: items.length > page * size, page, server, category };
+}
+
 function safeNext(value, origin) {
   const pluginPath = safePluginReturnPath(value, origin);
   if (pluginPath) return pluginPath;
   const ssoPath = safeSsoReturnPath(value, origin);
   if (ssoPath) return ssoPath;
-  if (typeof value !== "string" || value.length > 600) return "/servers";
+  if (typeof value !== "string" || value.length > 600) return "/dashboard";
   try {
     const parsed = new URL(value, origin);
     const server = panelOrigin(parsed.searchParams.get("server"));
-    if (parsed.origin !== origin) return "/servers";
-    if (parsed.pathname === "/chatgpt") return "/chatgpt";
+    if (parsed.origin !== origin) return "/dashboard";
+    if (["/chatgpt", "/account", "/admin", "/permissions", "/ssh", "/activity", "/setup"].includes(parsed.pathname)) return parsed.pathname;
+    if (parsed.pathname === "/owner") return "/admin";
+    if (parsed.pathname === "/dashboard" && !server && !parsed.searchParams.has("q")) return "/dashboard";
     if (parsed.pathname.startsWith("/servers/") && UUID.test(parsed.pathname.slice("/servers/".length))) return parsed.pathname;
     if (parsed.pathname === "/connect" && server)
       return `/connect?server=${encodeURIComponent(server)}`;
     if (["/servers", "/dashboard", "/switch-server"].includes(parsed.pathname)) {
       const params = new URLSearchParams();
+      if (parsed.pathname === "/servers" && parsed.searchParams.get("add") === "1") params.set("add", "1");
       if (server) params.set("server", server);
       const query = text(parsed.searchParams.get("q"), 120);
       if (query) params.set("q", query);
       return `/servers${params.size ? `?${params}` : ""}`;
     }
     if (/^\/chatgpt\/(?:native-)?approvals\/[A-Za-z0-9_-]{32}$/.test(parsed.pathname)) return parsed.pathname;
-    return "/servers";
-  } catch { return "/servers"; }
+    return "/dashboard";
+  } catch { return "/dashboard"; }
 }
 
 async function body(req, type, limit = MAX_BODY) {
@@ -477,16 +505,39 @@ export async function createRegistryServer(options = {}) {
       if (req.method === "GET" && url.pathname === "/chatgpt") {
         const state = store.snapshot();
         const grants = account ? state.pluginGrants.filter((grant) => grant.accountId === account.id && !grant.revokedAt && grant.expiresAt > Date.now()).map((grant) => ({ id: grant.id, clientName: grant.clientName, createdAt: grant.createdAt, expiresAt: grant.expiresAt, capabilityRevision: grant.capabilityRevision ?? 1, canAdminister: grant.canAdminister === true, canUseAccountSsh: grant.canUseAccountSsh === true })) : [];
-        const connections = account ? state.connections.filter((item) => item.accountId === account.id && item.status === "active").map(sanitizeConnection) : [];
-        const aiServers = account ? state.connections.filter((item) => item.accountId === account.id && item.status !== "disconnected").map(sanitizeConnection) : [];
-        const sshAccount = accountRecord ? { ...account, sessionVersion: accountRecord.sessionVersion } : null;
-        const ssh = sshAccount && accountSsh?.model ? await Promise.all(connections.map(async (connection) => ({ connectionId: connection.id, connection, active: true, ...(await accountSsh.model({ account: sshAccount, connectionId: connection.id })) }))) : [];
+        return html(res, (views.renderChatgpt ?? registryViews.renderChatgpt)({ account, csrf: sessionCsrf, grants, disconnected: url.searchParams.get("disconnected") === "1" }));
+      }
+      if (req.method === "GET" && ["/setup", "/activity", "/permissions", "/ssh", "/dashboard"].includes(url.pathname)
+          && !(url.pathname === "/dashboard" && (url.searchParams.has("server") || url.searchParams.has("q")))) {
+        if (!account) return redirect(res, "/login?next=" + encodeURIComponent(url.pathname));
+        const state = store.snapshot();
+        const owned = state.connections.filter((item) => item.accountId === account.id).map(sanitizeConnection);
+        const base = { account, csrf: sessionCsrf };
+        if (url.pathname === "/dashboard") {
+          return html(res, registryViews.renderOverview({ ...base, connections: owned, ...activityModel(state, account.id, owned) }));
+        }
+        if (url.pathname === "/activity") {
+          return html(res, registryViews.renderActivity({ ...base, connections: owned, ...activityModel(state, account.id, owned, url.searchParams) }));
+        }
+        const connections = owned.filter((row) => row.status === "active");
+        if (url.pathname === "/setup") {
+          const linked = state.pluginGrants.some((item) => item.accountId === account.id && !item.revokedAt && item.expiresAt > Date.now());
+          return html(res, registryViews.renderSetup({ ...base, secured: hasStrongAuth(accountRecord), linked, connected: connections.length > 0, step: Number(url.searchParams.get("step")) }));
+        }
+        if (url.pathname === "/permissions") {
+          return html(res, registryViews.renderPermissions({ ...base, connections,
+            aiServers: owned.filter((row) => row.status !== "disconnected"),
+            policies: state.appPolicies.filter((item) => item.accountId === account.id),
+            saved: url.searchParams.get("saved") === "1", policyError: text(url.searchParams.get("policy_error"), 240) }));
+        }
+        const sshAccount = { ...account, sessionVersion: accountRecord.sessionVersion };
+        const ssh = accountSsh?.model ? await Promise.all(connections.map(async (connection) => ({ connectionId: connection.id, connection, active: true, ...(await accountSsh.model({ account: sshAccount, connectionId: connection.id })) }))) : [];
         const knownSsh = new Set(ssh.map((item) => item.connectionId));
         for (const connection of state.connections.filter((item) => item.accountId === account?.id && !knownSsh.has(item.id))) {
           const authorizations = (state.accountSshAuthorizations ?? []).filter((item) => item.accountId === account.id && item.connectionId === connection.id && item.status === "revocation_pending").map((item) => Object.fromEntries(["id", "connectionId", "unixUser", "uid", "isRoot", "status", "publicKeyFingerprint", "hostKeyFingerprint", "createdAt", "updatedAt"].map((name) => [name, item[name] ?? null])));
           if (authorizations.length) ssh.push({ connectionId: connection.id, connection: sanitizeConnection(connection), active: false, authorizations });
         }
-        return html(res, (views.renderChatgpt ?? registryViews.renderChatgpt)({ account, csrf: sessionCsrf, grants, connections, aiServers, policies: account ? state.appPolicies.filter((item) => item.accountId === account.id) : [], policyEvents: account ? state.appPolicyEvents.filter((item) => item.accountId === account.id).slice(-20).reverse() : [], accountSsh: ssh, disconnected: url.searchParams.get("disconnected") === "1", saved: url.searchParams.get("saved") === "1", policyError: text(url.searchParams.get("policy_error"), 240), sshMessage: url.searchParams.get("ssh") }));
+        return html(res, registryViews.renderSshAccess({ ...base, accountSsh: ssh, sshMessage: url.searchParams.get("ssh") }));
       }
       if (req.method === "GET" && url.pathname === "/signup") {
         const next = safeNext(url.searchParams.get("next"), config.origin);
@@ -511,11 +562,11 @@ export async function createRegistryServer(options = {}) {
         });
         if (!created) return html(res, views.renderSignup({ error: "That username is already in use.", next }), 409);
         setSessionCookie(res, makeSession(created, config.sessionSecret, currentTime));
-        return redirect(res, next);
+        return redirect(res, next === "/dashboard" ? "/setup" : next);
       }
       if (req.method === "GET" && url.pathname === "/login") return account ? redirect(res, safeNext(url.searchParams.get("next"), config.origin)) : html(res, views.renderLogin({ next: safeNext(url.searchParams.get("next"), config.origin) }));
       if (req.method === "POST" && url.pathname === "/login") {
-        if (!validFormOrigin(req, config.origin)) return html(res, views.renderLogin({ error: "This sign-in request could not be verified. Please try again from this refreshed page.", next: "/servers" }), 403);
+        if (!validFormOrigin(req, config.origin)) return html(res, views.renderLogin({ error: "This sign-in request could not be verified. Please try again from this refreshed page.", next: "/dashboard" }), 403);
         const form = await body(req, "form");
         const next = safeNext(form.next, config.origin);
         if (!permitLogin(ip)) return html(res, views.renderLogin({ error: "Too many attempts. Try later.", next }), 429);
@@ -560,10 +611,8 @@ export async function createRegistryServer(options = {}) {
       if (url.pathname === "/servers" || url.pathname === "/dashboard" || url.pathname === "/switch-server" || url.pathname === "/owner" || url.pathname === "/admin" || url.pathname === "/account" || url.pathname === "/account/profile" || url.pathname === "/account/mfa" || url.pathname === "/account/passkeys/remove" || url.pathname === "/account/reauthenticate" || url.pathname.startsWith("/admin/") || url.pathname === "/logout" || url.pathname.startsWith("/servers/") || url.pathname.startsWith("/chatgpt/")) {
         if (!account) {
           if (req.method !== "GET") return json(res, 401, { error: "unauthorized" });
-          const next = ["/dashboard", "/switch-server"].includes(url.pathname) || url.pathname.startsWith("/servers/") || url.pathname.startsWith("/chatgpt/approvals/") || url.pathname.startsWith("/chatgpt/native-approvals/")
-            ? safeNext(`${url.pathname}${url.search}`, config.origin)
-            : null;
-          return redirect(res, next ? `/login?next=${encodeURIComponent(next)}` : "/login");
+          const next = safeNext(`${url.pathname}${url.search}`, config.origin);
+          return redirect(res, `/login?next=${encodeURIComponent(next)}`);
         }
         if (req.method === "GET" && ["/dashboard", "/switch-server"].includes(url.pathname)) {
           const params = new URLSearchParams();
@@ -591,6 +640,7 @@ export async function createRegistryServer(options = {}) {
             account,
             csrf: sessionCsrf,
             connections: matching,
+            add: url.searchParams.get("add") === "1",
             query,
             pendingOrigin: panelOrigin(url.searchParams.get("server")),
             summary: { servers: connections.length, active: connections.filter((connection) => connection.status === "active").length },
@@ -787,7 +837,7 @@ export async function createRegistryServer(options = {}) {
             return connection;
           });
           if (!changed) return json(res, 404, { error: "server_not_found" });
-          return redirect(res, "/chatgpt?saved=1#permissions");
+          return redirect(res, "/permissions?saved=1");
         }
         if (url.pathname === "/chatgpt/access-policy") {
           const serverId = form.serverId === "account" || !form.serverId ? null : String(form.serverId).toLowerCase();
@@ -796,7 +846,7 @@ export async function createRegistryServer(options = {}) {
           const wantsJson = /(?:^|,)\s*application\/json(?:\s*;[^,]*)?(?:,|$)/i.test(String(req.headers.accept ?? ""));
           const success = (operation) => {
             const focus = policyControlId({ serverId, tool, action });
-            if (!wantsJson) return redirect(res, `/chatgpt?saved=1&focus=${encodeURIComponent(focus)}#permissions`);
+            if (!wantsJson) return redirect(res, `/permissions?saved=1&focus=${encodeURIComponent(focus)}`);
             const policies = store.snapshot().appPolicies.filter((item) => item.accountId === account.id);
             const setting = getPolicySetting({ policies, accountId: account.id, serverId, tool, action });
             const sourceLabel = registryViews.inheritedPolicyLabel(setting, serverId);
@@ -833,7 +883,7 @@ export async function createRegistryServer(options = {}) {
                 : null;
             if (message) return wantsJson
               ? json(res, Number(error.status) || 400, { ok: false, error: error.code, message })
-              : redirect(res, `/chatgpt?policy_error=${encodeURIComponent(message)}#permissions`);
+              : redirect(res, `/permissions?policy_error=${encodeURIComponent(message)}`);
             throw error;
           }
         }
@@ -864,9 +914,9 @@ export async function createRegistryServer(options = {}) {
             }
             else if (form.operation === "revoke") await accountSsh.revoke({ account: sshAccount, connectionId, authorizationId: String(form.authorizationId ?? "") });
             else return json(res, 400, { error: "invalid_operation" });
-            return redirect(res, `/chatgpt?ssh=${encodeURIComponent("Account SSH request updated.")}#ssh`);
+            return redirect(res, `/ssh?ssh=${encodeURIComponent("Account SSH request updated.")}`);
           } catch (error) {
-            return redirect(res, `/chatgpt?ssh=${encodeURIComponent(text(error?.message, 240) || "Account SSH could not be updated.")}#ssh`);
+            return redirect(res, `/ssh?ssh=${encodeURIComponent(text(error?.message, 240) || "Account SSH could not be updated.")}`);
           }
         }
         const labelMatch = url.pathname.match(/^\/servers\/([0-9a-f-]{36})\/label$/i);

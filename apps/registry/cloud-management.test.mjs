@@ -274,7 +274,7 @@ test("rejected credentials open recovery for the exact server and preserve its a
   const dashboard = renderDashboard({ account: ALICE, connections: [sanitizeConnection(rejected)], csrf: "alice-csrf" });
   assert.match(dashboard, /Reconnect required/);
   assert.match(dashboard, new RegExp(`action="${path}/reconnect"`));
-  assert.doesNotMatch(dashboard, /Open manager/);
+  assert.doesNotMatch(dashboard, /Open in panel/);
 
   const reconnect = new URL(`${path}/reconnect`, ORIGIN);
   res = response();

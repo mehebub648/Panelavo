@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   getZones: vi.fn(),
   pointDns: vi.fn(),
   pointDnsError: vi.fn(),
+  systemDomainUrlWarning: vi.fn(),
 }));
 
 vi.mock("@/server/auth/site-access", () => ({
@@ -38,6 +39,9 @@ vi.mock("@/server/sites/ensure-ssl", () => ({
   certificateAlreadyCovers: mocks.certificateAlreadyCovers,
   issueSiteSsl: mocks.issueSiteSsl,
   planSiteSsl: mocks.planSiteSsl,
+}));
+vi.mock("@/server/sites/canonical-url-check", () => ({
+  systemDomainUrlWarning: mocks.systemDomainUrlWarning,
 }));
 vi.mock("@/server/sites/site-meta", () => ({
   getSiteMeta: mocks.getSiteMeta,
@@ -82,6 +86,7 @@ describe("actor-aware website domains", () => {
     });
     mocks.manageSiteSection.mockResolvedValue({});
     mocks.setSiteMeta.mockResolvedValue(undefined);
+    mocks.systemDomainUrlWarning.mockResolvedValue(null);
     mocks.resolveDnsOriginStatus.mockResolvedValue([]);
     mocks.planSiteSsl.mockResolvedValue({ san: [], warnings: [] });
     mocks.issueSiteSsl.mockResolvedValue(undefined);
@@ -469,6 +474,113 @@ describe("actor-aware website domains", () => {
         aliases: ["example.com", "www.example.com"],
       }),
     );
+  });
+
+  it("prefers the bare domain for a newly added bare/www pair", async () => {
+    const result = await manageSiteDomainsForActor(
+      actor,
+      "site.example.test",
+      { action: "add-alias", domain: "example.com" },
+      "203.0.113.10",
+    );
+
+    expect(mocks.manageSiteSection).toHaveBeenCalledWith(
+      actor.cloudPanel,
+      "site.example.test",
+      "domains",
+      expect.objectContaining({ wwwCanonical: { "example.com": "apex" } }),
+    );
+    expect(mocks.setSiteMeta).toHaveBeenCalledWith(
+      "site.example.test",
+      expect.objectContaining({ wwwCanonical: { "example.com": "apex" } }),
+    );
+    expect(mocks.systemDomainUrlWarning).toHaveBeenCalledWith(
+      "example.com",
+      "site.example.test",
+    );
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("uses a requested preference for a new pair", async () => {
+    await manageSiteDomainsForActor(
+      actor,
+      "site.example.test",
+      { action: "add-alias", domain: "example.com", preferredAddress: "www" },
+      "203.0.113.10",
+    );
+
+    expect(mocks.manageSiteSection).toHaveBeenCalledWith(
+      actor.cloudPanel,
+      "site.example.test",
+      "domains",
+      expect.objectContaining({ wwwCanonical: { "example.com": "www" } }),
+    );
+  });
+
+  it("keeps existing pair preferences when another domain is added", async () => {
+    mocks.getSiteMeta.mockResolvedValue({
+      id: 20001,
+      category: "sites",
+      aliases: ["example.com", "www.example.com", "old.test", "www.old.test"],
+      block: "none",
+      wwwCanonical: { "example.com": "both" },
+    });
+
+    await manageSiteDomainsForActor(
+      actor,
+      "site.example.test",
+      { action: "add-alias", domain: "shop.test", includeWww: true },
+      "203.0.113.10",
+    );
+
+    expect(mocks.manageSiteSection).toHaveBeenCalledWith(
+      actor.cloudPanel,
+      "site.example.test",
+      "domains",
+      expect.objectContaining({
+        // old.test predates the default and keeps serving both addresses.
+        wwwCanonical: {
+          "example.com": "both",
+          "old.test": "both",
+          "shop.test": "apex",
+        },
+      }),
+    );
+  });
+
+  it("sends the blocked system domain straight to the preferred address", async () => {
+    mocks.getSiteMeta.mockResolvedValue({
+      id: 20001,
+      category: "sites",
+      aliases: ["example.com", "www.example.com"],
+      block: "none",
+      wwwCanonical: { "example.com": "apex" },
+    });
+
+    await manageSiteDomainsForActor(
+      actor,
+      "site.example.test",
+      { action: "set-block", block: "redirect", redirectTo: "www.example.com" },
+      "203.0.113.10",
+    );
+
+    expect(mocks.manageSiteSection).toHaveBeenCalledWith(
+      actor.cloudPanel,
+      "site.example.test",
+      "domains",
+      expect.objectContaining({ redirectTo: "example.com" }),
+    );
+  });
+
+  it("returns the canonical URL warning for the new domain", async () => {
+    mocks.systemDomainUrlWarning.mockResolvedValue("still announces");
+    const result = await manageSiteDomainsForActor(
+      actor,
+      "site.example.test",
+      { action: "add-alias", domain: "example.com" },
+      "203.0.113.10",
+    );
+    expect(result.warnings).toContain("still announces");
   });
 
   it("can serve an apex without its www companion when explicitly disabled", async () => {

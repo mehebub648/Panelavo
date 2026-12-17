@@ -9,6 +9,7 @@ import {
 import { chmod, mkdir, open, readFile, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isIP } from "node:net";
+import { renderHandoff } from "./views.mjs";
 import { normalizeConnectionLabel } from "./accounts.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -145,7 +146,7 @@ function redirect(res, location) {
 
 function localError(res, status, message) {
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-  res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Panelavo sign-in</title><body><main><h1>Panelavo sign-in could not continue</h1><p>${escapeHtml(message)}</p><p><a href="/dashboard">Return to My servers</a></p></main></body></html>`);
+  res.end(renderHandoff("Panelavo sign-in", `<h1>Panelavo sign-in could not continue</h1><p>${escapeHtml(message)}</p><p><a class="button" href="/servers">Return to My servers</a></p>`));
 }
 
 function redirectError(res, request, error, description) {
@@ -229,7 +230,7 @@ function picker(res, url, request, connections) {
     return `<li><a href="${escapeHtml(`${selected.pathname}${selected.search}`)}">Continue with ${escapeHtml(connection.remoteUser?.username || request.userId)} on ${escapeHtml(connection.origin)}</a><br><small>Installation ${escapeHtml(connection.installationId)}</small></li>`;
   }).join("");
   res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-  res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Choose a Panelavo connection</title><body><main><h1>Choose the server connection</h1><p>Continue only with the local Panelavo account you selected on your server.</p><ul>${links}</ul><p><a href="/dashboard">Cancel</a></p></main></body></html>`);
+  res.end(renderHandoff("Choose a Panelavo connection", `<h1>Choose the server connection</h1><p>Continue only with the local Panelavo account you selected on your server.</p><ul class="connection-picker">${links}</ul><p><a href="/servers">Cancel</a></p>`));
 }
 
 export async function createSsoProvider({ store, origin, keyPath, connectionClientId }) {

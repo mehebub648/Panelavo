@@ -19,6 +19,11 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { isApexDomain } from "@/lib/domains";
+import {
+  DEFAULT_WWW_CANONICAL,
+  effectiveWwwCanonical,
+  type WwwCanonicalMode,
+} from "@/lib/www-canonical";
 import { normalizeDomain } from "@/schemas/sites";
 
 type Meta = {
@@ -78,6 +83,8 @@ export function DomainsManager({
   const [busy, setBusy] = useState<string>("");
   const [pendingDns, setPendingDns] = useState<string[]>([]);
   const [aliasDraft, setAliasDraft] = useState("");
+  const [preferredAddress, setPreferredAddress] =
+    useState<WwwCanonicalMode>(DEFAULT_WWW_CANONICAL);
   const [includeWwwChoice, setIncludeWwwChoice] = useState<boolean | null>(
     null,
   );
@@ -328,7 +335,12 @@ export function DomainsManager({
                 setAliasDraft("");
                 setIncludeWwwChoice(null);
                 void act(
-                  { action: "add-alias", domain: alias, includeWww },
+                  {
+                    action: "add-alias",
+                    domain: alias,
+                    includeWww,
+                    ...(includeWww ? { preferredAddress } : {}),
+                  },
                   "add",
                   includeWww
                     ? `${alias} and www.${alias} added`
@@ -373,6 +385,24 @@ export function DomainsManager({
                     configure DNS and SSL for both addresses.
                   </span>
                 </label>
+              )}
+              {canOfferWww && includeWww && (
+                <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+                  <span>Preferred address</span>
+                  <Select
+                    
+                    aria-label="Preferred address for the new domain"
+                    className="w-full sm:w-auto sm:min-w-64"
+                    value={preferredAddress}
+                    onChange={(event) =>
+                      setPreferredAddress(event.target.value as WwwCanonicalMode)
+                    }
+                  >
+                    <option value="apex">Redirect www to the bare domain</option>
+                    <option value="www">Redirect the bare domain to www</option>
+                    <option value="both">Keep both addresses</option>
+                  </Select>
+                </div>
               )}
             </form>
           )}
@@ -574,10 +604,7 @@ export function DomainsManager({
               <Select
                 aria-label={`Preferred address for ${name}`}
                 className="w-full sm:w-auto sm:min-w-64"
-                value={
-                  meta.wwwCanonical?.[name] ??
-                  ((meta.wwwRedirects ?? []).includes(name) ? "www" : "both")
-                }
+                value={effectiveWwwCanonical(meta)[name] ?? "both"}
                 disabled={!canWrite || busy !== ""}
                 onChange={(event) =>
                   void act(
