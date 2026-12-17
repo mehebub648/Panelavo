@@ -244,7 +244,7 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
     }));
     account();
     const currentIds = new Set(store.snapshot().connections.filter(usable).map((row) => row.id));
-    return objectResult({ servers: results.filter((row) => currentIds.has(row.serverId)), manageConnectionsUrl: `${origin}/dashboard` });
+    return objectResult({ servers: results.filter((row) => currentIds.has(row.serverId)), manageConnectionsUrl: `${origin}/servers` });
   });
   const selection = z.object({ serverId: z.string().uuid() }).strict();
   const siteSchema = z.object({ id: z.string().nullable(), domain: z.string(), label: z.string().nullable(), aliases: z.array(z.string()) }).strict();

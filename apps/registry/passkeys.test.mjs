@@ -115,7 +115,7 @@ test("an account adds several passkeys, signs in without a password and removes 
   const answer = laptop.get(options.challenge);
   const signedIn = await fresh.json("/login/passkey", { step: "finish", next: "https://evil.example/", response: answer });
   assert.equal(signedIn.status, 200);
-  assert.equal(signedIn.next, "/servers", "a foreign return address is ignored");
+  assert.equal(signedIn.next, "/dashboard", "a foreign return address is ignored");
   assert.equal((await browser().json("/login/passkey", { step: "finish", response: answer })).status, 400, "an answer works once");
   assert.match(await fresh.page("/account"), /Add another passkey/);
   const ready = await fresh.form("/servers/connect", { origin: "http://not-https.example" });

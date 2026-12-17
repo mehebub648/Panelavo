@@ -13,6 +13,8 @@ import {
   renderAccount,
   renderAppApproval,
   renderChatgpt,
+  renderPermissions,
+  renderSshAccess,
   renderDashboard,
   renderFullServerWorkspace,
   renderHome,
@@ -236,7 +238,7 @@ test("owner auth, CSRF, enrollment, version history, disconnect, erase, and pers
 
   let response = await request(fixture.base, "/servers");
   assert.equal(response.status, 303);
-  assert.equal(response.headers.get("location"), "/login");
+  assert.equal(response.headers.get("location"), "/login?next=%2Fservers");
 
   response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password: "wrong" }) });
   assert.equal(response.status, 401);
@@ -462,12 +464,12 @@ test("finished views load shared styles and protect dashboard forms with CSRF", 
   assert.ok(dashboardDocument.querySelector('nav a[href="/servers"] svg.icon'));
   assert.doesNotMatch(pages[4], />Switch server</);
   const ownerDocument = new JSDOM(pages[6]).window.document;
-  assert.equal(ownerDocument.querySelector('nav a[href="/admin"]')?.textContent.trim(), "Admin");
+  assert.equal(ownerDocument.querySelector('nav a[href="/admin"]')?.textContent.trim(), "Administration");
   assert.ok(ownerDocument.querySelector('nav a[href="/admin"] svg.icon'));
   const connectionId = "123e4567-e89b-42d3-a456-426614174000";
   const dashboard = renderDashboard({ account, csrf, connections: [{ id: connectionId, origin: "https://panel.example", status: "active" }] });
   assert.match(dashboard, new RegExp(`href="https://panel\\.example/api/auth/panelavo/start\\?connection=${connectionId}" target="_blank" rel="noopener noreferrer"`));
-  assert.match(dashboard, /Open manager/);
+  assert.match(dashboard, /Open in panel/);
   assert.match(dashboard, /Cloud SSH &amp; history/);
   const labeledDashboard = renderDashboard({ account, csrf, connections: [{ id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", label: '<script>alert("x")</script>', status: "active" }] });
   const labeledDashboardDocument = new JSDOM(labeledDashboard).window.document;
@@ -493,7 +495,7 @@ test("finished views load shared styles and protect dashboard forms with CSRF", 
     connections: [{ id: connectionId, origin: "https://name:do-not-render@panel.example", status: "active" }],
   });
   assert.doesNotMatch(unsafeSwitcher, /do-not-render/);
-  assert.doesNotMatch(unsafeSwitcher, /Open manager/);
+  assert.doesNotMatch(unsafeSwitcher, /Open in panel/);
   const workspace = renderFullServerWorkspace({
     account,
     csrf,
@@ -514,30 +516,33 @@ test("finished views load shared styles and protect dashboard forms with CSRF", 
   assert.equal(ownerMetadataDocument.querySelector("tbody strong")?.textContent, "203.0.113.10");
   assert.equal(ownerMetadataDocument.querySelector("tbody strong + span")?.textContent, "<Owner>");
   assert.doesNotMatch(ownerMetadata, /<Owner>/);
-  const chatgpt = renderChatgpt({ account, csrf, grants: [{ id: connectionId, clientName: "<App>", capabilityRevision: 1 }], connections: [{ id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", region: "Dhaka", status: "active" }], policies: [], accountSsh: [{ connectionId, active: true, connection: { id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", region: "Dhaka" }, authorizations: [{ id: connectionId, unixUser: "site-user", status: "pending", approvalUrl: "https://panel.example/account-ssh/approve" }] }] });
+  const appModel = { account, csrf, grants: [{ id: connectionId, clientName: "<App>", capabilityRevision: 1 }], connections: [{ id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", region: "Dhaka", status: "active" }], policies: [], accountSsh: [{ connectionId, active: true, connection: { id: connectionId, origin: "https://panel.example", serverIp: "203.0.113.10", region: "Dhaka" }, authorizations: [{ id: connectionId, unixUser: "site-user", status: "pending", approvalUrl: "https://panel.example/account-ssh/approve" }] }] };
+  const chatgpt = renderChatgpt(appModel);
   const chatgptDocument = new JSDOM(chatgpt).window.document;
+  const permissionDocument = new JSDOM(renderPermissions(appModel)).window.document;
+  const sshDocument = new JSDOM(renderSshAccess(appModel)).window.document;
   const policyForm = (document, tool, serverId = "account", action = "") => Array.from(document.querySelectorAll("[data-policy-form]")).find((form) =>
     form.elements.namedItem("tool")?.value === tool
       && form.elements.namedItem("serverId")?.value === serverId
       && form.elements.namedItem("action")?.value === action
   );
-  assert.match(chatgptDocument.body.textContent, /Default app access/);
-  assert.equal(policyForm(chatgptDocument, "$read").elements.namedItem("mode").value, "allow");
-  assert.equal(policyForm(chatgptDocument, "$write").elements.namedItem("mode").value, "ask");
-  const chatgptWithOverride = renderChatgpt({ account, csrf, policies: [{ serverId: null, tool: "$read", action: null, mode: "block" }] });
+  assert.match(permissionDocument.body.textContent, /Default app access/);
+  assert.equal(policyForm(permissionDocument, "$read").elements.namedItem("mode").value, "allow");
+  assert.equal(policyForm(permissionDocument, "$write").elements.namedItem("mode").value, "ask");
+  const chatgptWithOverride = renderPermissions({ account, csrf, policies: [{ serverId: null, tool: "$read", action: null, mode: "block" }] });
   const overrideDocument = new JSDOM(chatgptWithOverride).window.document;
   assert.equal(policyForm(overrideDocument, "$read").elements.namedItem("mode").value, "block");
-  assert.match(chatgptDocument.body.textContent, /Server overrides/);
-  assert.ok(chatgptDocument.querySelector('select[name="tool"] optgroup[label="Server administration"]'));
-  assert.equal(chatgptDocument.querySelector('select[name="tool"] option[value="panelavo_manage_user"]')?.textContent, "Manage server user");
-  assert.equal(chatgptDocument.querySelectorAll('[role="tab"] svg.icon').length, 4);
+  assert.match(permissionDocument.body.textContent, /Server overrides/);
+  assert.ok(permissionDocument.querySelector('select[name="tool"] optgroup[label="Server administration"]'));
+  assert.equal(permissionDocument.querySelector('select[name="tool"] option[value="panelavo_manage_user"]')?.textContent, "Manage server user");
+  assert.ok(permissionDocument.querySelector('nav a[href="/permissions"][aria-current="page"]'));
   assert.ok(chatgptDocument.querySelector('nav a[href="/chatgpt"][aria-current="page"] svg.icon'));
-  assert.match(chatgptDocument.body.textContent, /Account SSH/);
+  assert.match(sshDocument.body.textContent, /Account SSH/);
   assert.match(chatgptDocument.body.textContent, /Reconnect this app/);
-  assert.equal(chatgptDocument.querySelector('input[name="administration"]')?.value, "1");
-  assert.match(chatgptDocument.body.textContent, /Renew administration consent/);
-  assert.match(chatgptDocument.body.textContent, /site-user/);
-  assert.match(chatgptDocument.body.textContent, /Review on server/);
+  assert.equal(permissionDocument.querySelector('input[name="administration"]')?.value, "1");
+  assert.match(permissionDocument.body.textContent, /Renew administration consent/);
+  assert.match(sshDocument.body.textContent, /site-user/);
+  assert.match(sshDocument.body.textContent, /Review on server/);
   assert.doesNotMatch(chatgpt, /<App>/);
   const approval = renderAppApproval({ account, csrf, opaque: "a".repeat(32), approval: { tool: '<script>alert("x")</script>', action: "delete", server: { serverIp: "203.0.113.10", region: "Dhaka" } } });
   assert.match(approval, /&lt;script&gt;alert/);
@@ -614,7 +619,7 @@ test("app policy forms require CSRF and can change only the signed-in account's 
   assert.equal((await save({ csrf: "wrong", serverId, tool: "panelavo_manage_account", action: "update", mode: "block" })).status, 403);
   response = await save({ csrf, serverId, tool: "panelavo_manage_account", action: "update", mode: "block" });
   assert.equal(response.status, 303);
-  assert.equal(response.headers.get("location"), `/chatgpt?saved=1&focus=${policyControlId({ serverId, tool: "panelavo_manage_account", action: "update" })}#permissions`);
+  assert.equal(response.headers.get("location"), `/permissions?saved=1&focus=${policyControlId({ serverId, tool: "panelavo_manage_account", action: "update" })}`);
   assert.equal(fixture.store.snapshot().appPolicies[0].accountId, fixture.store.snapshot().accounts[0].id);
   assert.equal(fixture.store.snapshot().appPolicies[0].action, "update");
   assert.equal((await save({ csrf, serverId: otherId, tool: "$read", mode: "allow" })).status, 404);
@@ -625,7 +630,7 @@ test("app policy forms require CSRF and can change only the signed-in account's 
   assert.equal(response.status, 404);
   response = await save({ csrf, serverId, tool: "panelavo_manage_account", action: "update", operation: "reset" });
   assert.equal(response.status, 303);
-  assert.equal(response.headers.get("location"), `/chatgpt?saved=1&focus=${policyControlId({ serverId, tool: "panelavo_manage_account", action: "update" })}#permissions`);
+  assert.equal(response.headers.get("location"), `/permissions?saved=1&focus=${policyControlId({ serverId, tool: "panelavo_manage_account", action: "update" })}`);
   assert.equal(fixture.store.snapshot().appPolicies.length, 0);
   assert.equal(fixture.store.snapshot().appPolicyEvents.at(-1).type, "app.policy_reset");
   assert.equal(JSON.stringify(fixture.store.snapshot().appPolicyEvents).includes("password"), false);
@@ -652,10 +657,10 @@ test("server access forms turn AI apps off and on for the signed-in account's se
   assert.equal("aiAccess" in fixture.store.snapshot().connections.find((item) => item.id === otherId), false);
   response = await save({ csrf, connectionId: serverId, aiAccess: "off" });
   assert.equal(response.status, 303);
-  assert.equal(response.headers.get("location"), "/chatgpt?saved=1#permissions");
+  assert.equal(response.headers.get("location"), "/permissions?saved=1");
   assert.equal(own().aiAccess, false);
   assert.equal(fixture.store.snapshot().appPolicyEvents.at(-1).type, "app.server_disabled");
-  response = await request(fixture.base, "/chatgpt", { headers: { cookie } });
+  response = await request(fixture.base, "/permissions", { headers: { cookie } });
   assert.match(await response.text(), /Hidden from AI apps/);
   assert.equal((await save({ csrf, connectionId: serverId, aiAccess: "on" })).status, 303);
   assert.equal("aiAccess" in own(), false);
@@ -727,7 +732,7 @@ test("rendered permission forms persist account, server, action and SSH settings
   let response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password: "correct horse battery staple" }) });
   const cookie = response.headers.get("set-cookie").split(";", 1)[0];
 
-  const page = async (path = "/chatgpt") => {
+  const page = async (path = "/permissions") => {
     const loaded = await request(fixture.base, path, { headers: { cookie } });
     assert.equal(loaded.status, 200);
     return new JSDOM(await loaded.text()).window.document;
@@ -758,18 +763,18 @@ test("rendered permission forms persist account, server, action and SSH settings
   choose(policyForm, "block");
   response = await post(values(policyForm));
   assert.equal(response.status, 303);
-  assert.equal(response.headers.get("location"), `/chatgpt?saved=1&focus=${policyControlId({ tool: "$read" })}#permissions`);
+  assert.equal(response.headers.get("location"), `/permissions?saved=1&focus=${policyControlId({ tool: "$read" })}`);
   document = await page(response.headers.get("location"));
   policyForm = findPolicyForm(document, { scope: "account", tool: "$read" });
   assert.equal(policyForm.querySelector('[name="mode"][value="block"]').checked, true);
   assert.match(document.body.textContent, /Permissions saved/);
-  document = await page("/chatgpt#permissions");
+  document = await page("/permissions");
   policyForm = findPolicyForm(document, { scope: "account", tool: "$read" });
   assert.equal(policyForm.querySelector('[name="mode"][value="block"]').checked, true, "a browser refresh keeps the saved selection");
   const reloadedStore = new RegistryStore(fixture.dataPath);
   const reloaded = await reloadedStore.load();
   const account = reloaded.accounts[0];
-  const reloadedDocument = new JSDOM(renderChatgpt({ account, csrf: policyForm.querySelector('[name="csrf"]').value, connections: reloaded.connections.filter((item) => item.accountId === account.id), policies: reloaded.appPolicies.filter((item) => item.accountId === account.id) })).window.document;
+  const reloadedDocument = new JSDOM(renderPermissions({ account, csrf: policyForm.querySelector('[name="csrf"]').value, connections: reloaded.connections.filter((item) => item.accountId === account.id), policies: reloaded.appPolicies.filter((item) => item.accountId === account.id) })).window.document;
   const reloadedForm = findPolicyForm(reloadedDocument, { scope: "account", tool: "$read" });
   assert.equal(reloadedForm.querySelector('[name="mode"][value="block"]').checked, true, "a new RegistryStore load renders the persisted selection");
 
@@ -818,7 +823,7 @@ test("rendered permission forms persist account, server, action and SSH settings
   choose(policyForm, "allow");
   response = await post(values(policyForm));
   assert.equal(response.status, 303);
-  assert.match(response.headers.get("location"), /^\/chatgpt\?policy_error=/);
+  assert.match(response.headers.get("location"), /^\/permissions\?policy_error=/);
   assert.equal(fixture.store.snapshot().appPolicies.some((item) => !item.serverId && item.tool === "$ssh"), false, "a missing SSH acknowledgement saves nothing");
   document = await page(response.headers.get("location"));
   assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /Confirm the SSH risk acknowledgement/);
@@ -849,7 +854,7 @@ test("Account SSH UI hooks stay account scoped and receive the live session vers
   const cookie = response.headers.get("set-cookie").split(";", 1)[0];
   response = await request(fixture.base, "/servers", { headers: { cookie } });
   const csrf = (await response.json()).csrf;
-  response = await request(fixture.base, "/chatgpt", { headers: { cookie } });
+  response = await request(fixture.base, "/ssh", { headers: { cookie } });
   assert.equal(response.status, 200);
   assert.equal(calls[0][1].sessionVersion, 0);
   assert.equal("passwordHash" in calls[0][1], false);
@@ -988,7 +993,7 @@ test("self-service accounts isolate servers while the owner receives metadata on
   assert.match(response.headers.get("set-cookie"), /SameSite=Lax/);
   response = await request(fixture.base, "/servers", { headers: { cookie: secondAliceCookie } });
   assert.equal(response.status, 303, "password changes revoke other sessions through the live account version");
-  assert.equal(response.headers.get("location"), "/login");
+  assert.equal(response.headers.get("location"), "/login?next=%2Fservers");
 });
 
 test("account details can be renamed without changing identity, sessions, password, or linked records", async (t) => {
@@ -1193,4 +1198,68 @@ test("adding a server without MFA leads through setup and back to the typed addr
   assert.equal(response.headers.get("location"), next);
   response = await post("/account/reauthenticate", { currentPassword: password, mfaCode: totp(secret), server: "javascript:alert(1)" });
   assert.equal(response.headers.get("location"), "/account?reauth=done", "an unsafe address is ignored");
+});
+
+test("ordinary signup offers optional setup, sign-in opens the dashboard, and explicit destinations win", async (t) => {
+  const fx = await start();
+  t.after(() => new Promise((resolve) => fx.server.close(resolve)));
+  const user = { username: "casey", displayName: "Casey", password: "a secure test password" };
+  const signup = await request(fx.base, "/signup", { method: "POST", ...form(user) });
+  assert.equal(signup.headers.get("location"), "/setup");
+  const cookie = signup.headers.get("set-cookie").split(";", 1)[0];
+  const get = (path) => request(fx.base, path, { headers: { cookie } });
+  for (let step = 1; step <= 4; step++) {
+    const document = new JSDOM(await (await get("/setup?step=" + step)).text()).window.document;
+    assert.ok(document.querySelector('a[href="/dashboard"].button'));
+    assert.equal(document.querySelector('[aria-current="step"]').getAttribute("href"), "/setup?step=" + step);
+    assert.match(document.querySelector(".setup-actions").textContent, /Skip this step/);
+  }
+  const dashboard = await (await get("/dashboard")).text();
+  assert.match(dashboard, /Connect your first server/);
+  assert.doesNotMatch(dashboard, /href="\/admin"/);
+  assert.equal((await get("/admin")).status, 403);
+  assert.equal((await get("/dashboard?q=stage")).headers.get("location"), "/servers?q=stage");
+  for (const next of ["", "/permissions", "/servers", "/ssh", "/activity"]) {
+    const response = await request(fx.base, "/login", { method: "POST", ...form({ ...user, next }) });
+    assert.equal(response.headers.get("location"), next || "/dashboard");
+  }
+});
+
+test("dashboard and activity isolate accounts and filter before pagination", async (t) => {
+  const fx = await start();
+  t.after(() => new Promise((resolve) => fx.server.close(resolve)));
+  const login = await request(fx.base, "/login", { method: "POST", ...form({ username: "owner", password: "correct horse battery staple" }) });
+  const cookie = login.headers.get("set-cookie").split(";", 1)[0];
+  const server = "123e4567-e89b-42d3-a456-426614174001";
+  await fx.store.mutate(state => {
+    const accountId = state.accounts[0].id;
+    state.connections.push({ id: server, accountId, label: "Staging", status: "disconnected" });
+    const at = "2026-01-01T02:00:00.000Z";
+    state.events.push(
+      { accountId, type: "site.restarted", connectionId: server, domain: "first.example", at },
+      { accountId: "other", type: "site.restarted", connectionId: server, domain: "private.example", at },
+      { accountId, type: "site.restarted", connectionId: "foreign", domain: "foreign.example", at });
+    for (let i = 0; i < 31; i++) state.appPolicyEvents.push({ type: "app.policy_changed", accountId, at: "2026-02-01T02:00:00.000Z" });
+    state.appPolicyEvents.push({ type: "app.server_disabled", accountId, serverId: server, at: "2026-03-01T02:00:00.000Z" });
+  });
+  const page = async (path) => {
+    const res = await request(fx.base, path, { headers: { cookie } });
+    assert.equal(res.status, 200);
+    return new JSDOM(await res.text()).window.document;
+  };
+  const dashboard = await page("/dashboard");
+  assert.equal(dashboard.querySelectorAll(".cloud-events li").length, 5);
+  assert.match(dashboard.querySelector(".cloud-events li").textContent, /Server turned off/);
+  assert.equal(dashboard.querySelector(".overview-row").getAttribute("href"), "/servers/" + server);
+  const all = await page("/activity");
+  assert.equal(all.querySelectorAll(".cloud-events li").length, 30);
+  const second = await page(all.querySelector('a[href*="page=2"]').getAttribute("href"));
+  assert.equal(second.querySelectorAll(".cloud-events li").length, 3);
+  assert.doesNotMatch(second.body.textContent, /private.example|foreign.example/);
+  const filtered = await page("/activity?category=operations&server=" + server);
+  assert.equal(filtered.querySelectorAll(".cloud-events li").length, 1);
+  assert.match(filtered.body.textContent, /first.example/);
+  assert.match(filtered.body.textContent, /Staging.*disconnected/);
+  assert.match((await page("/activity?server=foreign")).body.textContent, /No matching events/);
+  assert.doesNotMatch((await page("/activity?server=account")).body.textContent, /Server turned off/);
 });

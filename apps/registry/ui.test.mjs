@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { JSDOM } from "jsdom";
-import { renderChatgpt } from "./views.mjs";
+import { renderChatgpt, renderPermissions } from "./views.mjs";
 
 const script = await readFile(new URL("./public/app.js", import.meta.url), "utf8");
 
@@ -24,7 +24,7 @@ function enhance(dom) {
 test("saving one of several edited permissions preserves the others and Save changes persists the rest", async () => {
   const modes = new Map([["$write", "ask"], ["$sensitive", "ask"], ["$ssh", "ask"]]);
   const body = () => `<section data-panel="permissions">${[...modes].map(([tool, mode]) => `<form data-policy-form method="post" action="/chatgpt/access-policy"><input name="csrf" value="csrf" type="hidden"><input name="serverId" value="account" type="hidden"><input name="tool" value="${tool}" type="hidden"><input name="action" value="" type="hidden"><small class="policy-source">Custom</small>${["allow", "ask", "block"].map(value => `<label><input type="radio" name="mode" value="${value}" ${value === mode ? "checked" : ""}>${value}</label>`).join("")}<div class="policy-save"><small data-unsaved hidden></small><button type="submit">Save</button></div></form>`).join("")}</section>`;
-  const dom = new JSDOM(body(), { runScripts: "dangerously", url: "https://panelavo.cloud/chatgpt#permissions" });
+  const dom = new JSDOM(body(), { runScripts: "dangerously", url: "https://panelavo.cloud/permissions" });
   const posts = [];
   let fail = false;
   dom.window.fetch = async (url, options) => {
@@ -54,7 +54,7 @@ test("saving one of several edited permissions preserves the others and Save cha
   assert.equal(forms[2].elements.namedItem("mode").value, "block");
   assert.match(forms[0].querySelector('[data-unsaved]').textContent, /^Saved$/);
   assert.match(document.querySelector('.policy-save-bar').textContent, /2 unsaved changes/);
-  assert.equal(dom.window.location.href, "https://panelavo.cloud/chatgpt#permissions", "saving does not navigate");
+  assert.equal(dom.window.location.href, "https://panelavo.cloud/permissions", "saving does not navigate");
 
   fail = true;
   document.querySelector('.policy-save-bar button').click();
@@ -90,7 +90,7 @@ test("advanced search opens matching groups and restores their original disclosu
 });
 
 test("saving returns to the exact permission row with its surrounding disclosures open", () => {
-  const dom = render(`<div data-policy-saved>Saved</div><details id="server"><summary>Server</summary><details id="advanced"><summary>Advanced</summary><details id="group"><summary>Files</summary><div id="policy-example" data-policy-focus>Saved rule</div></details></details></details><details id="unrelated"><summary>Other server</summary></details>`, "https://panelavo.cloud/chatgpt?saved=1&focus=policy-example#permissions");
+  const dom = render(`<div data-policy-saved>Saved</div><details id="server"><summary>Server</summary><details id="advanced"><summary>Advanced</summary><details id="group"><summary>Files</summary><div id="policy-example" data-policy-focus>Saved rule</div></details></details></details><details id="unrelated"><summary>Other server</summary></details>`, "https://panelavo.cloud/permissions?saved=1&focus=policy-example");
   const { document } = dom.window;
   for (const id of ["server", "advanced", "group"]) assert.equal(document.getElementById(id).open, true);
   assert.equal(document.getElementById("unrelated").open, false);
@@ -106,7 +106,7 @@ test("saving returns to the exact permission row with its surrounding disclosure
 });
 
 test("old saved feedback disappears on a new edit or failed validation and does not survive refresh URLs", () => {
-  const dom = render(`<div data-policy-saved role="status">Permissions saved.</div><form data-policy-form><input name="tool" value="$ssh" type="hidden"><select name="mode"><option value="ask">Ask</option><option value="allow">Permitted</option></select><div data-ssh-risk><input type="checkbox" name="acknowledgeSshRisk"></div><small data-unsaved hidden>Unsaved changes</small><button>Save</button></form>`, "https://panelavo.cloud/chatgpt?saved=1#permissions");
+  const dom = render(`<div data-policy-saved role="status">Permissions saved.</div><form data-policy-form><input name="tool" value="$ssh" type="hidden"><select name="mode"><option value="ask">Ask</option><option value="allow">Permitted</option></select><div data-ssh-risk><input type="checkbox" name="acknowledgeSshRisk"></div><small data-unsaved hidden>Unsaved changes</small><button>Save</button></form>`, "https://panelavo.cloud/permissions?saved=1");
   const { document, Event } = dom.window;
   assert.equal(dom.window.location.search, "");
   assert.equal(document.querySelector("[data-policy-saved]").hidden, false);
@@ -121,42 +121,17 @@ test("old saved feedback disappears on a new edit or failed validation and does 
   dom.window.close();
 });
 
-test("tabs honor the hash and support roving keyboard navigation", () => {
-  const dom = render(
-    `<section data-tabs>
-      <div role="tablist">
-        <button role="tab" id="tab-overview" aria-controls="panel-overview" data-tab="overview">Overview</button>
-        <button role="tab" id="tab-permissions" aria-controls="panel-permissions" data-tab="permissions">Permissions</button>
-        <button role="tab" id="tab-ssh" aria-controls="panel-ssh" data-tab="ssh">SSH</button>
-        <button role="tab" id="tab-activity" aria-controls="panel-activity" data-tab="activity">Activity</button>
-      </div>
-      <div id="panel-overview" data-panel="overview">Overview panel</div>
-      <div id="panel-permissions" data-panel="permissions">Permissions panel</div>
-      <div id="panel-ssh" data-panel="ssh">SSH panel</div>
-      <div id="panel-activity" data-panel="activity">Activity panel</div>
-    </section>`,
-    "https://panelavo.cloud/chatgpt#ssh",
-  );
-  const { document, KeyboardEvent } = dom.window;
-  const ssh = document.querySelector('[data-tab="ssh"]');
-  const activity = document.querySelector('[data-tab="activity"]');
-
-  assert.equal(document.documentElement.classList.contains("js-ready"), true);
-  assert.equal(ssh.getAttribute("aria-selected"), "true");
-  assert.equal(ssh.tabIndex, 0);
-  assert.equal(document.querySelector('[data-panel="ssh"]').hidden, false);
-  assert.equal(document.querySelector('[data-panel="overview"]').hidden, true);
-
-  ssh.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  assert.equal(activity.getAttribute("aria-selected"), "true");
-  assert.equal(activity.tabIndex, 0);
-  assert.equal(document.activeElement, activity);
-  assert.equal(dom.window.location.hash, "#activity");
-
-  activity.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
-  assert.equal(document.querySelector('[data-tab="overview"]').getAttribute("aria-selected"), "true");
-  assert.equal(dom.window.location.hash, "#overview");
-  dom.window.close();
+test("the sidebar links directly to each workspace and keeps administration owner-only", () => {
+  for (const role of ["owner", "member"]) {
+    const dom = new JSDOM(renderChatgpt({ account: { username: "sample", role } }));
+    const nav = dom.window.document.querySelector(".workspace-nav");
+    const paths = ["/dashboard", "/servers", "/chatgpt", "/permissions", "/ssh", "/activity", "/account"];
+    if (role === "owner") paths.push("/admin");
+    assert.deepEqual([...nav.querySelectorAll("a")].map(a => a.getAttribute("href")), paths);
+    assert.equal(nav.querySelector('[aria-current="page"]').getAttribute("href"), "/chatgpt");
+    assert.ok(nav.querySelector('form[action="/logout"]'));
+    dom.window.close();
+  }
 });
 
 test("filter searches rendered text and data-search and updates its empty state", () => {
@@ -284,7 +259,7 @@ test("SSH risk acknowledgement appears only for an allowed SSH tool", () => {
 test("rendered ChatGPT settings progressively enhance without changing or submitting policy values", () => {
   const csrf = "c".repeat(64);
   const serverId = "123e4567-e89b-42d3-a456-426614174000";
-  const html = renderChatgpt({
+  const html = renderPermissions({
     account: { id: "account", username: "mukut", displayName: "Mukut", role: "owner" },
     csrf,
     connections: [{ id: serverId, origin: "https://panel.example", serverIp: "203.0.113.10", region: "Dhaka", status: "active" }],
@@ -295,12 +270,12 @@ test("rendered ChatGPT settings progressively enhance without changing or submit
   });
   const dom = new JSDOM(html, {
     runScripts: "dangerously",
-    url: "https://panelavo.cloud/chatgpt#permissions",
+    url: "https://panelavo.cloud/permissions",
   });
   const { document, Event } = dom.window;
   const panels = Array.from(document.querySelectorAll("[data-panel]"));
 
-  assert.deepEqual(panels.map((panel) => panel.getAttribute("data-panel")), ["overview", "permissions", "ssh", "activity"]);
+  assert.deepEqual(panels.map((panel) => panel.getAttribute("data-panel")), ["permissions"]);
   assert.ok(panels.every((panel) => panel.hidden === false), "all settings remain visible without JavaScript");
 
   const findPolicy = (tool, selectedServerId, action = "") => Array.from(document.querySelectorAll("[data-policy-form]")).find((form) =>
@@ -327,9 +302,9 @@ test("rendered ChatGPT settings progressively enhance without changing or submit
   });
   enhance(dom);
 
-  assert.equal(document.querySelector('[data-tab="permissions"]').getAttribute("aria-selected"), "true");
+  assert.ok(document.querySelector('a[href="/permissions"][aria-current="page"]'));
   assert.equal(document.querySelector('[data-panel="permissions"]').hidden, false);
-  assert.equal(document.querySelector('[data-panel="overview"]').hidden, true);
+  assert.equal(document.querySelector('[data-panel="overview"]'), null);
   assert.equal(readDefault.elements.namedItem("mode").value, "block");
   assert.equal(sshOverride.elements.namedItem("mode").value, "allow");
 
@@ -392,7 +367,7 @@ test("the servers page leads to each overview and starts a new account with the 
   assert.equal(empty.querySelector(".connect-server"), null);
 
   const listed = page({ connections: [server] });
-  assert.equal(listed.querySelector(`.server-card-head a[href="/servers/${id}"]`)?.textContent, "Overview");
+  assert.equal(listed.querySelector(`.server-card-head .server-actions a[href="/servers/${id}"]`)?.textContent, "Overview");
   assert.equal(listed.querySelector("#server-search"), null, "a short list needs no search");
   assert.ok(listed.querySelector('.connect-server input[name="origin"]'));
   assert.ok(page({ connections: [{ ...server, status: "reauthorize" }] }).querySelector(`.server-card-head form[action="/servers/${id}/reconnect"]`));

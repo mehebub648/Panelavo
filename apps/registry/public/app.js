@@ -1,7 +1,6 @@
 (() => {
   "use strict";
 
-  const tabKeys = new Set(["overview", "permissions", "ssh", "activity"]);
   const sshTools = new Set(["$ssh", "panelavo_ssh_command"]);
   const copyTimers = new WeakMap();
   const policyStates = new Map();
@@ -16,87 +15,43 @@
     }
   }
 
-  function setupTabs(root) {
-    const tabs = Array.from(root.querySelectorAll("[data-tab]"));
-    const panels = Array.from(root.querySelectorAll("[data-panel]"));
-    const panelsByKey = new Map(
-      panels
-        .map((panel) => [panel.getAttribute("data-panel"), panel])
-        .filter(([key]) => tabKeys.has(key)),
-    );
-    const usableTabs = tabs.filter((tab) => {
-      const key = tab.getAttribute("data-tab");
-      return tabKeys.has(key) && panelsByKey.has(key);
-    });
-
-    if (usableTabs.length === 0) return;
-
-    const keyFromHash = () => {
-      let hash = window.location.hash.slice(1);
-      try {
-        hash = decodeURIComponent(hash);
-      } catch {
-        return null;
-      }
-      return usableTabs.some((tab) => tab.getAttribute("data-tab") === hash)
-        ? hash
-        : null;
+  function setupMenu() {
+    const drawer = document.getElementById("mobile-menu");
+    if (!drawer?.showModal) return;
+    const header = document.querySelector(".app-header");
+    const nav = header.querySelector(".workspace-nav");
+    const button = header.querySelector(".menu-toggle");
+    const small = window.matchMedia("(max-width: 980px)");
+    const arrange = () => {
+      if (drawer.open) drawer.close();
+      button.hidden = !small.matches;
+      (small.matches ? drawer : header).append(nav);
     };
+    button.addEventListener("click", () => {
+      drawer.showModal();
+      button.setAttribute("aria-expanded", "true");
+    });
+    drawer.addEventListener("close", () => {
+      button.setAttribute("aria-expanded", "false");
+      if (!button.hidden) button.focus();
+    });
+    drawer.addEventListener("click", (event) => {
+      if (event.target === drawer && event.clientX > drawer.getBoundingClientRect().right) drawer.close();
+    });
+    small.addEventListener("change", arrange);
+    arrange();
+  }
 
-    const activate = (key, { focus = false, updateHash = false } = {}) => {
-      const activeTab = usableTabs.find(
-        (tab) => tab.getAttribute("data-tab") === key,
-      );
-      if (!activeTab) return;
-
-      for (const tab of usableTabs) {
-        const selected = tab === activeTab;
-        tab.setAttribute("aria-selected", String(selected));
-        tab.tabIndex = selected ? 0 : -1;
-      }
-      for (const [panelKey, panel] of panelsByKey) {
-        panel.hidden = panelKey !== key;
-      }
-
-      if (focus) activeTab.focus();
-      if (updateHash && window.location.hash !== `#${key}`) {
-        window.history.replaceState(null, "", `#${key}`);
+  function setupLegacyLinks() {
+    if (location.pathname !== "/chatgpt") return;
+    const follow = () => {
+      const page = location.hash.slice(1);
+      if (["permissions", "ssh", "activity"].includes(page)) {
+        location.replace("/" + page + location.search);
       }
     };
-
-    const initiallySelected = usableTabs.find(
-      (tab) => tab.getAttribute("aria-selected") === "true",
-    );
-    activate(
-      keyFromHash() || initiallySelected?.getAttribute("data-tab") || usableTabs[0].getAttribute("data-tab"),
-    );
-
-    for (const tab of usableTabs) {
-      tab.addEventListener("click", (event) => {
-        event.preventDefault();
-        activate(tab.getAttribute("data-tab"), { updateHash: true });
-      });
-      tab.addEventListener("keydown", (event) => {
-        const currentIndex = usableTabs.indexOf(tab);
-        let nextIndex = null;
-        if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % usableTabs.length;
-        if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + usableTabs.length) % usableTabs.length;
-        if (event.key === "Home") nextIndex = 0;
-        if (event.key === "End") nextIndex = usableTabs.length - 1;
-        if (nextIndex === null) return;
-
-        event.preventDefault();
-        activate(usableTabs[nextIndex].getAttribute("data-tab"), {
-          focus: true,
-          updateHash: true,
-        });
-      });
-    }
-
-    window.addEventListener("hashchange", () => {
-      const key = keyFromHash();
-      if (key) activate(key);
-    });
+    window.addEventListener("hashchange", follow);
+    follow();
   }
 
   function setupFilter(scope) {
@@ -502,7 +457,8 @@
   }
 
   function setup() {
-    document.querySelectorAll("[data-tabs]").forEach((root) => safely(() => setupTabs(root)));
+    safely(setupMenu);
+    safely(setupLegacyLinks);
     document.querySelectorAll("[data-filter-scope]").forEach((scope) => safely(() => setupFilter(scope)));
     document.querySelectorAll("[data-passkey]").forEach((root) => safely(() => setupPasskey(root)));
     document.querySelectorAll("[data-server-status]").forEach((badge) => safely(() => setupServerStatus(badge)));
@@ -513,14 +469,14 @@
     })));
     safely(setupPolicySaving);
     safely(setupLinkedDetails);
-    if (document.querySelector("[data-policy-saved]") && window.location.pathname === "/chatgpt") {
+    if (document.querySelector("[data-policy-saved]") && window.location.pathname === "/permissions") {
       safely(() => {
         const url = new URL(window.location.href);
         url.searchParams.delete("saved");
         window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
       });
     }
-    if (window.location.pathname === "/chatgpt" && window.location.hash === "#permissions") {
+    if (window.location.pathname === "/permissions") {
       safely(() => {
         const id = new URL(window.location.href).searchParams.get("focus");
         const control = id && document.getElementById(id);
