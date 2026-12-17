@@ -1,6 +1,6 @@
 {
   "name": "panelavo",
-  "version": "0.1.363",
+  "version": "0.1.364",
   "private": true,
   "engines": {
     "node": ">=20.9.0"
@@ -65,7 +65,8 @@
       "source-map-js": "1.2.2",
       "cross-spawn": "7.1.1",
       "@modelcontextprotocol/client>zod": "4.6.7",
-      "@modelcontextprotocol/server>zod": "4.6.7"
+      "@modelcontextprotocol/server>zod": "4.6.7",
+      "semver@>=7.0.0 <7.8.6": "7.8.6"
     }
   },
   "packageManager": "pnpm@10.12.1",
