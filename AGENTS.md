@@ -10,6 +10,7 @@ Panelavo is a Next.js 15 companion UI for a local CloudPanel installation. Cloud
 - `src/server/sites/site-operations.ts`: Operations capability normalization, preflight policy, and server-owned plans.
 - `src/server/auth`: authentication, authorization, and sessions.
 - `src/server/mcp`: personal bearer tokens, same-origin OAuth, remote Streamable HTTP MCP, and role-aware website tools.
+- `plugins/panelavo/skills`: the AI guides, served by every MCP server (`src/server/mcp/skills.ts`) and packed into the plugins. `apps/registry/skills` is a copy for the Cloud: after an edit run `node scripts/sync-cloud-skills.mjs`, and bump `plugins/panelavo/plugin.json` together with its `.claude-plugin/plugin.json`.
 - `src/server/updates` and `scripts/self-update.sh`: staged, non-root panel updates.
 - `scripts/cloudpanel-bridge.php`: allow-listed local Symfony/Doctrine bridge for CloudPanel reads and narrowly mapped site-management actions. `--daemon` runs it as the long-lived broker (`panelavo-broker.service`, fork per request on `/run/panelavo-broker/broker.sock`); `src/server/cloudpanel/broker-socket.ts` is its client, with the one-shot `sudo` broker as fallback. Both run one request path: never add daemon-only actions or let anyone but root and the panel user open the socket.
 - `setup.sh`: root provisioning for supported Debian/Ubuntu servers.
@@ -53,6 +54,8 @@ Self-updates must run as the panel site user, preserve `.data` and `.env.local`,
 - **Panelavo Cloud (production `panelavo.cloud`, `apps/registry`)** also runs on `91.108.104.57`: PM2 `panelavo-registry` of site user `site-22002`, port 22002, folder `/home/site-22002/htdocs/site-22002.91.108.104.57.mehebub.com` (not a git checkout; `.env` and `.data` hold its secrets, data and `registry.json.keys.json`). Node is `/home/site-22002/.nvm/versions/node/v22.23.4/bin`. Deploy: push; `git pull --ff-only` in `/root/panelavo-release-0.1.227`; back up the folder (minus `.data/dbip-city-lite.mmdb`) to `/root/panelavo-deploy-backups/pre-cloud-<version>-<ts>/`; as `site-22002` extract `git archive HEAD apps/registry` into a private stage folder, `npx pnpm@10.12.1 install --frozen-lockfile --prod`, run `node --test` (server/ui tests need jsdom, run them locally); rehearse `start.mjs` on a spare port against a copy of `.data`; then `rsync -a --delete --exclude=/.env --exclude=/.data <stage>/ <folder>/`, `pm2 reload panelavo-registry`, check `/healthz`, `/`, OAuth discovery and the `/mcp` 401 challenge. Rollback must restore `.data` with the code.
 
 ## Learned
+
+- AI assistants must report Panelavo errors, bugs and improvement ideas themselves, without asking the user (user, 2026-12-17). Keep that rule in the first 512 characters of the MCP instructions (ChatGPT and Codex show the model no more) and the whole text under 2,048 (`src/server/mcp/instructions.ts`, `apps/registry/plugin-mcp.mjs`, `src/server/plugin/server.ts`).
 
 - Each server panel is the main app and must work fully when `panelavo.cloud` is offline; the Cloud is an optional multi-panel add-on (user, 2026-12-17). Give the Cloud read-mostly overviews and only light actions through the panel's own MCP tools, and link into the panel for real management; never make a panel feature depend on the Cloud.
 

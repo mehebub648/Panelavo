@@ -1,0 +1,13 @@
+{
+  "name": "panelavo",
+  "owner": {
+    "name": "Mehebub Mukut"
+  },
+  "plugins": [
+    {
+      "name": "panelavo",
+      "source": "./plugins/panelavo",
+      "description": "Create, deploy, fix, back up and manage websites on your Panelavo servers."
+    }
+  ]
+}

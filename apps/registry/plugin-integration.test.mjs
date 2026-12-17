@@ -181,6 +181,7 @@ test("browser OAuth connects an exact account to the real HTTP MCP transport and
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((tool) => tool.name), [
     "panelavo_report_issue",
+    "panelavo_get_guide",
     "panelavo_get_profile",
     "panelavo_connected_servers",
     "panelavo_list_websites",

@@ -26,6 +26,7 @@ import {
 import { requiresMcpConfirmation } from "@/server/mcp/confirmation-policy";
 import { createMcpConfirmationManager } from "@/server/mcp/confirmation";
 import { PANELAVO_INSTRUCTIONS } from "@/server/mcp/instructions";
+import { registerGuideTool } from "@/server/mcp/skills";
 import {
   beginArtifactUpload,
   completedArtifactPath,
@@ -597,6 +598,8 @@ export function createPanelavoMcpServer(
       () => reportPanelavoIssue(actor, input),
     ),
   );
+
+  registerGuideTool(server);
 
   registerAccountSshTools(server, actor, {
     hasAdminScope,

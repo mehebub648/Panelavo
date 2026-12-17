@@ -90,6 +90,7 @@ import { createPanelavoMcpServer } from "./server";
 
 const BASE_TOOLS = [
   "panelavo_report_issue",
+  "panelavo_get_guide",
   "panelavo_get_installation_identity",
   "panelavo_get_site",
   "panelavo_get_site_dns",

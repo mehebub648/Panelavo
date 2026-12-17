@@ -15,6 +15,8 @@ export type PublicOperation = {
 };
 
 const replaced = new Set([
+  // The gateway has its own copy, which needs no server.
+  "panelavo_get_guide",
   "panelavo_start_site_job",
   "panelavo_run_site_recovery",
   "panelavo_configure_deploy_hooks",

@@ -194,7 +194,7 @@ test("issue reporting persists sanitized feedback without native access, confirm
   const connected = await connect(fx, async () => { throw new Error("Reporting must not ask for a server change"); });
   t.after(async () => { await connected.client.close(); await connected.server.close(); });
   const tools = (await connected.client.listTools()).tools;
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 9);
   assert.equal(tools.find((tool) => tool.name === "panelavo_report_issue").annotations.destructiveHint, false);
   const args = { category: "bug", title: "Operations result missing", description: "A result is blank. Authorization: Bearer hidden-report-credential", serverId: SERVER, toolName: "panelavo_read_server" };
   let result = await connected.client.callTool({ name: "panelavo_report_issue", arguments: args });

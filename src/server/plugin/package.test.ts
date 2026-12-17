@@ -1,8 +1,11 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   buildPanelavoClaudePluginZip,
   buildPanelavoPluginZip,
 } from "./package";
+
+const skillNames = readdirSync("plugins/panelavo/skills");
 
 function storedFiles(archive: Buffer) {
   const files = new Map<string, Buffer>();
@@ -64,7 +67,7 @@ describe("downloadable Panelavo plugin", () => {
         "panelavo-servers/assets/icon-dark.png",
         "panelavo-servers/mcp.json",
         "panelavo-servers/plugin.json",
-        "panelavo-servers/skills/panelavo/SKILL.md",
+        ...skillNames.map((name) => `panelavo-servers/skills/${name}/SKILL.md`),
       ].sort(),
     );
     expect(files.get("panelavo-servers/mcp.json")!.toString("utf8")).toContain(
@@ -90,9 +93,11 @@ describe("downloadable Panelavo plugin", () => {
     expect(
       files.get("panelavo-servers/plugin.json")!.toString("utf8"),
     ).toContain("https://selected.panel.example/connect/privacy");
-    const skill = files
-      .get("panelavo-servers/skills/panelavo/SKILL.md")!
-      .toString("utf8");
+    const skill = skillNames
+      .map((name) =>
+        files.get(`panelavo-servers/skills/${name}/SKILL.md`)!.toString("utf8"),
+      )
+      .join("\n");
     expect(skill).toContain("default application port matches the site id");
     expect(skill).toContain("Inspection is read-only");
     expect(skill).toContain("without asking for another confirmation");
@@ -198,13 +203,15 @@ describe("downloadable Panelavo plugin", () => {
         "panelavo-claude/.claude-plugin/marketplace.json",
         "panelavo-claude/plugins/panelavo/.claude-plugin/plugin.json",
         "panelavo-claude/plugins/panelavo/.mcp.json",
-        "panelavo-claude/plugins/panelavo/skills/panelavo/SKILL.md",
+        ...skillNames.map(
+          (name) => `panelavo-claude/plugins/panelavo/skills/${name}/SKILL.md`,
+        ),
       ].sort(),
     );
     const read = (name: string) =>
       JSON.parse(files.get(`panelavo-claude/${name}`)!.toString("utf8"));
     const portable = JSON.parse(
-      (await import("node:fs")).readFileSync("plugins/panelavo/plugin.json", "utf8"),
+      readFileSync("plugins/panelavo/plugin.json", "utf8"),
     );
     expect(read(".claude-plugin/marketplace.json")).toMatchObject({
       name: "panelavo-local",
