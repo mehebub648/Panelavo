@@ -73,6 +73,13 @@ vi.mock("@/server/cloudpanel", () => ({
 vi.mock("@/server/registration/identity", () => ({
   getInstallationIdentity: mocks.getInstallationIdentity,
 }));
+vi.mock("@/server/settings/store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/server/settings/store")>(),
+  getServerProfile: async () => ({ nickname: "Primary", expiresOn: "", location: "", cloudLabel: "", cloudLocation: "" }),
+}));
+vi.mock("@/server/monitoring/panel-uptime", () => ({
+  getPanelUptime: async () => ({ upSince: 1, recordedSince: 1, percent: { day: 100, week: 100, month: 100 }, outages: [] }),
+}));
 vi.mock("@/server/feedback/report", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/server/feedback/report")>(),
   reportPanelavoIssue: mocks.reportPanelavoIssue,
@@ -97,6 +104,7 @@ const BASE_TOOLS = [
   "panelavo_get_site_domains",
   "panelavo_get_site_section",
   "panelavo_get_site_uptime",
+  "panelavo_list_activity",
   "panelavo_list_linked_services",
   "panelavo_list_sites",
   "panelavo_whoami",
@@ -506,6 +514,8 @@ describe("MCP role-aware tool surface", () => {
         version: "0.1.185",
         panelOrigin: "https://panel.example.test",
         accessPolicyProtocol: 1,
+        nickname: "Primary",
+        uptime: { upSince: 1, recordedSince: 1, percent: { day: 100, week: 100, month: 100 }, outages: [] },
         account: {
           id: `user-${role}`,
           displayName: role,

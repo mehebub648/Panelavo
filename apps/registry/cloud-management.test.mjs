@@ -10,6 +10,7 @@ import { ServerAuthorizationError } from "./cloud-remote.mjs";
 import { sanitizeConnection } from "./accounts.mjs";
 import { renderDashboard } from "./views.mjs";
 import { RegistryStore } from "./store.mjs";
+import { createActivityStore } from "./activity-store.mjs";
 
 const ORIGIN = "https://panelavo.cloud";
 const PANEL = "https://panel.example";
@@ -45,10 +46,17 @@ function toolResult(structuredContent) {
 function fakeClient(calls = []) {
   return {
     async listTools() { return { tools: [] }; },
-    async callTool({ name }) {
+    async callTool({ name, arguments: args }) {
       calls.push(name);
+      if (name === "panelavo_list_activity") {
+        // Two pages of two entries, then nothing new.
+        const all = [1, 2, 3, 4].map((seq) => ({ id: `entry-${seq}`, seq, at: `2026-12-17T10:0${seq}:00.000Z`, kind: "files", action: "file-manager.upload", summary: `Uploaded file ${seq}`, site: "Example.com", actor: "local-user", channel: "browser", result: "success" }));
+        const rest = all.filter((item) => item.seq > (args?.after ?? 0));
+        const page = rest.slice(0, 2);
+        return toolResult({ entries: page, cursor: page.at(-1)?.seq ?? 4, more: rest.length > 2 });
+      }
       if (name === "panelavo_whoami") return toolResult({ id: "local-user-id", username: "local-user", role: "admin" });
-      if (name === "panelavo_get_installation_identity") return toolResult({ installationId: INSTALLATION_ID, version: "1.2.3", publicIp: "8.8.8.8" });
+      if (name === "panelavo_get_installation_identity") return toolResult({ installationId: INSTALLATION_ID, version: "1.2.3", publicIp: "8.8.8.8", nickname: " Server 2 ", uptime: { upSince: 1, recordedSince: 1, percent: { day: 100, week: 99.9, month: 99.5 }, outages: [{ from: 5, to: 9 }, { from: "x" }] } });
       if (name === "panelavo_list_sites") return toolResult({ sites: [{ domain: "example.com" }] });
       throw new Error(`Unexpected tool ${name}`);
     },
@@ -91,8 +99,9 @@ async function fixture(options = {}) {
     { ...OWNER, passwordHash: "hidden", sessionVersion: 0 },
   ));
   const remote = mockRemote();
-  const manager = createCloudManagement({ store, origin: ORIGIN, secret: SECRET, lookupRegion: () => "California, United States", remote, cloudSsh: options.cloudSsh });
-  return { manager, remote, store, dataPath };
+  const activity = createActivityStore(join(directory, "server-activity"));
+  const manager = createCloudManagement({ store, origin: ORIGIN, secret: SECRET, lookupRegion: () => "California, United States", remote, cloudSsh: options.cloudSsh, activity });
+  return { manager, remote, store, dataPath, activity };
 }
 
 async function begin(manager, account = ALICE, csrf = "alice-csrf", administration = false) {
@@ -471,30 +480,48 @@ test("server overview reads live panel data, deep-links websites and restarts on
   assert.equal(other.status, 404);
 });
 
-test("server status comes from the server, refreshes an old version and stays private to its account", async () => {
-  const { manager, remote, store } = await fixture();
+test("server state comes from the ten-minute sync, never from a page view, and stays private to its account", async () => {
+  const { manager, remote, store, activity } = await fixture();
   await begin(manager);
   const id = "323e4567-e89b-42d3-a456-426614174000";
   const row = { id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, serverIp: "8.8.8.8", version: "0.1.209", status: "active", remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" }, lastCheckedAt: "2026-11-25T14:33:31.750Z", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 600_000 }, SECRET) };
   await store.mutate((state) => state.connections.push(row));
   let state = "offline";
-  remote.probe = async () => state;
+  let probes = 0;
+  remote.probe = async () => { probes += 1; return state; };
   const read = async (path = "/status", account = ALICE) => { const res = response(); await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/${id}${path}`), account, "csrf"); return res; };
 
-  assert.deepEqual(JSON.parse((await read()).body), { state: "offline", version: "0.1.209", lastCheckedAt: row.lastCheckedAt });
-  assert.equal(remote.calls.withClient.length, 0, "an offline server is not contacted again");
-  const page = await read("");
-  assert.equal(page.status, 502);
-  assert.match(page.body, /offline or cannot be reached/);
-  assert.match(page.body, />Offline</);
+  assert.deepEqual(JSON.parse((await read()).body), { state: null, stateCheckedAt: null, version: "0.1.209", lastCheckedAt: row.lastCheckedAt });
+  assert.equal(probes + remote.calls.withClient.length, 0, "reading the status contacts nobody");
   assert.equal((await read("/status", BOB)).status, 404);
 
+  // The server cannot be reached: the sync records why, from a health check.
+  const realWithClient = remote.withClient;
+  remote.withClient = async () => { throw new Error("connect ECONNREFUSED"); };
+  assert.deepEqual(await manager.syncAll(), { [id]: "offline" });
+  const offline = JSON.parse((await read()).body);
+  assert.equal(offline.state, "offline");
+  assert.ok(offline.stateCheckedAt);
+
+  // Back online: the sync reads the server's own nickname and uptime record.
+  remote.withClient = realWithClient;
   state = "online";
-  const next = await fixtureClock(() => read());
-  const result = JSON.parse(next.body);
-  assert.equal(result.state, "online");
-  assert.notEqual(result.version, "0.1.209");
-  assert.ok(Date.parse(result.lastCheckedAt) > Date.parse(row.lastCheckedAt));
+  assert.deepEqual(await manager.syncAll(), { [id]: "online" });
+  const synced = store.snapshot().connections.find((item) => item.id === id);
+  assert.equal(synced.state, "online");
+  assert.equal(synced.nickname, "Server 2");
+  assert.equal(synced.uptime.percent.month, 99.5);
+  assert.notEqual(synced.version, "0.1.209");
+  assert.ok(Date.parse(synced.lastCheckedAt) > Date.parse(row.lastCheckedAt));
+  assert.equal(JSON.parse((await read()).body).state, "online");
+
+  // The same sync copies the server's activity log, page by page, from its cursor.
+  assert.deepEqual((await activity.list([id])).map((item) => [item.summary, item.site, item.connectionId]), [1, 2, 3, 4].map((seq) => [`Uploaded file ${seq}`, "example.com", id]));
+  assert.equal(await activity.cursor(id), 4);
+  const before = remote.calls.tools.filter((name) => name === "panelavo_list_activity").length;
+  await manager.syncAll();
+  assert.equal((await activity.list([id])).length, 4, "entries are not copied twice");
+  assert.equal(remote.calls.tools.filter((name) => name === "panelavo_list_activity").length, before + 1);
 });
 
 // Moves past the 20 seconds during which a check is shared.

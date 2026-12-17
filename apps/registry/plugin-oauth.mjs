@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { renderHandoff } from "./views.mjs";
-import { normalizeConnectionLabel } from "./accounts.mjs";
+import { readNickname } from "./accounts.mjs";
 import { createClientMetadata, isMetadataClientId } from "./client-metadata.mjs";
 
 const SCOPE = "panelavo:access";
@@ -139,8 +139,8 @@ function destination(request) {
 
 function consentPage(account, csrf, requestValue, request, connections, strongAuth) {
   const rows = connections.map((item) => {
-    const label = normalizeConnectionLabel(item.label);
-    const name = `${item.serverIp || "IP unavailable"}${label ? ` (${label})` : ""}`;
+    const nickname = readNickname(item.nickname);
+    const name = nickname ? `${nickname} (${item.serverIp || "IP unavailable"})` : item.serverIp || "IP unavailable";
     return `<li><strong>${escape(name)}</strong><br><small>${escape(item.region || "Region unavailable")} · ${escape(item.remoteUser?.username || "Local account unavailable")}</small></li>`;
   }).join("");
   return renderHandoff(`Connect ${request.clientName}`, `<h1>Connect ${escape(request.clientName)} to Panelavo?</h1><p>Signed in as <strong>${escape(account.username)}</strong>.</p><p><small>${escape(destination(request))}</small></p><p>This gives the app access to the servers connected to this Panelavo account, limited by each server's live permissions. Servers connected to this account later will also be available.</p><ul>${rows || "<li>No active servers are currently connected.</li>"}</ul><h2>App permissions</h2><ul><li><strong>Website tools:</strong> use each linked local account's live permissions.</li><li><strong>Account and panel administration:</strong> available only where that linked account is currently a Super Admin, and still follows your Panelavo Cloud access policy.</li><li><strong>Account SSH:</strong> blocked until you enroll and approve it separately for that exact server.</li></ul><p>Unknown, sensitive and write actions ask before they run. Passwords, MFA secrets and native browser sessions are never shared with the app.</p><p>This connection lasts up to 30 days. Disconnect it any time on the <a href="/chatgpt">AI assistants page</a>. Panelavo never shares local passwords or stored SSH keys.</p>${strongAuth ? "" : '<div class="alert alert-error" role="alert">Confirm it’s you with a passkey or your authenticator app on the <a href="/account?reauth=required" target="_blank" rel="noopener">Account page</a>, then reload this approval.</div>'}<form method="post" action="/plugin/oauth/authorize"><input type="hidden" name="request" value="${escape(requestValue)}"><input type="hidden" name="csrf" value="${escape(csrf)}"><button class="button" name="decision" value="approve"${strongAuth ? "" : " disabled"}>Allow these permissions</button><button class="button button-secondary" name="decision" value="deny">Cancel</button></form>`);

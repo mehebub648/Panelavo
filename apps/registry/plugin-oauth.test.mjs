@@ -43,7 +43,7 @@ async function fixture(options = {}) {
   await store.mutate((state) => {
     state.accounts.push(account, other);
     state.connections.push(
-      { id: "423e4567-e89b-42d3-a456-426614174000", accountId: ACCOUNT, status: "active", serverIp: "91.108.104.57", region: "Mumbai", label: "Main", remoteUser: { username: "local-alice" } },
+      { id: "423e4567-e89b-42d3-a456-426614174000", accountId: ACCOUNT, status: "active", serverIp: "91.108.104.57", region: "Mumbai", nickname: "Main", remoteUser: { username: "local-alice" } },
       { id: "523e4567-e89b-42d3-a456-426614174000", accountId: OTHER, status: "active", serverIp: "203.0.113.9", region: "Other", remoteUser: { username: "other-local" } },
     );
   });
@@ -81,7 +81,7 @@ test("plugin discovery, DCR, safe login return, and consent expose only owned se
   assert.equal(safePluginReturnPath(next, ORIGIN), next);
   assert.equal(safePluginReturnPath("https://evil.example/plugin/oauth/authorize?request=" + opaque, ORIGIN), null);
   const consent = await call(fx.provider, "GET", next, undefined, undefined, fx.context);
-  assert.match(consent.body, /91\.108\.104\.57 \(Main\)/);
+  assert.match(consent.body, /Main \(91\.108\.104\.57\)/);
   assert.match(consent.body, /Mumbai · local-alice/);
   assert.doesNotMatch(consent.body, /203\.0\.113\.9|passwordHash|sessionVersion/);
   assert.match(consent.body, /Servers connected to this account later will also be available/);

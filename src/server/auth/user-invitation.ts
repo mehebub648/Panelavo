@@ -1,9 +1,10 @@
+import { withActivity } from "@/server/activity/site-activity";
 import { createInvite } from "./invites";
 import { AppError } from "@/server/cloudpanel/errors";
 import type { PanelActor } from "./site-access";
 import type { PanelRole } from "@/types/cloudpanel";
 const PANEL_ROLES: PanelRole[] = ["super-admin", "manager", "admin", "user"];
-export async function createUserInvitation(
+async function createUserInvitationNow(
   actor: PanelActor,
   body: Record<string, unknown>,
   origin: string,
@@ -38,4 +39,13 @@ export async function createUserInvitation(
     invitedBy: actor.user.username,
   });
   return { inviteUrl: `${origin}/invite/${token}`, invitation };
+}
+
+export function createUserInvitation(actor: PanelActor, body: Record<string, unknown>, origin: string) {
+  return withActivity(
+    actor,
+    null,
+    { kind: "server", action: "users.invite", summary: `Invited panel user ${String(body.username ?? "").slice(0, 160)}`.trim() },
+    () => createUserInvitationNow(actor, body, origin),
+  );
 }

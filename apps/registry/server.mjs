@@ -14,6 +14,7 @@ import { RegistryStore } from "./store.mjs";
 import * as registryViews from "./views.mjs";
 import { createRegionLookup, isPublicIp } from "./location.mjs";
 import { createCloudManagement, openCredentials, sealCredentials } from "./cloud-management.mjs";
+import { createActivityStore } from "./activity-store.mjs";
 import { createSsoProvider, safeSsoReturnPath } from "./sso.mjs";
 import { createAccountPluginOAuth, safePluginReturnPath } from "./plugin-oauth.mjs";
 import { createAccountPluginMcp } from "./plugin-mcp.mjs";
@@ -31,7 +32,6 @@ import {
   hasStrongAuth,
   isValidPassword,
   isValidUsername,
-  normalizeConnectionLabel,
   normalizeUsername,
   publicAccount,
   sanitizeConnection,
@@ -100,29 +100,41 @@ function panelOrigin(value) {
   } catch { return null; }
 }
 
-// Filter by owner before resolving server labels or applying pagination.
-function activityModel(state, accountId, connections, filters) {
+// Cloud events (connections, AI permissions) and each server's own activity
+// log (files, domains, SSL, commands...), filtered by owner before resolving
+// server names or applying pagination.
+const ACTIVITY_FILTERS = ["category", "server", "site", "result", "via", "q"];
+async function activityModel(state, accountId, connections, filters, activity) {
   const byId = new Map(connections.map((row) => [row.id, row]));
-  const category = filters?.get("category") || "";
-  const server = filters?.get("server") || "";
+  const value = (name) => String(filters?.get(name) ?? "").trim().slice(0, 200);
+  const filter = Object.fromEntries(ACTIVITY_FILTERS.map((name) => [name, value(name)]));
+  filter.site = filter.site.toLowerCase();
+  const query = filter.q.toLowerCase();
   const page = Math.max(1, Math.min(100000, parseInt(filters?.get("page"), 10) || 1));
   const size = filters ? 30 : 5;
-  const items = [];
-  function include(event, group, id) {
-    if (event.accountId !== accountId || (category && category !== group)) return;
-    if (server && server !== (id || "account")) return;
-    if (id && !byId.has(id)) return;
-    items.push({ event, category: group, server: byId.get(id) });
-  }
+  const all = [];
+  const add = (item) => { if (!item.connectionId || byId.has(item.connectionId)) all.push({ ...item, server: byId.get(item.connectionId) }); };
   for (const event of state.events) {
-    if (event.connectionId) include(event, event.type === "site.restarted" ? "operations" : "servers", event.connectionId);
+    if (event.accountId !== accountId || !event.connectionId) continue;
+    add({ at: event.at, category: event.type === "site.restarted" ? "deploy" : "servers", connectionId: event.connectionId, site: typeof event.domain === "string" ? event.domain.toLowerCase() : null, channel: "cloud", result: "success", event });
   }
   for (const event of state.appPolicyEvents) {
-    const permission = /^app\.(policy_|server_)/.test(event.type);
-    include(event, permission ? "permissions" : "apps", event.serverId || event.connectionId);
+    if (event.accountId !== accountId) continue;
+    add({ at: event.at, category: /^app\.(policy_|server_)/.test(event.type) ? "permissions" : "apps", connectionId: event.serverId || event.connectionId || null, site: null, channel: "cloud", result: "success", event });
   }
-  items.sort((a, b) => String(b.event.at).localeCompare(String(a.event.at)));
-  return { items: items.slice((page - 1) * size, page * size), more: items.length > page * size, page, server, category };
+  if (activity) {
+    for (const entry of await activity.list(connections.map((row) => row.id))) add({ at: entry.at, category: entry.kind, connectionId: entry.connectionId, site: entry.site, channel: entry.channel, result: entry.result, entry });
+  }
+  const sites = [...new Set(all.map((item) => item.site).filter(Boolean))].sort();
+  const matches = (item) =>
+    (!filter.category || item.category === filter.category) &&
+    (!filter.server || filter.server === (item.connectionId || "account")) &&
+    (!filter.site || item.site === filter.site) &&
+    (!filter.result || item.result === filter.result) &&
+    (!filter.via || item.channel === filter.via) &&
+    (!query || [item.entry?.summary, item.entry?.command, item.entry?.actor, item.entry?.error, item.site, item.event?.type, item.event?.tool, item.server?.nickname, item.server?.serverIp].some((text) => typeof text === "string" && text.toLowerCase().includes(query)));
+  const items = all.filter(matches).sort((x, y) => String(y.at).localeCompare(String(x.at)));
+  return { items: items.slice((page - 1) * size, page * size), more: items.length > page * size, page, filters: filter, sites, total: items.length };
 }
 
 function safeNext(value, origin) {
@@ -287,7 +299,7 @@ function clientView(state) {
 }
 
 function ownerViewModel(state, account, csrfToken, invite = null) {
-  const connections = state.connections.map(sanitizeConnection).map((connection) => connection.accountId === account.id ? connection : { ...connection, label: null });
+  const connections = state.connections.map(sanitizeConnection).map((connection) => connection.accountId === account.id ? connection : { ...connection, nickname: null });
   const installations = state.installations.map(sanitizeInstallation);
   const byInstallationId = new Map(installations.map((installation) => [installation.id, installation]));
   for (const connection of connections) {
@@ -298,7 +310,7 @@ function ownerViewModel(state, account, csrfToken, invite = null) {
       if (!existing.region) existing.region = connection.region;
       if (!existing.origin) existing.origin = connection.origin;
       if (!existing.lastSeenAt) existing.lastSeenAt = connection.lastCheckedAt;
-      if (connection.accountId === account.id && connection.label) existing.label = connection.label;
+      if (connection.accountId === account.id && connection.nickname) existing.nickname = connection.nickname;
       continue;
     }
     const installation = {
@@ -306,7 +318,7 @@ function ownerViewModel(state, account, csrfToken, invite = null) {
       clientId: null,
       serverIp: connection.serverIp,
       region: connection.region,
-      label: connection.accountId === account.id ? connection.label : null,
+      nickname: connection.accountId === account.id ? connection.nickname : null,
       version: connection.version,
       status: connection.status,
       origin: connection.origin,
@@ -328,11 +340,6 @@ function ownerViewModel(state, account, csrfToken, invite = null) {
     invite,
     summary: { accounts: state.accounts.length, connections: connections.length, installations: installations.length },
   };
-}
-
-function labelReturnPath(value, connectionId) {
-  if (value === `/servers/${connectionId}`) return value;
-  return "/servers";
 }
 
 function event(state, type, details = {}) {
@@ -409,12 +416,14 @@ export async function createRegistryServer(options = {}) {
     state.accounts.push({ id: randomUUID(), username: adminUsername, displayName: text(config.adminUser, 100), passwordHash: config.passwordHash, role: "owner", sessionVersion: 0, createdAt: at });
   });
   const lookupRegion = options.lookupRegion ?? await createRegionLookup(process.env.REGISTRY_GEOIP_PATH ?? join(dirname(config.dataPath), "dbip-city-lite.mmdb"));
+  const activity = options.activity ?? createActivityStore(join(dirname(config.dataPath), "server-activity"));
   const cloudManagement = options.cloudManagement ?? createCloudManagement({
     store,
     origin: config.origin,
     secret: keyring.delegation,
     cloudSshSecret: keyring.cloudSsh,
     lookupRegion,
+    activity,
   });
   const sso = await createSsoProvider({
     store,
@@ -514,10 +523,10 @@ export async function createRegistryServer(options = {}) {
         const owned = state.connections.filter((item) => item.accountId === account.id).map(sanitizeConnection);
         const base = { account, csrf: sessionCsrf };
         if (url.pathname === "/dashboard") {
-          return html(res, registryViews.renderOverview({ ...base, connections: owned, ...activityModel(state, account.id, owned) }));
+          return html(res, registryViews.renderOverview({ ...base, connections: owned, ...await activityModel(state, account.id, owned, null, activity) }));
         }
         if (url.pathname === "/activity") {
-          return html(res, registryViews.renderActivity({ ...base, connections: owned, ...activityModel(state, account.id, owned, url.searchParams) }));
+          return html(res, registryViews.renderActivity({ ...base, connections: owned, ...await activityModel(state, account.id, owned, url.searchParams, activity) }));
         }
         const connections = owned.filter((row) => row.status === "active");
         if (url.pathname === "/setup") {
@@ -635,7 +644,7 @@ export async function createRegistryServer(options = {}) {
           const state = store.snapshot();
           const connections = state.connections.filter((connection) => connection.accountId === account.id).map(sanitizeConnection);
           const query = text(url.searchParams.get("q"), 120);
-          const matching = query ? connections.filter((connection) => [connection.serverIp, connection.region, connection.label, connection.origin, connection.remoteUser?.username].some((value) => typeof value === "string" && value.toLowerCase().includes(query.toLowerCase()))) : connections;
+          const matching = query ? connections.filter((connection) => [connection.serverIp, connection.region, connection.nickname, connection.origin, connection.remoteUser?.username].some((value) => typeof value === "string" && value.toLowerCase().includes(query.toLowerCase()))) : connections;
           return html(res, views.renderDashboard({
             account,
             csrf: sessionCsrf,
@@ -919,22 +928,6 @@ export async function createRegistryServer(options = {}) {
             return redirect(res, `/ssh?ssh=${encodeURIComponent(text(error?.message, 240) || "Account SSH could not be updated.")}`);
           }
         }
-        const labelMatch = url.pathname.match(/^\/servers\/([0-9a-f-]{36})\/label$/i);
-        if (labelMatch && UUID.test(labelMatch[1])) {
-          const connectionId = labelMatch[1].toLowerCase();
-          const label = normalizeConnectionLabel(form.label);
-          if (label === undefined) return json(res, 400, { error: "invalid_label" });
-          const updated = await store.mutate((state) => {
-            const connection = state.connections.find((item) => item.id === connectionId && item.accountId === account.id);
-            if (!connection) return false;
-            const previous = normalizeConnectionLabel(connection.label) ?? null;
-            if (label === null) delete connection.label;
-            else connection.label = label;
-            if (previous !== label) event(state, "server.label_changed", { accountId: account.id, connectionId, installationId: connection.installationId ?? null, fromLabel: previous, label });
-            return true;
-          });
-          return updated ? redirect(res, labelReturnPath(form.returnTo, connectionId)) : json(res, 404, { error: "not_found" });
-        }
         if (account.role !== "owner") return json(res, 403, { error: "forbidden" });
         if (!privilegeAuthOkay(session, accountRecord, currentTime)) return redirect(res, "/account?reauth=required");
         return await handleAdmin({ res, url, form, store, secret: config.sessionSecret, views, csrfToken: sessionCsrf, account });
@@ -946,7 +939,9 @@ export async function createRegistryServer(options = {}) {
       return json(res, 500, { error: "internal_error" });
     }
   });
-  server.on("close", () => { void pluginMcp.close(); });
+  server.on("close", () => { void pluginMcp.close(); cloudManagement.stopSync?.(); });
+  // Server state, nicknames and uptime come from this background sync, never from page views.
+  server.startServerSync = () => cloudManagement.startSync?.();
   return server;
 }
 
@@ -1145,6 +1140,7 @@ export async function startRegistry() {
   const port = Number.parseInt(process.env.PORT ?? "10444", 10);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT is invalid");
   server.listen(port, "127.0.0.1", () => console.log(`Panelavo registry listening on 127.0.0.1:${port}`));
+  server.startServerSync();
   return server;
 }
 

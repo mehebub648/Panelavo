@@ -59,7 +59,7 @@ export function ServerIdentityManager({
           <Input
             id="server-nickname"
             maxLength={60}
-            placeholder={value.cloudLabel || "Production EU"}
+            placeholder="Production EU"
             value={value.nickname}
             onChange={(event) =>
               setValue({ ...value, nickname: event.target.value })
@@ -68,9 +68,7 @@ export function ServerIdentityManager({
           />
           <p className="mt-1.5 text-xs text-slate-500">
             Shown at the top of every page so you always know which server you are in.
-            {value.cloudLabel
-              ? ` Leave it empty to use the Panelavo Cloud label, “${value.cloudLabel}”.`
-              : " Leave it empty to use this server's label in Panelavo Cloud."}
+            Panelavo Cloud shows the same name after its next sync (within 10 minutes).
           </p>
         </div>
         <div className="sm:col-span-2">

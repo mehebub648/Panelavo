@@ -23,7 +23,6 @@ vi.mock("@/server/settings/store", () => ({
 import {
   loadPanelavoAccountServers,
   refreshCloudServerIdentity,
-  updatePanelavoAccountServerLabel,
 } from "./panelavo-account-servers";
 
 const installationId = "11111111-1111-4111-8111-111111111111";
@@ -284,8 +283,8 @@ describe("Panelavo account server listing", () => {
   });
 });
 
-describe("Panelavo account server labels", () => {
-  it("accepts optional labels while retaining compatibility with an older Cloud list", async () => {
+describe("Panelavo account server nicknames", () => {
+  it("shows the nickname Cloud sends as the server label", async () => {
     const body = cloudResponse();
     const result = await loadPanelavoAccountServers({
       session: session(linkId),
@@ -301,120 +300,5 @@ describe("Panelavo account server labels", () => {
       label: "Server 1",
       serverIp: "203.0.113.8",
     });
-  });
-
-  it.each([
-    ["  Server 1  ", "Server 1"],
-    ["", null],
-  ])("saves only normalized label metadata: %s", async (input, saved) => {
-    const fetcher = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json(cloudResponse()))
-      .mockResolvedValueOnce(Response.json({ label: saved }));
-    const result = await updatePanelavoAccountServerLabel({
-      session: session(linkId),
-      localUserId: link.localUserId,
-      connectionId,
-      label: input as string,
-      fetcher,
-    });
-    expect(result).toEqual({ label: saved });
-    expect(JSON.stringify(result)).not.toContain(link.serverListToken);
-    expect(fetcher).toHaveBeenLastCalledWith(
-      `https://panelavo.cloud/api/account/servers/${connectionId}/label`,
-      expect.objectContaining({
-        method: "POST",
-        redirect: "error",
-        cache: "no-store",
-        headers: expect.objectContaining({
-          authorization: `Bearer ${link.serverListToken}`,
-        }),
-        body: JSON.stringify({ label: saved || "" }),
-      }),
-    );
-  });
-
-  it("does not send a mutation for a server outside the verified account list", async () => {
-    const fetcher = vi.fn(async () => Response.json(cloudResponse()));
-    await expect(
-      updatePanelavoAccountServerLabel({
-        session: session(linkId),
-        localUserId: link.localUserId,
-        connectionId: "44444444-4444-4444-8444-444444444444",
-        label: "Other",
-        fetcher,
-      }),
-    ).rejects.toMatchObject({ status: 403 });
-    expect(fetcher).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not mutate with mismatched source identity or revoked/expired local authorization", async () => {
-    const invalid = cloudResponse({
-      source: { ...cloudResponse().source, userId: "other" },
-    });
-    const fetcher = vi.fn(async () => Response.json(invalid));
-    const input = {
-      session: session(linkId),
-      localUserId: link.localUserId,
-      connectionId,
-      label: "Server",
-      fetcher,
-    };
-    await expect(updatePanelavoAccountServerLabel(input)).rejects.toMatchObject(
-      { status: 403 },
-    );
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    fetcher.mockClear();
-    mocks.grantActive.mockResolvedValue(false);
-    await expect(updatePanelavoAccountServerLabel(input)).rejects.toMatchObject(
-      { status: 403 },
-    );
-    expect(fetcher).not.toHaveBeenCalled();
-    mocks.grantActive.mockResolvedValue(true);
-    mocks.listLinks.mockResolvedValue([
-      { ...link, serverListExpiresAt: Date.now() - 1 },
-    ]);
-    await expect(updatePanelavoAccountServerLabel(input)).rejects.toMatchObject(
-      { status: 403 },
-    );
-    expect(fetcher).not.toHaveBeenCalled();
-  });
-
-  it.each(["a".repeat(81), "two\nlines", "bad\u0000label"])(
-    "rejects an invalid label before contacting Cloud",
-    async (label) => {
-      const fetcher = vi.fn();
-      await expect(
-        updatePanelavoAccountServerLabel({
-          session: session(linkId),
-          localUserId: link.localUserId,
-          connectionId,
-          label,
-          fetcher,
-        }),
-      ).rejects.toBeTruthy();
-      expect(fetcher).not.toHaveBeenCalled();
-    },
-  );
-
-  it("reports a rejected or unconfirmed save without claiming success", async () => {
-    for (const response of [
-      new Response(null, { status: 401 }),
-      Response.json({ label: "Different" }),
-    ]) {
-      const fetcher = vi
-        .fn()
-        .mockResolvedValueOnce(Response.json(cloudResponse()))
-        .mockResolvedValueOnce(response);
-      await expect(
-        updatePanelavoAccountServerLabel({
-          session: session(linkId),
-          localUserId: link.localUserId,
-          connectionId,
-          label: "Server 1",
-          fetcher,
-        }),
-      ).rejects.toBeTruthy();
-    }
   });
 });

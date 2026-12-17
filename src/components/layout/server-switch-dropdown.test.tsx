@@ -79,9 +79,10 @@ describe("Native account server dropdown", () => {
     );
     expect(first).toHaveAttribute("target", "_blank");
     expect(first).toHaveAttribute("rel", "noopener noreferrer");
-    expect(screen.getByText("Mumbai, India")).toBeVisible();
+    expect(screen.getByText("Production")).toBeVisible();
+    expect(screen.getByText("91.108.104.57 · Mumbai, India")).toBeVisible();
     expect(
-      screen.getByPlaceholderText("Search by IP, label or region"),
+      screen.getByPlaceholderText("Search by nickname, IP or region"),
     ).toBeVisible();
     fireEvent.change(
       screen.getByRole("textbox", { name: "Search connected servers" }),
@@ -142,8 +143,7 @@ describe("Native account server dropdown", () => {
           accounts: [{ id: link, username: "alice" }],
         }) as Response,
       )
-      .mockResolvedValueOnce(response(ready) as Response)
-      .mockResolvedValueOnce(response({ label: "Primary" }) as Response);
+      .mockResolvedValueOnce(response(ready) as Response);
     render(<ServerSwitchDropdown initialOpen />);
     fireEvent.click(await screen.findByRole("menuitem", { name: "alice" }));
     await screen.findByRole("menuitem", { name: /91\.108\.104\.57/ });
@@ -151,187 +151,8 @@ describe("Native account server dropdown", () => {
       `/api/account/servers?account=${link}`,
       expect.anything(),
     );
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Edit label for 91.108.104.57",
-      }),
-    );
-    fireEvent.change(
-      screen.getByRole("textbox", {
-        name: "Server label for 91.108.104.57",
-      }),
-      { target: { value: " Primary " } },
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("91.108.104.57 (Primary)")).toBeVisible();
-    expect(fetch).toHaveBeenLastCalledWith(
-      "/api/account/servers",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({
-          connectionId: connection,
-          label: "Primary",
-          accountId: link,
-        }),
-      }),
-    );
-  });
-
-  it("edits a label in place without opening or changing the manager link", async () => {
-    vi.mocked(fetch).mockImplementation(async (_input, init) =>
-      init?.method === "POST"
-        ? (response({ label: "Main server" }) as Response)
-        : (response(ready) as Response),
-    );
-    render(<ServerSwitchDropdown initialOpen />);
-    const manager = await screen.findByRole("menuitem", {
-      name: /91\.108\.104\.57/,
-    });
-    const href = manager.getAttribute("href");
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Edit label for 91.108.104.57",
-      }),
-    );
-    expect(
-      screen.getByRole("textbox", {
-        name: "Server label for 91.108.104.57",
-      }),
-    ).toHaveValue("Production");
-    expect(
-      screen.getByRole("menu", { name: "Switch server" }),
-    ).toBeVisible();
-    fireEvent.change(
-      screen.getByRole("textbox", {
-        name: "Server label for 91.108.104.57",
-      }),
-      { target: { value: "Main server" } },
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    const updated = await screen.findByRole("menuitem", {
-      name: /91\.108\.104\.57 \(Main server\)/,
-    });
-    expect(updated).toHaveAttribute("href", href);
-    expect(updated).toHaveAttribute("target", "_blank");
-  });
-
-  it("cancels with Escape and clears a label with Enter", async () => {
-    vi.mocked(fetch).mockImplementation(async (_input, init) =>
-      init?.method === "POST"
-        ? (response({ label: null }) as Response)
-        : (response(ready) as Response),
-    );
-    render(<ServerSwitchDropdown initialOpen />);
-    await screen.findByRole("menuitem", { name: /91\.108\.104\.57/ });
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Edit label for 91.108.104.57",
-      }),
-    );
-    const input = screen.getByRole("textbox", {
-      name: "Server label for 91.108.104.57",
-    });
-    fireEvent.change(input, { target: { value: "Do not save" } });
-    fireEvent.keyDown(input, { key: "Escape" });
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("91.108.104.57 (Production)")).toBeVisible();
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Edit label for 91.108.104.57",
-      }),
-    );
-    const clearInput = screen.getByRole("textbox", {
-      name: "Server label for 91.108.104.57",
-    });
-    fireEvent.change(clearInput, { target: { value: "   " } });
-    fireEvent.keyDown(clearInput, { key: "Enter" });
-    await waitFor(() =>
-      expect(
-        screen.queryByText("91.108.104.57 (Production)"),
-      ).not.toBeInTheDocument(),
-    );
-    expect(fetch).toHaveBeenLastCalledWith(
-      "/api/account/servers",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ connectionId: connection, label: "" }),
-      }),
-    );
-  });
-
-  it("keeps editing open and shows a standard save failure", async () => {
-    let finishSave:
-      | ((value: Response | PromiseLike<Response>) => void)
-      | undefined;
-    vi.mocked(fetch).mockImplementation((_input, init) => {
-      if (init?.method !== "POST")
-        return Promise.resolve(response(ready) as Response);
-      return new Promise((resolve) => {
-        finishSave = resolve;
-      }) as Promise<Response>;
-    });
-    render(<ServerSwitchDropdown initialOpen />);
-    await screen.findByRole("menuitem", { name: /91\.108\.104\.57/ });
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Edit label for 91.108.104.57",
-      }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
-    finishSave?.({
-      json: async () => ({
-        success: false,
-        error: { message: "Label service unavailable." },
-      }),
-    } as Response);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Label service unavailable.",
-    );
-    expect(
-      screen.getByRole("textbox", {
-        name: "Server label for 91.108.104.57",
-      }),
-    ).toBeVisible();
-  });
-
-  it("offers a new-tab Panelavo sign-in when label authorization is stale", async () => {
-    vi.mocked(fetch).mockImplementation(async (_input, init) =>
-      init?.method === "POST"
-        ? ({
-            json: async () => ({
-              success: false,
-              error: {
-                message:
-                  "Sign in with Panelavo again before editing labels.",
-              },
-            }),
-          } as Response)
-        : (response(ready) as Response),
-    );
-    render(<ServerSwitchDropdown initialOpen />);
-    await screen.findByRole("menuitem", { name: /91\.108\.104\.57/ });
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Edit label for 91.108.104.57",
-      }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    const signIn = await screen.findByRole("link", {
-      name: "Sign in with Panelavo",
-    });
-    expect(signIn).toHaveAttribute(
-      "href",
-      `/api/auth/panelavo/start?connection=${connection}`,
-    );
-    expect(signIn).toHaveAttribute("target", "_blank");
-    expect(
-      screen.getByRole("textbox", {
-        name: "Server label for 91.108.104.57",
-      }),
-    ).toBeVisible();
+    expect(screen.getByText("Production")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Edit label/ })).not.toBeInTheDocument();
   });
 
   it("lets users retry a failed list without leaving the panel", async () => {

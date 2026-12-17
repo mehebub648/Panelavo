@@ -1,3 +1,4 @@
+import { withActivity } from "@/server/activity/site-activity";
 import { spawn } from "node:child_process";
 import {
   readFile,
@@ -532,7 +533,7 @@ export async function getUpdateState(
   }
 }
 
-export async function queueUpdate() {
+async function queueUpdateNow() {
   await assertDiskGrowthAllowed();
   const state = await getUpdateState(true);
   if (["queued", "updating", "reloading"].includes(state.status))
@@ -613,4 +614,8 @@ export async function queueUpdate() {
     throw error;
   }
   return queued;
+}
+
+export function queueUpdate() {
+  return withActivity(null, null, { kind: "server", action: "panel.update", summary: "Started a Panelavo update" }, () => queueUpdateNow());
 }

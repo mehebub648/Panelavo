@@ -49,6 +49,9 @@ import { audit, auditContext } from "@/server/security/log";
 import { rateLimit } from "@/server/security/request";
 import { getServerPublicIp } from "@/server/network/server-ip";
 import { getInstallationIdentity } from "@/server/registration/identity";
+import { getPanelUptime } from "@/server/monitoring/panel-uptime";
+import { ACTIVITY_KINDS, listActivity } from "@/server/activity/site-activity";
+import { getServerProfile } from "@/server/settings/store";
 import { issueReportSchema, reportPanelavoIssue } from "@/server/feedback/report";
 import {
   createLinkedServiceForActor,
@@ -700,7 +703,7 @@ export function createPanelavoMcpServer(
     {
       title: "Identify this Panelavo installation",
       description:
-        "Return this server's stable Panelavo installation identity, verified public address, current version, conversational access-policy protocol, and the authenticated account's live basic permissions. This never returns registration codes, reporting tokens, passwords, or website data.",
+        "Return this server's stable Panelavo installation identity, nickname, own uptime record, verified public address, current version, conversational access-policy protocol, and the authenticated account's live basic permissions. This never returns registration codes, reporting tokens, passwords, or website data.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -716,6 +719,8 @@ export function createPanelavoMcpServer(
         {},
         async () => ({
           ...(await getInstallationIdentity()),
+          nickname: (await getServerProfile()).nickname || null,
+          uptime: await getPanelUptime(),
           account: {
             id: actor.user.id,
             displayName: actor.user.displayName ?? actor.user.username,
@@ -731,6 +736,44 @@ export function createPanelavoMcpServer(
           },
         }),
       ),
+  );
+
+  server.registerTool(
+    "panelavo_list_activity",
+    {
+      title: "List recent website activity",
+      description:
+        "Return this server's activity log, oldest first after an optional sequence cursor: files uploaded or changed, domains added, SSL requested, commands run in the website terminal or over account SSH (recognisable secrets masked), Git, deployments, backups, databases, cron jobs and settings. Only websites this account can open are included; server-wide entries are for Super Admins. Kept 90 days.",
+      inputSchema: z
+        .object({
+          after: z.number().int().min(0).optional().describe("Return entries after this sequence number (the previous call's cursor)."),
+          limit: z.number().int().min(1).max(500).optional(),
+          site: z.string().max(253).optional().describe("Only this website."),
+          kind: z.enum(ACTIVITY_KINDS).optional(),
+        })
+        .strict(),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input) =>
+      runTool(actor, "panelavo_list_activity", { type: "installation" }, {}, async () => {
+        const visible =
+          actor.user.panelRole === "super-admin"
+            ? ("all" as const)
+            : new Set((await listManagedSites(actor)).map((site) => site.domain.toLowerCase()));
+        const page = await listActivity(visible, { after: input.after, limit: input.limit });
+        const site = input.site?.toLowerCase();
+        return {
+          ...page,
+          entries: page.entries.filter(
+            (entry) => (!site || entry.site === site) && (!input.kind || entry.kind === input.kind),
+          ),
+        };
+      }),
   );
 
   if (options.cloudInterface)

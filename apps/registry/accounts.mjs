@@ -31,11 +31,12 @@ export function publicAccount(account) {
   };
 }
 
-export function normalizeConnectionLabel(value) {
-  if (typeof value !== "string") return undefined;
-  const label = value.trim();
-  if (label.length > 80 || /[\u0000-\u001f\u007f]/.test(label)) return undefined;
-  return label || null;
+// The server's own nickname, set in its panel and read by the background sync.
+// Panelavo Cloud keeps no names of its own: the old per-account labels are retired.
+export function readNickname(value) {
+  if (typeof value !== "string") return null;
+  const nickname = value.trim().slice(0, 80);
+  return nickname && !/[\u0000-\u001f\u007f]/.test(nickname) ? nickname : null;
 }
 
 export function sanitizeConnection(connection) {
@@ -52,7 +53,7 @@ export function sanitizeConnection(connection) {
     installationId: connection.installationId ?? null,
     serverIp: connection.serverIp ?? null,
     region: connection.region ?? null,
-    label: normalizeConnectionLabel(connection.label) ?? null,
+    nickname: readNickname(connection.nickname),
     version: connection.version ?? null,
     remoteUser,
     connectedAt: connection.connectedAt ?? null,

@@ -378,33 +378,32 @@ test("the servers page leads to each overview and starts a new account with the 
   assert.ok(noMatch.querySelector('[data-filter-empty] a[href="/servers"]'));
 });
 
-test("the servers page never claims a server is up before asking it", async () => {
-  const { renderDashboard } = await import("./views.mjs");
+test("the servers page shows the synced state and nickname without asking the server", async () => {
+  const { renderDashboard, renderOverview } = await import("./views.mjs");
   const id = "123e4567-e89b-42d3-a456-426614174000";
-  const html = renderDashboard({ account: { id: "a", username: "member" }, csrf: "c", connections: [{ id, origin: "https://panel.example", serverIp: "203.0.113.10", version: "0.1.209", lastCheckedAt: "2026-11-25T14:33:31.750Z", status: "active" }] });
-  const dom = new JSDOM(html, { runScripts: "dangerously", url: "https://panelavo.cloud/servers" });
-  const { document } = dom.window;
-  const badge = document.querySelector("[data-server-status]");
-  assert.equal(badge.textContent, "Not checked");
-  assert.equal(document.querySelector("[data-server-version]").textContent, "0.1.209 on 25 Nov 2026");
+  const base = { id, origin: "https://panel.example", serverIp: "203.0.113.10", version: "0.1.209", lastCheckedAt: "2026-11-25T14:33:31.750Z", status: "active" };
+  const render = (connection) => new JSDOM(renderDashboard({ account: { id: "a", username: "member" }, csrf: "c", connections: [connection] }), { runScripts: "dangerously", url: "https://panelavo.cloud/servers" });
   const requested = [];
-  let answer = { state: "offline", version: "0.1.209" };
-  dom.window.fetch = async (url) => { requested.push(url); if (!answer) throw new Error("network"); return { ok: true, json: async () => answer }; };
-  const settle = () => new Promise((resolve) => dom.window.setTimeout(resolve, 5));
-  enhance(dom); await settle();
-  assert.deepEqual(requested, [`/servers/${id}/status`]);
-  assert.equal(badge.textContent, "Offline");
-  assert.ok(badge.classList.contains("badge-down"));
-  assert.equal(document.querySelector("[data-server-note]").hidden, false);
+  const fresh = render(base);
+  fresh.window.fetch = async (url) => { requested.push(url); throw new Error("no requests"); };
+  enhance(fresh);
+  await new Promise((resolve) => fresh.window.setTimeout(resolve, 5));
+  assert.deepEqual(requested, [], "pages never ping servers");
+  assert.equal(fresh.window.document.querySelector(".server-card .badge").textContent, "Pending");
+  assert.equal(fresh.window.document.querySelector("[data-server-version]").textContent, "0.1.209 on 25 Nov 2026");
+  assert.equal(fresh.window.document.querySelector(".disconnected-note"), null);
+  fresh.window.close();
 
-  answer = { state: "online", version: "0.1.334" };
-  enhance(dom); await settle();
-  assert.equal(badge.textContent, "Online");
-  assert.equal(document.querySelector("[data-server-version]").textContent, "0.1.334");
-  assert.equal(document.querySelector("[data-server-note]").hidden, true);
+  const down = render({ ...base, nickname: "Server 2", state: "offline", stateCheckedAt: "2026-12-17T10:00:00.000Z", uptime: { percent: { month: 99.5 } } }).window.document;
+  assert.equal(down.querySelector(".server-card h2").textContent, "Server 2");
+  assert.equal(down.querySelector(".server-label").textContent, "203.0.113.10");
+  assert.equal(down.querySelector(".server-card .badge").textContent, "Offline");
+  assert.match(down.querySelector(".server-card .badge").title, /Checked 17 Dec 2026/);
+  assert.ok(down.querySelector(".disconnected-note"));
+  assert.match(down.querySelector(".server-summary").textContent, /Uptime, 30 days99\.50%/);
+  assert.equal(down.querySelector(".server-label-editor"), null, "no label editor");
 
-  answer = null;
-  enhance(dom); await settle();
-  assert.equal(badge.textContent, "Could not check");
-  dom.window.close();
+  const overview = new JSDOM(renderOverview({ account: { id: "a", username: "member" }, csrf: "c", connections: [{ ...base, nickname: "Server 2", state: "online" }], items: [] })).window.document;
+  assert.equal(overview.querySelector(".overview-row strong").textContent, "Server 2");
+  assert.equal(overview.querySelector(".overview-row .badge").textContent, "Online");
 });

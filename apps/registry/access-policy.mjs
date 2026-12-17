@@ -27,6 +27,7 @@ const REVIEWED_READ_TOOLS = new Set([
   "panelavo_get_site_dns",
   "panelavo_list_linked_services",
   "panelavo_get_site_uptime",
+  "panelavo_list_activity",
   "panelavo_get_site_creation_options",
   "panelavo_list_project_ports",
   "panelavo_list_files",

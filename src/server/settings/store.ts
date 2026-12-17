@@ -29,16 +29,16 @@ export type ServerProfileInput = {
 };
 
 export type ServerProfile = ServerProfileInput & {
-  /** The server's label in Panelavo Cloud, or "". */
+  /** Retired Panelavo Cloud label, or "". Not shown: the nickname is the server's name. */
   cloudLabel: string;
   /** Panelavo Cloud's IP-based location estimate, or "". */
   cloudLocation: string;
 };
 
-/** The name and location to show: an operator's own values win over Cloud's. */
+/** The name and location to show. The nickname is set only here; Cloud shows it too. */
 export function serverDisplayIdentity(profile: ServerProfile) {
   return {
-    nickname: profile.nickname || profile.cloudLabel,
+    nickname: profile.nickname,
     location: profile.location || profile.cloudLocation,
     locationEstimated: !profile.location && Boolean(profile.cloudLocation),
   };
