@@ -163,15 +163,15 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-362">
-  <script src="/app.js?v=cloud-362" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-363">
+  <script src="/app.js?v=cloud-363" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   ${nav === "dashboard" ? workspaceHeader(account, csrf, navActive) : `<header class="site-header"><div class="header-inner">${brand()}
     <nav class="public-nav" aria-label="Main navigation">${publicNav(navActive, next)}</nav>
   </div></header>`}
   <main id="main" class="${escapeHtml(bodyClass)}">${body}</main>
-  <footer><div class="footer-inner"><span>Panelavo Cloud</span><nav aria-label="Footer"><a href="/chatgpt">AI assistants</a><a href="/privacy">Privacy</a><a href="https://db-ip.com" rel="noreferrer">IP data: DB-IP</a></nav></div></footer>
+  <footer><div class="footer-inner"><span>Panelavo Cloud</span><nav aria-label="Footer"><a href="/chatgpt">AI assistants</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support</a><a href="https://db-ip.com" rel="noreferrer">IP data: DB-IP</a></nav></div></footer>
 </body></html>`;
 
 // One request for each rule, so a visitor sees what Permitted, Ask and Blocked do.
@@ -257,10 +257,11 @@ const serverNetwork = `<svg class="server-network" viewBox="0 0 600 430" fill="n
 </svg>`;
 
 // Consent and single sign-on run outside the workspace, sometimes before sign-in.
-export function renderHandoff(title, content) {
+// `script` loads app.js, for pages with a passkey button.
+export function renderHandoff(title, content, { script = false } = {}) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-362">
+    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-363">${script ? '<script src="/app.js?v=cloud-363" defer></script>' : ""}
     </head><body><main class="handoff">${brand()}<section class="prose-card">${content}</section></main></body></html>`;
 }
 
@@ -339,6 +340,32 @@ export function renderPrivacy() {
       <details><summary>AI connections</summary><p>Connecting the Panelavo plugin authorizes the app to use this account’s currently connected servers and servers added later. Each request uses that server’s live local permissions. ChatGPT receives the server metadata and results of requested website tools, which may include files, logs or other website information. It never receives the stored delegation tokens, local passwords, native browser sessions or Cloud SSH private keys. App bearer credentials are stored only as hashes, expire after 15 minutes, and use rotating refresh credentials for a connection lasting up to 30 days. Disconnect the app on the ChatGPT page to revoke access without disconnecting your servers. Changing the Cloud account password also invalidates app access.</p></details>
       <details><summary>Optional issue reports and suggestions</summary><p>AI assistants are instructed to submit concise bug reports, Panelavo limitations, and improvement suggestions on their own while they work, without asking each time. Tell your assistant not to report and it will not. A panel sends these only while it is registered with Panelavo Cloud; otherwise they stay on that panel. These reports store the submitted title, description, reproduction steps, expected and actual behavior, workaround, tool/client/version details, account or installation identity, optional connected server ID, and submission time. The Panelavo service owner can read them in the private Admin inbox. Reports are separate from passive metadata reporting and do not automatically collect files, logs, environment values or conversation history. Clients must omit secrets; common credential patterns are also redacted before storage. Disconnecting an app or installation stops new reports but does not erase reports already submitted.</p></details>
       <details><summary>Registration, owner visibility and removal</summary><h3>Passive registration remains separate</h3><p>Metadata-only registration reports an installation ID, public server IP, version and timestamps. It grants no server capability. The account owner can disconnect cloud management separately from passive reporting.</p><h3>Owner visibility</h3><p>The service owner may see account and server metadata for support and operations. That overview does not provide the owner with another user’s delegated server access.</p><h3>Control and removal</h3><p>Users can disconnect an authorized server and change their Panelavo Cloud password. Passive registration can also be disconnected independently.</p></details></div>
+    </section>`,
+  });
+}
+
+export function renderSupport() {
+  return layout({
+    title: "Support",
+    description: "Help with Panelavo Cloud and the Panelavo plugin for AI assistants.",
+    body: `<section class="page-shell narrow"><h1 class="page-heading">Support</h1><p class="page-subtitle">Help with Panelavo Cloud and the Panelavo plugin.</p>
+      <div class="section-card prose-card"><h2>A server is missing or unavailable</h2><p>Sign in and check that the server is connected on the Servers page and that AI access is on for it. Open the server in its own panel to confirm it is online. Each server panel keeps working when Panelavo Cloud is unavailable.</p>
+      <h2>An action is refused</h2><p>Every request uses the live permissions of your account on that server and the Permitted, Ask or Blocked policy set for the action. Ask that server’s administrator about permissions, or change the policy on the Permissions page if you own the account.</p>
+      <h2>Stop an AI app</h2><p>Disconnect it on the <a href="/chatgpt">AI assistants</a> page. Your servers stay connected. Changing your Panelavo Cloud password also ends app access.</p>
+      <h2>Report a problem</h2><p>AI assistants report Panelavo bugs, limitations and ideas on their own while they work; tell yours not to if you prefer. You can also open an issue in the <a href="https://github.com/mehebub648/Panelavo/issues" rel="noreferrer">Panelavo issue tracker</a>. Never include passwords, tokens, environment values or private website files.</p></div>
+    </section>`,
+  });
+}
+
+export function renderTerms() {
+  return layout({
+    title: "Terms",
+    description: "Terms for using Panelavo Cloud and the Panelavo plugin.",
+    body: `<section class="page-shell narrow"><h1 class="page-heading">Terms of use</h1><p class="page-subtitle">For Panelavo Cloud and the Panelavo plugin.</p>
+      <div class="section-card prose-card"><p>Use Panelavo only with servers and websites you are authorized to manage. Each server’s own account permissions apply. Follow your hosting provider’s terms and the terms of the AI assistant you use.</p>
+      <p>Website changes can affect live services. Review the selected server and the requested action, and keep backups. Actions set to Ask need your confirmation in the conversation, and Blocked actions never run.</p>
+      <p>Panelavo does not collect payments or require an AI provider API key. Hosting charges, resource limits and AI usage charges remain with your providers. Availability depends on those services and on your connected servers.</p>
+      <p>How data is handled is described in <a href="/privacy">Privacy</a>.</p></div>
     </section>`,
   });
 }
@@ -431,6 +458,7 @@ const renderAccountSshCard = (model, csrf) => {
 const eventTitles = {
   "installation.registered": "Server connected",
   "installation.disconnected": "Server disconnected",
+  "installation.removed": "Server deleted",
   "server.label_changed": "Server label changed",
   "server.address_changed": "Server address changed",
   "app.server_enabled": "Server turned on for AI apps",
@@ -528,7 +556,7 @@ export function renderActivity({ account, csrf, connections, items, filters = {}
 
 export function renderSetup({ account, csrf, secured, connected, linked, step }) {
   const steps = [
-    ["Protect your account", "Connecting a server requires a passkey or authenticator app.", "/account?reauth=required", "Set up security", secured],
+    ["Protect your account", "Connecting a server requires a passkey or authenticator app.", "/account?next=%2Fsetup", "Set up security", secured],
     ["Connect a server", "Approve the connection in your server’s panel.", "/servers?add=1", "Add server", connected],
     ["Connect an AI assistant", "One connection covers the servers you allow.", "/chatgpt#connect", "Choose an app", linked],
     ["Review permissions", "Choose which servers your apps can reach and when your assistant should ask for approval.", "/permissions", "Review permissions"],
@@ -855,7 +883,7 @@ const renderConnectionCard = (connection, csrf) => {
   return `<article class="server-card" data-filter-item data-search="${escapeHtml(searchText)}"><div class="server-card-head"><div class="server-identity" aria-label="${escapeHtml(serverTitle(connection, "Waiting for server IP"))}"><div><div class="server-name-row"><h2><a href="/servers/${id}" aria-label="Overview of ${escapeHtml(serverTitle(connection))}">${escapeHtml(serverTitle(connection, serverIp))}</a></h2>${connection.nickname ? `<span class="server-label">${escapeHtml(serverIp)}</span>` : ""}${connectionBadge(connection)}</div>
     <dl class="server-summary"><div><dt>Region</dt><dd title="Estimated from the server IP">${escapeHtml(connection.region || "Region unavailable")}</dd></div><div><dt>Version</dt><dd>${versionText(connection)}</dd></div><div><dt>Uptime, 30 days</dt><dd>${uptimeText(connection)}</dd></div><div><dt>Local account</dt><dd>${escapeHtml(remoteUser.username || "Unknown")}${remoteUser.panelRole ? ` (${escapeHtml(remoteUser.panelRole)})` : ""}</dd></div></dl></div></div><div class="server-actions">${primaryAction}</div></div>
     ${serverDown(connection) ? `<p class="disconnected-note">Last contact: ${formatDate(connection.lastCheckedAt)}.</p>` : ""}
-    <details class="disconnect-details"><summary>Details and access ${icon("chevron")}</summary><dl class="server-facts server-facts-secondary"><div><dt>Panel address</dt><dd>${escapeHtml(origin || "Unavailable")}</dd></div><div><dt>Last checked</dt><dd>${formatDate(connection.stateCheckedAt || connection.lastCheckedAt)}</dd></div><div><dt>Installation ID</dt><dd><code>${escapeHtml(connection.installationId || "Unavailable")}</code></dd></div></dl><div class="server-actions">${connection.serverIp ? `<button class="button button-small button-quiet" type="button" data-copy="${escapeHtml(serverIp)}" aria-label="Copy server IP"><span data-copy-label>Copy IP</span> ${icon("copy")}</button>` : ""}${!disconnected ? `<a class="button button-small button-quiet" href="/servers/${id}">Cloud SSH &amp; history</a>` : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in ${icon("external")}</a>` : ""}</div>${!disconnected ? `<form method="post" action="/servers/${id}/disconnect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><p>Disconnects this server from your account and asks it to revoke access. Other people’s connections are unaffected.</p><button class="button button-danger button-small" type="submit">Disconnect my account</button></form>` : ""}</details>
+    <details class="disconnect-details"><summary>Details and access ${icon("chevron")}</summary><dl class="server-facts server-facts-secondary"><div><dt>Panel address</dt><dd>${escapeHtml(origin || "Unavailable")}</dd></div><div><dt>Last checked</dt><dd>${formatDate(connection.stateCheckedAt || connection.lastCheckedAt)}</dd></div><div><dt>Installation ID</dt><dd><code>${escapeHtml(connection.installationId || "Unavailable")}</code></dd></div></dl><div class="server-actions">${connection.serverIp ? `<button class="button button-small button-quiet" type="button" data-copy="${escapeHtml(serverIp)}" aria-label="Copy server IP"><span data-copy-label>Copy IP</span> ${icon("copy")}</button>` : ""}${!disconnected ? `<a class="button button-small button-quiet" href="/servers/${id}">Cloud SSH &amp; history</a>` : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in ${icon("external")}</a>` : ""}</div>${!disconnected ? `<form method="post" action="/servers/${id}/disconnect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><p>Disconnects this server from your account and asks it to revoke access. Other people’s connections are unaffected.</p><button class="button button-danger button-small" type="submit">Disconnect my account</button></form>` : `<form method="post" action="/servers/${id}/delete"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><p>Deletes this server from your lists. Its history stays, and connecting it again brings it back.</p><button class="button button-danger button-small" type="submit">Delete server</button></form>`}</details>
   </article>`;
 };
 
@@ -940,43 +968,36 @@ export function renderAccount({
   mfaSetup,
   recoveryCodes = [],
   recent = false,
-  reauthRequired = false,
-  reauthServerId = null,
-  pendingOrigin = null,
+  next = null,
 } = {}) {
-  const next = pendingOrigin ? `add ${new URL(pendingOrigin).hostname}` : reauthServerId ? "manage this server" : "continue";
-  const nextUrl = pendingOrigin ? `/servers?server=${encodeURIComponent(pendingOrigin)}` : reauthServerId ? `/servers/${pathPart(reauthServerId)}` : "";
+  // `next` is where the visitor goes once their account is protected; the server checked it.
   const passkeys = Array.isArray(account.passkeys) ? account.passkeys : [];
   const strong = Boolean(account.mfaEnabled || passkeys.length);
   const locked = strong && !recent;
-  // What blocks the visitor's action comes first on the page.
-  const setupFirst = !strong && Boolean(mfaSetup || reauthRequired || nextUrl);
-  const confirmFirst = locked && reauthRequired;
-  const hidden = (operation) => `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">${operation ? `<input type="hidden" name="operation" value="${operation}">` : ""}${reauthServerId ? `<input type="hidden" name="serverId" value="${escapeHtml(reauthServerId)}">` : ""}${pendingOrigin ? `<input type="hidden" name="server" value="${escapeHtml(pendingOrigin)}">` : ""}`;
+  const setupFirst = !strong && Boolean(next || mfaSetup);
+  const nextInput = next ? `<input type="hidden" name="next" value="${escapeHtml(next)}">` : "";
+  const hidden = (operation) => `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">${operation ? `<input type="hidden" name="operation" value="${operation}">` : ""}${nextInput}`;
   const password = (prefix) => `<div class="field-row"><label for="${prefix}-password">Your Panelavo Cloud password</label><input id="${prefix}-password" name="currentPassword" type="password" autocomplete="current-password" required></div>`;
   const anyCode = (prefix) => `<div class="field-row"><label for="${prefix}-code">Authenticator or recovery code</label><input id="${prefix}-code" name="mfaCode" autocomplete="one-time-code" required></div>`;
-  const card = (name, title, text, content, first) => `<section class="section-card account-card${first ? " account-step" : ""}"><div class="section-heading"><span class="section-icon">${icon(name)}</span><div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(text)}</p></div></div>${content}</section>`;
-  const confirmLink = (label) => `<a class="button button-quiet" href="/account?reauth=required">${escapeHtml(label)}</a>`;
+  const card = (name, title, text, content) => `<section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon(name)}</span><div><h2>${escapeHtml(title)}</h2>${text ? `<p>${escapeHtml(text)}</p>` : ""}</div></div>${content}</section>`;
   const passkeyNotes = '<p class="passkey-message" role="alert" hidden></p><p class="form-note" data-passkey-unsupported>This browser cannot use passkeys. Open this page in a current browser over HTTPS.</p>';
-  const context = `data-csrf="${escapeHtml(csrf)}" data-next="${escapeHtml(nextUrl)}"`;
   const passkeyList = passkeys.length ? `<ul class="passkey-list">${passkeys.map((item) => `<li><div><strong>${escapeHtml(item.name)}</strong><span>Added ${formatDate(item.createdAt).split(",")[0]}. ${item.lastUsedAt ? `Last used ${formatDate(item.lastUsedAt).split(",")[0]}.` : "Not used yet."}</span></div>${locked ? "" : `<form method="post" action="/account/passkeys/remove" data-confirm="Remove the passkey ${escapeHtml(item.name)}? It can no longer sign in.${passkeys.length === 1 && !account.mfaEnabled ? " It is your only strong sign-in, so you will need a new one to add servers." : ""}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="passkeyId" value="${escapeHtml(item.id)}"><button class="button button-small button-quiet" type="submit" aria-label="Remove ${escapeHtml(item.name)}">Remove</button></form>`}</li>`).join("")}</ul>` : "";
-  const passkeyCard = card("passkey", "Passkeys", "Use your fingerprint, face or device PIN.", `${passkeyList}${locked
-    ? `<p class="card-action">${confirmLink("Confirm it’s you to change passkeys")}</p>`
-    : `<form class="stack-form" data-passkey="add" ${context}><div class="field-row"><label for="passkey-name">Name <span class="field-hint">So you recognise it later</span></label><input id="passkey-name" name="name" maxlength="60" placeholder="For example: my phone" autocomplete="off"></div>${strong ? "" : password("passkey")}<button class="button" type="submit" disabled>${icon("plus")} ${passkeys.length ? "Add another passkey" : "Add a passkey"}</button>${passkeyNotes}</form>`}`);
+  const passkeyCard = card("passkey", "Passkeys", "Sign in with your fingerprint, face or device PIN.", `${passkeyList}${locked ? "" : `<form class="stack-form" data-passkey="add" data-csrf="${escapeHtml(csrf)}" data-next="${escapeHtml(next || "")}"><div class="field-row"><label for="passkey-name">Name <span class="field-hint">So you recognise it later</span></label><input id="passkey-name" name="name" maxlength="60" placeholder="For example: my phone" autocomplete="off"></div>${strong ? "" : password("passkey")}<button class="button" type="submit" disabled>${icon("plus")} ${passkeys.length ? "Add another passkey" : "Add a passkey"}</button>${passkeyNotes}</form>`}`);
   const mfaForm = mfaSetup
     ? `<ol class="mfa-steps"><li>Open Google Authenticator, Microsoft Authenticator or a similar app.</li><li>Scan this code:${mfaSetup.qr ? `<div class="mfa-qr" role="img" aria-label="QR code for your authenticator app">${mfaSetup.qr}</div>` : ""}<details><summary>Cannot scan it?</summary><p>Enter this key in the app:</p><code>${escapeHtml(mfaSetup.secret)}</code><p>On this phone? <a href="${escapeHtml(mfaSetup.uri)}">Open your authenticator app</a></p></details></li><li>Enter the six-digit code the app shows.</li></ol><form method="post" action="/account/mfa" class="stack-form">${hidden("confirm")}<div class="field-row"><label for="mfa-code">Six-digit code</label><input id="mfa-code" name="mfaCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></div>${password("mfa")}<button class="button" type="submit">Turn on authenticator app</button></form>`
     : account.mfaEnabled
       ? `<details class="help-details"><summary>Turn off the authenticator app</summary><form method="post" action="/account/mfa" class="stack-form">${hidden("disable")}${password("disable")}${anyCode("disable")}<button class="button button-danger" type="submit">Turn off</button></form></details>`
-      : passkeys.length && locked
-        ? `<p class="card-action">${confirmLink("Confirm it’s you to set it up")}</p>`
+      : locked
+        ? ""
         : `<form method="post" action="/account/mfa" class="stack-form">${hidden("start")}${password("mfa")}<button class="button${setupFirst ? " button-quiet" : ""}" type="submit">Set up authenticator app</button></form><p class="form-note">This signs out other browsers and disconnects AI apps.</p>`;
-  const mfaCard = card("shield", "Authenticator app (2FA)", account.mfaEnabled ? "On. Password sign-in requires a code." : `Require a six-digit code at password sign-in.${passkeys.length ? " Currently off." : ""}`, mfaForm);
+  const mfaCard = card("shield", "Authenticator app", account.mfaEnabled ? "On. Password sign-in asks for a code." : "Off. Turn it on to ask for a six-digit code at password sign-in.", mfaForm);
   const recoveryCard = strong ? card("key", "Recovery codes", "Use one with your password if you lose your phone or passkey.", `<form method="post" action="/account/mfa" class="stack-form" data-confirm="Create new recovery codes? Your old ones stop working.">${hidden("regenerate")}${password("regenerate")}${recent ? "" : anyCode("regenerate")}<button class="button button-quiet" type="submit">Create new recovery codes</button></form>`) : "";
-  const codeForm = `<form method="post" action="/account/reauthenticate" class="stack-form">${hidden()}${password("confirm")}${anyCode("confirm")}<button class="button${passkeys.length ? " button-quiet" : ""}" type="submit">Confirm and continue</button></form>`;
-  const confirmCard = card("lock", `Confirm it’s you to ${next}`, passkeys.length ? "Use a passkey, or your password and a code." : "Enter your password and a code from your authenticator app.", passkeys.length ? `<div class="card-action" data-passkey="confirm" ${context}><button class="button" type="button" disabled>${icon("passkey")} Use a passkey</button>${passkeyNotes}</div><details class="help-details"><summary>${account.mfaEnabled ? "Use a code instead" : "Use a recovery code instead"}</summary>${codeForm}</details>` : codeForm, true);
-  const profileCard = `<section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon("user")}</span><div><h2>Profile</h2></div></div><form method="post" action="/account/profile" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="account-display-name">Name</label><input id="account-display-name" name="displayName" autocomplete="name" maxlength="100" value="${escapeHtml(account.displayName || "")}" required></div><div class="field-row"><label for="account-username">Username</label><input id="account-username" name="username" autocomplete="username" minlength="3" maxlength="64" value="${escapeHtml(account.username || "")}" required></div><button class="button" type="submit">Save profile</button></form></section>`;
-  const passwordCard = `<section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon("lock")}</span><div><h2>Password</h2></div></div><form method="post" action="/account" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="current-password">Current password</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field-row"><label for="new-password">New password <span class="field-hint">12+ characters</span></label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" required></div><button class="button" type="submit">Change password</button></form><p class="form-note">Connected server passwords are unchanged.</p></section>`;
-  const cards = setupFirst ? [mfaSetup ? mfaCard + passkeyCard : passkeyCard + mfaCard, profileCard, passwordCard] : [profileCard, passwordCard, passkeyCard, mfaCard, recoveryCard];
+  const profileCard = card("user", "Profile", "", `<form method="post" action="/account/profile" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="account-display-name">Name</label><input id="account-display-name" name="displayName" autocomplete="name" maxlength="100" value="${escapeHtml(account.displayName || "")}" required></div><div class="field-row"><label for="account-username">Username</label><input id="account-username" name="username" autocomplete="username" minlength="3" maxlength="64" value="${escapeHtml(account.username || "")}" required></div><button class="button" type="submit">Save profile</button></form>`);
+  const passwordCard = card("lock", "Password", "", `<form method="post" action="/account" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="current-password">Current password</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field-row"><label for="new-password">New password <span class="field-hint">12+ characters</span></label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" required></div><button class="button" type="submit">Change password</button></form><p class="form-note">Connected server passwords are unchanged.</p>`);
+  // One notice for every locked sign-in change, instead of a link in each card.
+  const lockNotice = locked ? `<div class="account-lock"><p>${icon("lock")} To change passkeys or the authenticator app, confirm it’s you first.</p><a class="button button-quiet" href="/confirm?next=%2Faccount">Confirm it’s you</a></div>` : "";
+  const securitySection = `<section class="account-section"><div class="account-section-head">${setupFirst ? "<h2>Protect your account to continue</h2><p>Add a passkey or an authenticator app. You return to where you were right after.</p>" : `<h2>Sign-in and security</h2><p>${strong ? "Passkeys and the authenticator app protect sign-in and sensitive changes." : "Add a passkey or an authenticator app before you connect servers or AI apps."}</p>`}</div>${lockNotice}<div class="field-grid account-grid">${(mfaSetup ? [mfaCard, passkeyCard] : [passkeyCard, mfaCard]).join("\n")}${recoveryCard}</div></section>`;
+  const profileSection = `<section class="account-section"><div class="account-section-head"><h2>Profile and password</h2></div><div class="field-grid account-grid">${profileCard}${passwordCard}</div></section>`;
   return layout({
     title: "Account",
     description: "Manage your Panelavo Cloud account.",
@@ -987,14 +1008,19 @@ export function renderAccount({
     bodyClass: "dashboard-main",
     body: `<section class="page-shell account-page"><div class="dashboard-heading"><div><h1 class="page-heading">Account</h1></div><form method="post" action="/logout"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="button button-quiet" type="submit">${icon("logout")} Sign out</button></form></div>
       ${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}${success ? `<div class="alert alert-success" role="status">${escapeHtml(success)}</div>` : ""}
-      ${recoveryCodes.length ? `<section class="section-card"><h2>Save your recovery codes</h2><p>Each code works once. Store them offline; they cannot be shown again.</p><pre>${recoveryCodes.map(escapeHtml).join("\n")}</pre>${nextUrl ? `<p><a class="button" href="${escapeHtml(nextUrl)}">I saved them, ${pendingOrigin ? "add" : "go to"} the server</a></p>` : ""}</section>` : ""}
-      <section class="section-card" data-recovery hidden><h2>Save your recovery codes</h2><p>Each code works once with your password, if you lose your passkey. They cannot be shown again.</p><pre></pre><p><a class="button" href="${escapeHtml(nextUrl || "/account?passkey=added")}">I saved them, continue</a></p></section>
-      ${confirmFirst ? confirmCard : ""}
-      ${setupFirst ? `<div class="account-intro"><h2>Protect your account to ${escapeHtml(next)}</h2><p>Choose a passkey or an authenticator app.</p></div>` : ""}
-      <div class="field-grid account-grid">${cards.join("\n")}</div>
-      <p class="setup-return"><a href="/setup">Resume setup ${icon("arrow")}</a></p>
+      ${recoveryCodes.length ? `<section class="section-card"><h2>Save your recovery codes</h2><p>Each code works once. Store them offline; they cannot be shown again.</p><pre>${recoveryCodes.map(escapeHtml).join("\n")}</pre>${next ? `<p><a class="button" href="${escapeHtml(next)}">I saved them, continue</a></p>` : ""}</section>` : ""}
+      <section class="section-card" data-recovery hidden><h2>Save your recovery codes</h2><p>Each code works once with your password, if you lose your passkey. They cannot be shown again.</p><pre></pre><p><a class="button" href="${escapeHtml(next || "/account?passkey=added")}">I saved them, continue</a></p></section>
+      ${setupFirst ? securitySection + profileSection : profileSection + securitySection}
     </section>`,
   });
+}
+
+// One page for every sensitive action: confirm, then return to `next`.
+export function renderConfirm({ account = {}, csrf = "", next = "/account", error } = {}) {
+  const passkeys = Array.isArray(account.passkeys) && account.passkeys.length > 0;
+  const codeForm = `<form method="post" action="/confirm" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="next" value="${escapeHtml(next)}"><div class="field-row"><label for="confirm-password">Your Panelavo Cloud password</label><input id="confirm-password" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field-row"><label for="confirm-code">${account.mfaEnabled ? "Authenticator or recovery code" : "Recovery code"}</label><input id="confirm-code" name="mfaCode" autocomplete="one-time-code" required></div><button class="button${passkeys ? " button-quiet" : ""}" type="submit">Confirm and continue</button></form>`;
+  const passkeyBlock = `<div class="confirm-passkey" data-passkey="confirm" data-autostart data-csrf="${escapeHtml(csrf)}" data-next="${escapeHtml(next)}"><button class="button" type="button" disabled>${icon("passkey")} Use a passkey</button><p class="passkey-message" role="alert" hidden></p><p class="form-note" data-passkey-unsupported>This browser cannot use passkeys. Use your password and a code below.</p></div>`;
+  return renderHandoff("Confirm it’s you", `<h1>Confirm it’s you</h1><p>Signed in as <strong>${escapeHtml(account.username || "")}</strong>. Panelavo checks again before sensitive changes; the check lasts 10 minutes.</p>${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}${passkeys ? `${passkeyBlock}<details class="help-details"${error ? " open" : ""}><summary>${account.mfaEnabled ? "Use your password and a code instead" : "Use your password and a recovery code instead"}</summary>${codeForm}</details>` : codeForm}<p class="confirm-back"><a href="${escapeHtml(next)}">Go back</a></p>`, { script: true });
 }
 
 const renderMetadataRows = (installations = [], connections = []) => {
@@ -1126,6 +1152,12 @@ const sslLabel = (value) => {
   return days < 0 ? '<span class="site-flag site-flag-danger">SSL expired</span>' : days <= 14 ? `<span class="site-flag site-flag-warning">SSL ${days}d</span>` : "";
 };
 
+// Offered only when a disconnect needed the server and the server cannot be reached.
+function renderForceDisconnect(target, csrf) {
+  const id = pathPart(target.id);
+  return `<div class="section-card"><h2>Remove ${escapeHtml(target.title || "this server")} without its cleanup?</h2><p>This server cannot be reached, so it cannot confirm that it removed the SSH keys Panelavo Cloud added to it. If you remove it anyway, Panelavo Cloud deletes its own private keys and access to the server, so nobody can use those keys. The public keys may stay in the server's <code>authorized_keys</code> files until you delete the server or remove them there.</p><form method="post" action="/servers/${id}/disconnect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="force" value="1"><div class="server-actions"><button class="button button-danger" type="submit">Remove anyway</button><a class="button button-secondary" href="/servers">Keep it</a></div></form></div>`;
+}
+
 function renderServerOverview(model, connection) {
   const overview = model.overview;
   if (!overview) return "";
@@ -1180,7 +1212,7 @@ export function renderFullServerWorkspace(model = {}) {
     bodyClass: "full-panel-main",
     body: `<section class="full-panel-shell"><div class="full-panel-toolbar"><div><a class="back-link" href="/servers">All servers</a><div class="server-name-row"><h1>${connection.id ? escapeHtml(serverTitle(connection, "Server overview")) : "Server unavailable"}</h1>${stateBadge(model.state)}</div>${connection.id ? `<p>${escapeHtml([connection.nickname ? connection.serverIp : null, connection.region, connection.remoteUser?.username, connection.uptime?.percent?.month != null ? `${uptimeText(connection)} uptime in 30 days` : null].filter(Boolean).join(" · "))}</p>` : ""}</div><div class="server-actions">${manager ? `<a class="button button-small" title="The server rechecks the selected connection, current permissions, and MFA." href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open in panel ${icon("external")}</a>` : ""}${id ? renderReconnect(connection, model.csrf || "", Boolean(manager)) : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in</a>` : ""}</div></div>
     ${model.error ? `<div class="alert alert-error" role="alert">${escapeHtml(model.error)}</div>` : ""}
-    ${!connection.id && model.error ? '<a class="button" href="/servers?add=1">Try connecting again</a>' : renderServerOverview(model, connection)}
+    ${model.forceDisconnect ? renderForceDisconnect(model.forceDisconnect, model.csrf || "") : !connection.id && model.error ? '<a class="button" href="/servers?add=1">Try connecting again</a>' : renderServerOverview(model, connection)}
     ${renderCloudSsh(model, connection.id, model.csrf || "")}
     ${Array.isArray(model.history) ? `<details class="workspace-history"><summary>Version and registration history</summary>${renderEvents(model.history)}</details>` : ""}</section>`,
   });

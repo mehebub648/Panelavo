@@ -18,14 +18,13 @@ const compiled = ts.transpileModule(source, {
     module: ts.ModuleKind.ESNext,
   },
 }).outputText;
-const { buildPanelavoPluginZip } = await import(
+const { CLOUD_PLUGIN_CONNECTION, buildPanelavoPluginZip } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`
 );
 await writeFile(
   output,
   await buildPanelavoPluginZip({
-    origin: "https://connect.panelavo.cloud",
-    resource: "https://connect.panelavo.cloud/connect/openai/mcp",
+    ...CLOUD_PLUGIN_CONNECTION,
     packageName: "panelavo-cloud",
   }),
 );

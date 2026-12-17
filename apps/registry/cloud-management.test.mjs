@@ -363,6 +363,39 @@ test("disconnect revokes only the owning grant, retains safe history, and blocks
   assert.equal(remote.calls.withClient.length, 0);
 });
 
+test("only a disconnected server can be deleted, and it leaves the lists but keeps its history", async () => {
+  const { manager, store } = await fixture();
+  const id = "d23e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, serverIp: "8.8.8.8",
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    status: "active", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "access", refreshToken: "refresh", expiresAt: Date.now() + 60_000 }, SECRET),
+  }));
+  const remove = async (account = ALICE, csrf = "alice-csrf") => { const res = response(); await manager.handle(request("POST", { csrf }), res, new URL(`${ORIGIN}/servers/${id}/delete`), account, csrf); return res; };
+
+  // Still connected: refused, nothing changes.
+  assert.equal((await remove()).status, 409);
+  assert.equal(store.snapshot().connections[0].removedAt, undefined);
+
+  await store.mutate((state) => { Object.assign(state.connections[0], { status: "disconnected", encryptedCredentials: null }); });
+  let card = renderDashboard({ account: ALICE, connections: [sanitizeConnection(store.snapshot().connections[0])], csrf: "alice-csrf" });
+  assert.match(card, new RegExp(`action="/servers/${id}/delete"`));
+  assert.equal((await remove(BOB, "bob-csrf")).status, 404, "another account cannot delete it");
+
+  const res = await remove();
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.location, "/servers");
+  const row = store.snapshot().connections[0];
+  assert.ok(row.removedAt, "the record stays for history");
+  assert.equal(sanitizeConnection(row).removedAt, row.removedAt);
+  assert.ok(store.snapshot().events.some((event) => event.type === "installation.removed" && event.connectionId === id));
+  // Gone from its own page, and a second delete finds nothing.
+  const page = response();
+  await manager.handle(request("GET"), page, new URL(`${ORIGIN}/servers/${id}`), ALICE, "alice-csrf");
+  assert.equal(page.status, 404);
+  assert.equal((await remove()).status, 404);
+});
+
 test("Cloud SSH routes stay account-scoped and disconnect revokes SSH before the OAuth grant", async () => {
   const calls = [];
   const cloudSsh = {
@@ -398,6 +431,71 @@ test("Cloud SSH routes stay account-scoped and disconnect revokes SSH before the
   assert.deepEqual(calls[1], { name: "revokeAll", accountId: ALICE.id, connectionId: id, grantWasLive: true });
   assert.equal(remote.calls.revoke.length, 1, "the OAuth grant is revoked after the SSH controller receives its live client");
   assert.equal(store.snapshot().connections[0].encryptedCredentials, null);
+});
+
+test("an unreachable server can be removed without its SSH cleanup, only after an explicit second step", async () => {
+  const cloudSsh = { async revokeAll() { throw new Error("connect ECONNREFUSED"); } };
+  const { manager, remote, store } = await fixture({ cloudSsh });
+  const accountCalls = [];
+  manager.setAccountSshController({
+    async revokeAll() { accountCalls.push("revokeAll"); throw Object.assign(new Error("One or more forced SSH keys still need verified removal before this server can be disconnected."), { sshCleanupPending: true }); },
+    async abandonAll(value) { accountCalls.push(`abandonAll:${value.connectionId}`); return 1; },
+  });
+  const id = "a23e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, serverIp: "203.0.113.9",
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    status: "active", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "access", refreshToken: "refresh", expiresAt: Date.now() + 60_000 }, SECRET),
+    cloudSshAuthorizations: [{ id: "b23e4567-e89b-42d3-a456-426614174000", domain: "example.com", status: "approved", encryptedPrivateKey: "sealed" }],
+  }));
+  const disconnect = async (form) => { const res = response(); await manager.handle(request("POST", { csrf: "alice-csrf", ...form }), res, new URL(`${ORIGIN}/servers/${id}/disconnect`), ALICE, "alice-csrf"); return res; };
+
+  // A server that answers must clean up itself: no way around it.
+  let probe = "online";
+  remote.probe = async () => probe;
+  let res = await disconnect({});
+  assert.equal(res.status, 400);
+  assert.match(res.body, /verified removal/);
+  assert.doesNotMatch(res.body, /Remove anyway/);
+  assert.equal(store.snapshot().connections[0].status, "active");
+
+  // Offline: the page offers removal without cleanup, and nothing changes yet.
+  probe = "offline";
+  res = await fixtureClock(() => disconnect({}));
+  assert.equal(res.status, 409);
+  assert.match(res.body, /Remove anyway/);
+  assert.match(res.body, /name="force" value="1"/);
+  assert.equal(store.snapshot().connections[0].status, "active");
+
+  // The second step drops the Cloud's keys and grant and records that the server never confirmed.
+  res = await fixtureClock(() => disconnect({ force: "1" }));
+  assert.equal(res.status, 303);
+  const row = store.snapshot().connections[0];
+  assert.equal(row.status, "disconnected");
+  assert.equal(row.encryptedCredentials, null);
+  assert.equal(row.cloudSshAuthorizations[0].status, "revocation_pending");
+  assert.equal(row.cloudSshAuthorizations[0].encryptedPrivateKey, null);
+  assert.ok(accountCalls.includes(`abandonAll:${id}`));
+  assert.ok(store.snapshot().events.some((event) => event.type === "installation.disconnected" && event.withoutServerCleanup === true));
+});
+
+test("forced removal is refused while the server answers", async () => {
+  const { manager, remote, store } = await fixture();
+  let abandoned = false;
+  manager.setAccountSshController({ async revokeAll() {}, async abandonAll() { abandoned = true; } });
+  const id = "c23e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID,
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    status: "active", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "access", refreshToken: "refresh", expiresAt: Date.now() + 60_000 }, SECRET),
+  }));
+  remote.probe = async () => "online";
+  const res = response();
+  await manager.handle(request("POST", { csrf: "alice-csrf", force: "1" }), res, new URL(`${ORIGIN}/servers/${id}/disconnect`), ALICE, "alice-csrf");
+  assert.equal(res.status, 409);
+  assert.match(res.body, /answers again/);
+  assert.equal(abandoned, false);
+  assert.equal(store.snapshot().connections[0].status, "active");
 });
 
 test("server workspace opens the exact linked manager in a new tab without preparing an embedded interface", async () => {
@@ -514,6 +612,15 @@ test("server state comes from the ten-minute sync, never from a page view, and s
   assert.notEqual(synced.version, "0.1.209");
   assert.ok(Date.parse(synced.lastCheckedAt) > Date.parse(row.lastCheckedAt));
   assert.equal(JSON.parse((await read()).body).state, "online");
+  // The list pages read rows through sanitizeConnection: it must keep what the sync stored.
+  const listed = sanitizeConnection(synced);
+  assert.equal(listed.state, "online");
+  assert.equal(listed.stateCheckedAt, synced.stateCheckedAt);
+  assert.equal(listed.uptime.percent.month, 99.5);
+  assert.equal(sanitizeConnection({ ...synced, state: "bogus" }).state, null);
+  const listPage = renderDashboard({ account: ALICE, connections: [listed], csrf: "alice-csrf" });
+  assert.match(listPage, />Online</);
+  assert.doesNotMatch(listPage, />Pending</);
 
   // The same sync copies the server's activity log, page by page, from its cursor.
   assert.deepEqual((await activity.list([id])).map((item) => [item.summary, item.site, item.connectionId]), [1, 2, 3, 4].map((seq) => [`Uploaded file ${seq}`, "example.com", id]));

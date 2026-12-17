@@ -99,8 +99,16 @@ export async function buildPanelavoPluginZip(connection: {
         };
         config.mcpServers.panelavo.url = connection.resource;
         data = Buffer.from(`${JSON.stringify(config, null, 2)}\n`);
-      } else if (name === "plugin.json" && !isCloud(connection.origin)) {
+      } else if (name === "plugin.json" && isCloud(connection.origin)) {
         // The source manifest already links to Panelavo Cloud's pages.
+        if (packageName !== "panelavo-servers") {
+          const manifest = JSON.parse(data.toString("utf8")) as {
+            name: string;
+          };
+          manifest.name = packageName;
+          data = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+        }
+      } else if (name === "plugin.json") {
         const manifest = JSON.parse(data.toString("utf8")) as {
           name: string;
           homepage: string;

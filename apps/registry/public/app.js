@@ -386,8 +386,9 @@
     if (unsupported) unsupported.hidden = true;
     root.hidden = false;
     button.disabled = false;
-    const run = async (event) => {
-      event.preventDefault();
+    // quiet: the confirm page starts the prompt itself; some browsers refuse that without a click.
+    const run = async (event, quiet = false) => {
+      event?.preventDefault();
       button.disabled = true;
       message.hidden = true;
       try {
@@ -407,6 +408,8 @@
           : await usePasskey("/account/passkeys/confirm", { csrf: root.dataset.csrf });
         window.location.assign(result.next || root.dataset.next || "/account?reauth=done");
       } catch (error) {
+        button.disabled = false;
+        if (quiet && error?.name === "NotAllowedError") return;
         message.textContent = error?.name === "NotAllowedError" ? "The passkey request was cancelled or took too long. Try again."
           : error?.name === "InvalidStateError" ? "This device already has a passkey for your account."
             : error?.message || "Panelavo could not finish this. Try again.";
@@ -415,7 +418,8 @@
       }
     };
     if (kind === "add") root.addEventListener("submit", run);
-    else button.addEventListener("click", run);
+    else button.addEventListener("click", (event) => run(event));
+    if (kind === "confirm" && root.hasAttribute("data-autostart")) run(null, true);
   }
 
   function setup() {

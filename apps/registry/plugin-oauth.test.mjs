@@ -84,10 +84,10 @@ test("plugin discovery, DCR, safe login return, and consent expose only owned se
   assert.match(consent.body, /Main \(91\.108\.104\.57\)/);
   assert.match(consent.body, /Mumbai · local-alice/);
   assert.doesNotMatch(consent.body, /203\.0\.113\.9|passwordHash|sessionVersion/);
-  assert.match(consent.body, /Servers connected to this account later will also be available/);
-  assert.match(consent.body, /Account and panel administration/);
-  assert.match(consent.body, /Account SSH.*blocked until/i);
-  assert.match(consent.body, /Passwords, MFA secrets and native browser sessions are never shared/);
+  assert.match(consent.body, /Access to 1 server, and servers you connect later/);
+  assert.match(consent.body, /Panel administration<\/strong> only where that account is a Super Admin/);
+  assert.match(consent.body, /Account SSH<\/strong> only after you approve it/);
+  assert.match(consent.body, /Passwords, MFA secrets, browser sessions and stored SSH keys are never shared/);
 });
 
 test("ChatGPT ui_locales completes consent without weakening OAuth bindings", async () => {
@@ -122,8 +122,9 @@ test("privileged plugin consent requires a freshly verified second factor", asyn
   const fx = await fixture({ requireStrongAuth: () => false });
   const { next, opaque } = await authorize(fx);
   const consent = await call(fx.provider, "GET", next, undefined, undefined, fx.context);
-  assert.match(consent.body, /Confirm it’s you with a passkey or your authenticator app/);
-  assert.match(consent.body, /value="approve" disabled>Allow these permissions/);
+  assert.match(consent.body, /Protect your account first/);
+  assert.match(consent.body, /href="\/account\?next=%2Fplugin%2Foauth%2Fauthorize%3Frequest%3D/);
+  assert.match(consent.body, /value="approve" disabled>Allow</);
   const denied = await call(fx.provider, "POST", "/plugin/oauth/authorize", { request: opaque, csrf: "csrf-token", decision: "approve" }, "form", fx.context, { origin: ORIGIN });
   assert.equal(denied.status, 403);
   assert.equal(JSON.parse(denied.body).error, "access_denied");

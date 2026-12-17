@@ -120,6 +120,17 @@ test("server disconnect remains blocked until every forced key is removed", asyn
   assert.equal(fx.state.connections[0].status, "active");
 });
 
+test("abandoning an unreachable server's keys erases them without contacting it", async () => {
+  const fx = fixture(); await fx.controller.request({ account: fx.account, connectionId: SERVER, unixUser: "root" }); fx.options.status = "approved";
+  await fx.controller.refresh({ account: fx.account, connectionId: SERVER, authorizationId: AUTH }); fx.options.offline = true;
+  assert.equal(await fx.controller.abandonAll({ account: fx.account, connectionId: SERVER }), 1);
+  const record = fx.state.accountSshAuthorizations[0];
+  assert.equal(record.status, "revocation_pending");
+  assert.equal(record.encryptedPrivateKey, null);
+  assert.equal(record.approvalUrl, null);
+  assert.equal(fx.runs.length, 0);
+});
+
 test("account session changes during a native request cannot persist SSH key material", async () => {
   const fx = fixture(); fx.options.afterCall = (request) => { if (request.name === "panelavo_request_account_ssh_authorization") fx.state.accounts[0] = { ...fx.state.accounts[0], sessionVersion: fx.state.accounts[0].sessionVersion + 1 }; };
   await assert.rejects(fx.controller.request({ account: fx.account, connectionId: SERVER, unixUser: "root" }), /server changed/);

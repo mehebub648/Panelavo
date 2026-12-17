@@ -156,7 +156,7 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
   let accountSsh;
   const callback = `${origin}/servers/callback`;
   const findOwned = (accountId, id) => {
-    const row = store.snapshot().connections.find((item) => item.id === id && item.accountId === accountId);
+    const row = store.snapshot().connections.find((item) => item.id === id && item.accountId === accountId && !item.removedAt);
     if (!row) throw Object.assign(new Error("This server is not connected to your account."), { status: 404 });
     return row;
   };
@@ -280,7 +280,7 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
         replacedGrant = previous?.encryptedCredentials ? openCredentials(previous.encryptedCredentials, secret) : null;
         const at = new Date().toISOString();
         const next = { id: previous?.id ?? randomUUID(), accountId: account.id, origin: pending.origin, ...metadata, administrationConsent: pending.requestAdministration === true, encryptedCredentials: sealCredentials(grant, secret), connectedAt: previous?.connectedAt ?? at, lastCheckedAt: at, status: "active", state: "online", stateCheckedAt: at };
-        if (previous) Object.assign(previous, next); else state.connections.push(next);
+        if (previous) { Object.assign(previous, next); delete previous.removedAt; } else state.connections.push(next);
         event(state, "installation.registered", { accountId: account.id, connectionId: next.id, installationId: metadata.installationId, version: metadata.version });
         const legacy = state.installations.find((item) => item.id === metadata.installationId);
         if (legacy) Object.assign(legacy, { serverIp: metadata.serverIp, region: metadata.region });
@@ -369,21 +369,54 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
   async function workspace(req, res, url, account, csrf, id, suffix, authAccount) {
     let connection = findOwned(account.id, id);
     const model = { account, connection: publicConnection(connection), csrf };
-    if (req.method === "POST" && suffix === "/disconnect") {
+    // Delete a disconnected server from the lists. Its record and history stay;
+    // connecting the same server again brings it back.
+    if (req.method === "POST" && suffix === "/delete") {
       await readForm(req, origin, csrf);
-      if (accountSsh) await accountSsh.revokeAll({ account: authAccount ?? account, connectionId: id });
-      if ((connection.cloudSshAuthorizations ?? []).some((record) => !["revoked", "denied"].includes(record.status))) {
-        await withClient(account, id, async (client) => {
-          const tools = (await client.listTools()).tools;
-          await cloudSsh.revokeAll({ account, connection, client, tools });
-        });
+      if (connection.status !== "disconnected") throw Object.assign(new Error("Disconnect this server before deleting it."), { status: 409 });
+      await store.mutate((state) => {
+        const row = state.connections.find((item) => item.id === id && item.accountId === account.id && item.status === "disconnected" && !item.removedAt);
+        if (!row) return;
+        row.removedAt = new Date().toISOString();
+        event(state, "installation.removed", { accountId: account.id, connectionId: id, installationId: row.installationId });
+      });
+      return redirect(res, "/servers");
+    }
+    if (req.method === "POST" && suffix === "/disconnect") {
+      const form = await readForm(req, origin, csrf);
+      const sshAccount = authAccount ?? account;
+      // Removing without the server's cleanup is only for a server that cannot be reached.
+      const unreachable = async () => (await serverState(connection.origin)) !== "online";
+      let abandoned = false;
+      if (form.force === "1") {
+        if (!(await unreachable())) throw Object.assign(new Error("This server answers again. Disconnect it normally so it removes the SSH keys itself."), { status: 409 });
+        if (accountSsh) await accountSsh.abandonAll({ account: sshAccount, connectionId: id });
+        abandoned = true;
+      } else {
+        try {
+          if (accountSsh) await accountSsh.revokeAll({ account: sshAccount, connectionId: id });
+          if ((connection.cloudSshAuthorizations ?? []).some((record) => !["revoked", "denied"].includes(record.status))) {
+            await withClient(account, id, async (client) => {
+              const tools = (await client.listTools()).tools;
+              await cloudSsh.revokeAll({ account, connection, client, tools });
+            });
+          }
+        } catch (error) {
+          if (!(await unreachable())) throw error;
+          return html(res, { account, csrf, connection: {}, error: error.message, forceDisconnect: { id, title: connection.nickname || connection.serverIp || connection.origin } }, 409);
+        }
       }
       connection = findOwned(account.id, id);
       const grant = connection.encryptedCredentials ? openCredentials(connection.encryptedCredentials, secret) : null;
       await store.mutate((state) => {
         const row = state.connections.find((item) => item.id === id && item.accountId === account.id);
         row.encryptedCredentials = null; row.status = "disconnected";
-        event(state, "installation.disconnected", { accountId: account.id, connectionId: id, installationId: row.installationId });
+        // The Cloud's private keys go; the record says the server never confirmed removing the public keys.
+        if (abandoned) for (const record of row.cloudSshAuthorizations ?? []) {
+          if (["revoked", "denied"].includes(record.status)) continue;
+          record.status = "revocation_pending"; record.encryptedPrivateKey = null; record.updatedAt = new Date().toISOString();
+        }
+        event(state, "installation.disconnected", { accountId: account.id, connectionId: id, installationId: row.installationId, ...(abandoned ? { withoutServerCleanup: true } : {}) });
       });
       if (grant) await remote.revoke(connection.origin, { client_id: grant.clientId, token: grant.refreshToken, token_type_hint: "refresh_token" });
       return redirect(res, "/servers");
@@ -454,7 +487,7 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
         else if (req.method === "GET" && url.pathname === "/servers/continue") continueAuthorization(res, url, account, csrf);
         else if (req.method === "GET" && url.pathname === "/servers/callback") await finish(res, url, account, csrf);
         else {
-          const match = url.pathname.match(/^\/servers\/([0-9a-f-]{36})(\/status|\/reconnect|\/action|\/disconnect|\/sites\/restart|\/ssh\/(?:request|revoke|run))?$/i);
+          const match = url.pathname.match(/^\/servers\/([0-9a-f-]{36})(\/status|\/reconnect|\/action|\/disconnect|\/delete|\/sites\/restart|\/ssh\/(?:request|revoke|run))?$/i);
           if (!match) return false;
           if (req.method === "GET" && match[2] === "/status") {
             try { status(res, account, match[1]); }

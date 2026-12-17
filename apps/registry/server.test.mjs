@@ -185,12 +185,12 @@ test("MFA enrollment preserves existing accounts and gates privilege expansion b
   response = await request(fixture.base, serverPath);
   assert.equal(new URL(response.headers.get("location"), "https://panelavo.cloud").searchParams.get("next"), serverPath);
   response = await request(fixture.base, `${serverPath}/reconnect`, { method: "POST", ...form({ csrf }), headers: { ...form({ csrf }).headers, cookie } });
-  assert.equal(response.headers.get("location"), `/account?reauth=required&serverId=${serverId}`);
+  assert.equal(response.headers.get("location"), `/account?next=${encodeURIComponent(serverPath)}`);
   response = await request(fixture.base, response.headers.get("location"), { headers: { cookie } });
-  assert.equal((await response.json()).reauthServerId, serverId);
+  assert.equal((await response.json()).next, serverPath);
 
   response = await request(fixture.base, "/admin/clients", { method: "POST", headers: { cookie, origin: "https://panelavo.cloud", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, name: "Blocked before MFA" }) });
-  assert.equal(response.headers.get("location"), "/account?reauth=required");
+  assert.equal(response.headers.get("location"), "/account?next=%2Fadmin");
   assert.equal(fixture.store.snapshot().clients.length, 0);
 
   response = await request(fixture.base, "/account/mfa", { method: "POST", headers: { cookie, origin: "https://panelavo.cloud", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, operation: "start", currentPassword: "correct horse battery staple" }) });
@@ -1139,28 +1139,28 @@ test("adding a server without MFA leads through setup and back to the typed addr
 
   const server = "https://panel.example.com";
   response = await post("/servers/connect", { origin: `${server}/` });
-  const back = `/account?reauth=required&server=${encodeURIComponent(server)}`;
+  const next = `/servers?server=${encodeURIComponent(server)}`;
+  const back = `/account?next=${encodeURIComponent(next)}`;
   assert.equal(response.headers.get("location"), back);
   html = await page(back);
-  assert.match(html, /Protect your account to add panel\.example\.com/);
+  assert.match(html, /Protect your account to continue/);
   assert.doesNotMatch(html, /mfaCode/, "no code is requested before there is one");
   assert.ok(html.indexOf("Set up authenticator app") < html.indexOf("Save profile"), "the next step comes first");
 
-  response = await post("/account/mfa", { operation: "start", currentPassword: password, server });
-  assert.equal(response.headers.get("location"), `/account?mfa=setup&server=${encodeURIComponent(server)}`);
+  response = await post("/account/mfa", { operation: "start", currentPassword: password, next });
+  assert.equal(response.headers.get("location"), `/account?mfa=setup&next=${encodeURIComponent(next)}`);
   html = await page(response.headers.get("location"));
   const secret = html.match(/<code>([A-Z2-7]+)<\/code>/)[1];
   const right = totp(secret);
-  response = await post("/account/mfa", { operation: "confirm", currentPassword: password, mfaCode: right === "000000" ? "111111" : "000000", server });
+  response = await post("/account/mfa", { operation: "confirm", currentPassword: password, mfaCode: right === "000000" ? "111111" : "000000", next });
   html = await response.text();
   assert.equal(response.status, 401);
   assert.ok(html.includes(secret), "a mistyped code keeps the same setup key");
-  assert.ok(html.includes(`name="server" value="${server}"`));
+  assert.ok(html.includes(`name="next" value="${next}"`));
 
-  response = await post("/account/mfa", { operation: "confirm", currentPassword: password, mfaCode: totp(secret), server });
+  response = await post("/account/mfa", { operation: "confirm", currentPassword: password, mfaCode: totp(secret), next });
   html = await response.text();
   assert.equal(response.status, 200);
-  const next = `/servers?server=${encodeURIComponent(server)}`;
   assert.ok(html.includes(`href="${next}"`));
   cookie = response.headers.get("set-cookie").split(";", 1)[0];
   html = await page(next);
@@ -1170,13 +1170,18 @@ test("adding a server without MFA leads through setup and back to the typed addr
   response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password, mfaCode: totp(secret) }) });
   assert.equal(response.status, 303);
 
-  html = registryViews.renderAccount({ account: { username: "owner", mfaEnabled: true }, csrf, reauthRequired: true, pendingOrigin: server });
-  assert.match(html, /Confirm it’s you to add panel\.example\.com/);
-  assert.equal(html.match(/action="\/account\/reauthenticate"/g).length, 1);
-  response = await post("/account/reauthenticate", { currentPassword: password, mfaCode: totp(secret), server });
+  html = registryViews.renderConfirm({ account: { username: "owner", mfaEnabled: true }, csrf, next });
+  assert.equal(html.match(/action="\/confirm"/g).length, 1);
+  assert.doesNotMatch(html, /data-passkey/, "no passkey button without a passkey");
+  response = await post("/confirm", { currentPassword: password, mfaCode: totp(secret), next });
   assert.equal(response.headers.get("location"), next);
-  response = await post("/account/reauthenticate", { currentPassword: password, mfaCode: totp(secret), server: "javascript:alert(1)" });
-  assert.equal(response.headers.get("location"), "/account?reauth=done", "an unsafe address is ignored");
+  response = await post("/account/reauthenticate", { currentPassword: password, mfaCode: totp(secret), server });
+  assert.equal(response.headers.get("location"), next, "forms from before the confirm page still return");
+  response = await post("/confirm", { currentPassword: password, mfaCode: totp(secret), next: "https://evil.example/" });
+  assert.equal(response.headers.get("location"), "/dashboard", "a foreign address is ignored");
+  response = await post("/confirm", { currentPassword: password, mfaCode: "000000", next });
+  assert.equal(response.status, 401);
+  assert.match(await response.text(), /The password or code is not correct/);
 });
 
 test("ordinary signup offers optional setup, sign-in opens the dashboard, and explicit destinations win", async (t) => {
