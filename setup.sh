@@ -245,6 +245,20 @@ fi
 #
 #     sslip.io is the default. Custom mode waits for one wildcard A record.
 # ---------------------------------------------------------------------------
+# A finished install (its .env.local) or a pending credential handoff means
+# the Super Admin was chosen by an earlier run. Re-runs then leave CloudPanel
+# Admins alone unless ADMIN_USER, ADMIN_PASSWORD or ADMIN_EMAIL asks otherwise.
+SETUP_CREDENTIALS_FILE="/root/.panelavo-setup-credentials"
+ADMIN_REQUESTED=false
+[ -n "${ADMIN_USER:-}${ADMIN_PASSWORD:-}${ADMIN_EMAIL:-}" ] && ADMIN_REQUESTED=true
+PANELAVO_INSTALLED=false
+for EXISTING_ENV in "/home/${SITE_USER}/htdocs/"*/.env.local; do
+  if [ -f "${EXISTING_ENV}" ]; then PANELAVO_INSTALLED=true; break; fi
+done
+ADMIN_ALREADY_CHOSEN=false
+if [ "${PANELAVO_INSTALLED}" = "true" ] || [ -e "${SETUP_CREDENTIALS_FILE}" ]; then
+  ADMIN_ALREADY_CHOSEN=true
+fi
 if [ -t 0 ]; then
   if [ -z "${PANEL_BASE_DOMAIN:-}" ]; then
     read -r -p "${LOG_PREFIX} Address mode: 1) sslip.io (recommended)  2) custom domain [1]: " PANEL_ADDRESS_MODE_INPUT
@@ -260,11 +274,12 @@ if [ -t 0 ]; then
       *) die "Choose address mode 1 or 2." ;;
     esac
   fi
-  if [ -z "${ADMIN_USER:-}" ]; then
+  # A re-run keeps the existing Super Admin: ask only on a first install.
+  if [ "${ADMIN_ALREADY_CHOSEN}" = "false" ] && [ -z "${ADMIN_USER:-}" ]; then
     read -r -p "${LOG_PREFIX} Super Admin username [admin]: " ADMIN_USER_INPUT
     ADMIN_USER="${ADMIN_USER_INPUT:-admin}"
   fi
-  if [ -z "${ADMIN_PASSWORD:-}" ]; then
+  if [ "${ADMIN_ALREADY_CHOSEN}" = "false" ] && [ -z "${ADMIN_PASSWORD:-}" ]; then
     while true; do
       read -r -s -p "${LOG_PREFIX} Super Admin password (blank = generate): " ADMIN_PASSWORD_INPUT; echo
       if [ -z "${ADMIN_PASSWORD_INPUT}" ]; then break; fi
@@ -328,7 +343,6 @@ if [ -n "${PANEL_BASE_DOMAIN}" ]; then
     die "The sslip.io hostname ${WILDCARD_PROBE} did not resolve to ${SERVER_IP}. Check outbound DNS and try again."
   fi
 fi
-SETUP_CREDENTIALS_FILE="/root/.panelavo-setup-credentials"
 PENDING_ADMIN_USER=""
 PENDING_ADMIN_PASSWORD=""
 PENDING_SITE_USER=""
@@ -349,7 +363,11 @@ if [ -z "${ADMIN_PASSWORD:-}" ] && [ "${PENDING_ADMIN_USER}" = "${ADMIN_USER}" ]
   ADMIN_PASSWORD="${PENDING_ADMIN_PASSWORD}"
 fi
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 16)!Aa1}"
-log "panelavo domain: ${PANEL_DOMAIN} — Super Admin: ${ADMIN_USER}"
+if [ "${PANELAVO_INSTALLED}" = "true" ] && [ "${ADMIN_REQUESTED}" = "false" ]; then
+  log "panelavo domain: ${PANEL_DOMAIN}"
+else
+  log "panelavo domain: ${PANEL_DOMAIN} — Super Admin: ${ADMIN_USER}"
+fi
 
 write_setup_credentials() {
   local temporary="${SETUP_CREDENTIALS_FILE}.tmp"
@@ -410,7 +428,18 @@ EXISTING_EMAIL_STATUS="$(printf '%s\n' "${CLOUDPANEL_USERS}" | awk -F'|' -v want
   /^\|/ { email=trim($5); status=tolower(trim($7)); if (email == wanted) { print status; exit } }
 ')"
 
-if [ -n "${EXISTING_USERNAME_ROLE}" ]; then
+ACTIVE_ADMIN_COUNT="$(printf '%s\n' "${CLOUDPANEL_USERS}" | awk -F'|' '
+  function trim(value) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", value); return value }
+  /^\|/ { if (tolower(trim($6)) == "admin" && tolower(trim($7)) == "active") count++ }
+  END { print count + 0 }
+')"
+
+if [ "${PANELAVO_INSTALLED}" = "true" ] && [ "${ADMIN_REQUESTED}" = "false" ] && [ "${ACTIVE_ADMIN_COUNT}" -gt 0 ]; then
+  # A re-run never re-creates the default "admin" or resets a password.
+  log "Existing installation — leaving the ${ACTIVE_ADMIN_COUNT} active Super Admin account(s) untouched."
+  ADMIN_USER="(unchanged)"
+  ADMIN_PASSWORD="(unchanged)"
+elif [ -n "${EXISTING_USERNAME_ROLE}" ]; then
   [ "${EXISTING_USERNAME_ROLE}" = "admin" ] || die "CloudPanel user '${ADMIN_USER}' already exists without the Admin role. Choose a different ADMIN_USER."
   [ "${EXISTING_USERNAME_STATUS}" = "active" ] || die "CloudPanel Admin '${ADMIN_USER}' is not active. Activate it or choose a different ADMIN_USER."
   if [ "${ADMIN_PASSWORD_EXPLICIT}" = "true" ]; then
