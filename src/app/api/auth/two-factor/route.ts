@@ -13,6 +13,7 @@ import { fail, ok } from "@/server/http";
 import { reportBlockedSignIn } from "@/server/security/sign-in-alerts";
 import { audit } from "@/server/security/log";
 import { markCloudInterfaceSsoReady } from "@/server/cloud-interface/context";
+import { panelavoReturnPath } from "@/server/auth/panelavo-sso";
 import {
   assertWriteRequest,
   assertSecureAuthenticationRequest,
@@ -80,7 +81,12 @@ async function handlePOST(request: NextRequest) {
       requestId,
       user: result.user.username,
     });
-    return ok({ status: "authenticated", user: result.user });
+    const returnPath = panelavoReturnPath(panelavo?.returnPath);
+    return ok({
+      status: "authenticated",
+      user: result.user,
+      ...(returnPath ? { redirectTo: returnPath } : {}),
+    });
   } catch (error) {
     if (
       pending?.record.twoFactorPending &&

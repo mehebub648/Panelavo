@@ -32,6 +32,7 @@ export interface SessionRecord {
     linkId: string;
     contextId?: string;
     connectionId?: string;
+    returnPath?: string;
   };
 }
 

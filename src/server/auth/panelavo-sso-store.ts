@@ -37,6 +37,8 @@ export type PanelavoSsoTransaction = {
   localUsername?: string;
   contextId?: string;
   connectionId?: string;
+  /** Same-origin page to open after a Cloud "Open manager" sign-in. */
+  returnPath?: string;
   expiresAt: number;
 };
 

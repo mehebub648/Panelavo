@@ -3907,3 +3907,108 @@ form[aria-busy="true"] { opacity: .75; }
 .claude-setup .form-note {
   text-align: left;
 }
+
+/* Server overview: live summary from the server panel */
+.server-overview .section-heading p strong {
+  color: var(--ink);
+}
+.alert-info {
+  border: 1px solid var(--panel-200);
+  background: var(--panel-50);
+  color: var(--panel-700);
+}
+.alert-info a {
+  color: inherit;
+  font-weight: 700;
+}
+.resource-strip {
+  margin: 16px 0;
+}
+.resource-meter small {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.meter {
+  height: 6px;
+  margin-top: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line);
+}
+.meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--panel-500);
+}
+.meter-warning .meter > span {
+  background: #d97706;
+}
+.meter-danger .meter > span {
+  background: var(--danger);
+}
+.site-table td {
+  vertical-align: middle;
+}
+.site-table td:first-child span:not(.site-flag) {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.site-flag {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.site-flag-warning {
+  background: #fff9e8;
+  color: var(--warning);
+}
+.site-flag-danger {
+  background: #fff5f5;
+  color: #9c2929;
+}
+.site-muted {
+  color: var(--muted);
+  font-size: 12px;
+}
+.site-row-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+.site-row-actions .inline-form,
+.site-row-actions > a {
+  display: inline-flex;
+  margin-left: 6px;
+}
+.badge-down {
+  background: #fff5f5;
+  color: #9c2929;
+}
+.badge-down > span {
+  background: var(--danger);
+}
+.badge-unknown {
+  background: #f1f5f9;
+  color: #64748b;
+}
+.site-table td span.badge,
+.site-table td span.site-flag {
+  display: inline-flex;
+  width: auto;
+}
+.site-table td span.badge {
+  margin-top: 0;
+}
+.site-table td .badge > span {
+  display: inline-block;
+  margin-top: 0;
+}
+.site-table td span.site-flag {
+  margin-left: 0;
+}

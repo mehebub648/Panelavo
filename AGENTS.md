@@ -54,6 +54,8 @@ Self-updates must run as the panel site user, preserve `.data` and `.env.local`,
 
 ## Learned
 
+- Each server panel is the main app and must work fully when `panelavo.cloud` is offline; the Cloud is an optional multi-panel add-on (user, 2026-12-17). Give the Cloud read-mostly overviews and only light actions through the panel's own MCP tools, and link into the panel for real management; never make a panel feature depend on the Cloud.
+
 - Change `.data` stores only through `store.mutate(...)` (both `jsonStore` and `encryptedJsonStore`); a bare `load()` then `save()` loses concurrent updates. Its queue is process-wide per file, because Next.js loads modules twice (instrumentation and routes), so never add a module-level queue around a store. Unchanged values are not rewritten. Keep slow network checks outside `mutate`, and never call the same store's `mutate`/`save` inside a `mutate` callback (deadlock).
 - Windows dev box: Node is in `C:\Program Files\nodejs` (not on Git Bash `PATH`, no WSL). Prefix `export PATH="/c/Program Files/nodejs:$PATH"`, then run tools directly, e.g. `node node_modules/vitest/vitest.mjs run <files>` and `node node_modules/typescript/bin/tsc --noEmit`.
 - Export every new route handler as `export const GET = withRequestScope(handleGET)`; `src/server/request-scope.test.ts` fails otherwise. `React.cache` does nothing in route handlers, MCP or schedulers.

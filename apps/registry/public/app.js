@@ -373,6 +373,9 @@
     document.querySelectorAll("[data-filter-scope]").forEach((scope) => safely(() => setupFilter(scope)));
     document.querySelectorAll("[data-copy]").forEach((button) => safely(() => setupCopyButton(button)));
     document.querySelectorAll("[data-policy-form]").forEach((form) => safely(() => setupPolicyForm(form)));
+    document.querySelectorAll("form[data-confirm]").forEach((form) => safely(() => form.addEventListener("submit", (event) => {
+      if (!window.confirm(form.dataset.confirm)) event.preventDefault();
+    })));
     safely(setupPolicySaving);
     if (document.querySelector("[data-policy-saved]") && window.location.pathname === "/chatgpt") {
       safely(() => {

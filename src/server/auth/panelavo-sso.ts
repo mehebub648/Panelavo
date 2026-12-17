@@ -30,6 +30,14 @@ const AUTHORIZATION_ENDPOINT = `${PANELAVO_SSO_ISSUER}/sso/authorize`;
 const TOKEN_ENDPOINT = `${PANELAVO_SSO_ISSUER}/sso/token`;
 const JWKS_ENDPOINT = `${PANELAVO_SSO_ISSUER}/sso/jwks`;
 const TRANSACTION_SECONDS = 10 * 60;
+// Only a website page (optionally one section) may follow a Cloud sign-in.
+const RETURN_PATH =
+  /^\/sites\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?:\/[a-z][a-z-]{0,39})?$/;
+
+/** A Cloud-requested landing page, or undefined when it is not allowed. */
+export function panelavoReturnPath(value: string | null | undefined) {
+  return typeof value === "string" && RETURN_PATH.test(value) ? value : undefined;
+}
 const SERVER_LIST_SCOPE = "panelavo:servers:read";
 const SERVER_LABEL_SCOPE = "panelavo:servers:labels";
 const SERVER_LIST_TOKEN = /^psl_[A-Za-z0-9_-]{43}$/;
@@ -87,6 +95,7 @@ export async function beginPanelavoSso(input: {
     userId: string;
     connectionId?: string;
   };
+  returnPath?: string;
 }) {
   if (input.intent === "link" && !input.localUser)
     throw new AppError(
@@ -116,6 +125,9 @@ export async function beginPanelavoSso(input: {
     ...(input.localUser ? { localUsername: input.localUser.username } : {}),
     ...(input.context ? { contextId: input.context.id } : {}),
     ...(connectionId ? { connectionId } : {}),
+    ...(input.intent === "login" && panelavoReturnPath(input.returnPath)
+      ? { returnPath: input.returnPath }
+      : {}),
     expiresAt: Date.now() + TRANSACTION_SECONDS * 1000,
   });
   const params = new URLSearchParams({

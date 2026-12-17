@@ -21,11 +21,14 @@ const safeHttps = (value) => {
   }
 };
 
-const managerUrl = (connection) => {
+// Opens the server's own panel, signed in as the linked local account. A path
+// (a website page) is honoured by panels from v0.1.344 and ignored before.
+const managerUrl = (connection, path = "") => {
   const origin = safeHttps(connectionOrigin(connection));
   if (!origin || !connection?.id) return "";
   const url = new URL("/api/auth/panelavo/start", origin);
   url.searchParams.set("connection", String(connection.id));
+  if (path) url.searchParams.set("path", path);
   return url.toString();
 };
 
@@ -126,8 +129,8 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-343">
-  <script src="/app.js?v=cloud-196-final" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-344">
+  <script src="/app.js?v=cloud-344" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header${nav === "dashboard" ? " app-header" : ""}"><div class="header-inner">${brand()}
@@ -477,6 +480,7 @@ const eventLabel = (event) => {
       return `Server IP changed from ${escapeHtml(event.fromIp)} to ${escapeHtml(event.toIp)}`;
     return `Server IP recorded${event.toIp ? ` as ${escapeHtml(event.toIp)}` : ""}`;
   }
+  if (event.type === "site.restarted") return `Restarted ${escapeHtml(event.domain || "a website")} from Panelavo Cloud`;
   return escapeHtml(String(event.type || "Activity").replaceAll("_", " "));
 };
 
@@ -811,6 +815,68 @@ function renderCloudSsh(model, connectionId, csrf) {
   </details>`;
 }
 
+const formatBytes = (value) => {
+  if (!Number.isFinite(value) || value < 0) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1; }
+  return `${size >= 10 || unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`;
+};
+const formatPercent = (value) => Number.isFinite(value) ? `${Math.round(value)}%` : "—";
+const formatUptime = (seconds) => {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  return days ? `${days}d ${hours}h` : `${hours}h ${Math.floor((seconds % 3600) / 60)}m`;
+};
+const meterTone = (percent) => !Number.isFinite(percent) ? "" : percent >= 90 ? " meter-danger" : percent >= 75 ? " meter-warning" : "";
+const sslLabel = (value) => {
+  if (!value) return "";
+  const days = Math.floor((new Date(value).getTime() - Date.now()) / 86400000);
+  if (!Number.isFinite(days)) return "";
+  return days < 0 ? '<span class="site-flag site-flag-danger">SSL expired</span>' : days <= 14 ? `<span class="site-flag site-flag-warning">SSL ${days}d</span>` : "";
+};
+
+function renderServerOverview(model, connection) {
+  const overview = model.overview;
+  if (!overview) return "";
+  const id = pathPart(connection.id);
+  const csrf = escapeHtml(model.csrf || "");
+  const r = overview.resources;
+  const meters = r ? [
+    ["CPU", r.cpu.usedPercent, `${r.cpu.cores ?? "?"} cores · load ${Number.isFinite(r.cpu.load1) ? r.cpu.load1.toFixed(2) : "—"}`],
+    ["Memory", r.memory.usedPercent, `${formatBytes(r.memory.usedBytes)} of ${formatBytes(r.memory.totalBytes)}`],
+    ["Disk", r.disk.usedPercent, `${formatBytes(r.disk.usedBytes)} of ${formatBytes(r.disk.totalBytes)}`],
+  ].map(([name, percent, detail]) => `<div class="metric-item resource-meter${meterTone(percent)}"><span>${name}</span><strong>${formatPercent(percent)}</strong><div class="meter" role="meter" aria-label="${name} used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Number.isFinite(percent) ? Math.round(percent) : 0}"><span style="width:${Number.isFinite(percent) ? Math.min(100, Math.max(0, Math.round(percent))) : 0}%"></span></div><small>${escapeHtml(detail)}</small></div>`).join("") : "";
+  const facts = [
+    overview.information?.hostname && ["Hostname", overview.information.hostname],
+    overview.information?.os && ["System", overview.information.os],
+    (r?.uptimeSeconds ?? overview.information?.uptimeSeconds) != null && ["Uptime", formatUptime(r?.uptimeSeconds ?? overview.information?.uptimeSeconds)],
+    ["Panelavo", overview.update?.currentVersion || connection.version || "Unknown"],
+  ].filter(Boolean);
+  const update = overview.update?.remoteVersion && overview.update.currentVersion && overview.update.remoteVersion !== overview.update.currentVersion
+    ? `<div class="alert alert-info" role="status">Panelavo ${escapeHtml(overview.update.remoteVersion)} is available. <a href="${escapeHtml(managerUrl(connection, ""))}" target="_blank" rel="noopener noreferrer">Install it from the server panel</a>.</div>` : "";
+  const sites = Array.isArray(overview.sites) ? overview.sites : null;
+  const down = sites ? sites.filter((site) => site.uptime === "down").length : 0;
+  const siteRows = sites?.length ? sites.map((site) => {
+    const open = managerUrl(connection, `/sites/${site.domain}`);
+    const uptime = site.uptime ? `<span class="badge badge-${site.uptime === "up" ? "active" : site.uptime === "down" ? "down" : "unknown"}"><span></span>${site.uptime === "up" ? "Up" : site.uptime === "down" ? "Down" : "Checking"}</span>` : '<span class="site-muted">Not monitored</span>';
+    const usage = Number.isFinite(site.cpuPercent) || Number.isFinite(site.memoryBytes) ? `${formatPercent(site.cpuPercent)} CPU · ${formatBytes(site.memoryBytes)}` : "—";
+    return `<tr><td><strong>${escapeHtml(site.name)}</strong>${site.label ? `<span>${escapeHtml(site.label)}</span>` : ""}${sslLabel(site.sslExpiresAt)}</td><td>${escapeHtml(site.service ? "Linked service" : site.type || "—")}</td><td>${uptime}</td><td>${escapeHtml(usage)}</td><td class="site-row-actions">${site.restart ? `<form method="post" action="/servers/${id}/sites/restart" class="inline-form" data-confirm="Restart the ${escapeHtml(site.name)} application?"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="domain" value="${escapeHtml(site.domain)}"><input type="hidden" name="runtime" value="${escapeHtml(site.restart)}"><button class="button button-small button-quiet" type="submit">${icon("refresh")} Restart</button></form>` : ""}${open ? `<a class="button button-small button-quiet" href="${escapeHtml(open)}" target="_blank" rel="noopener noreferrer">Open in panel ${icon("external")}</a>` : ""}</td></tr>`;
+  }).join("") : "";
+  const errors = Object.values(overview.errors || {});
+  return `<section class="section-card server-overview" aria-labelledby="overview-heading"><div class="section-heading"><span class="section-icon">${icon("server")}</span><div><h2 id="overview-heading">Overview</h2><p>Live from the server, with the permissions of <strong>${escapeHtml(connection.remoteUser?.username || "your linked local account")}</strong>. The server panel stays the main place to manage it.</p></div></div>
+    ${model.actionError ? `<div class="alert alert-error" role="alert">${escapeHtml(model.actionError)}</div>` : ""}${model.actionSuccess ? `<div class="alert alert-success" role="status">${escapeHtml(model.actionSuccess)}</div>` : ""}
+    ${update}
+    ${meters ? `<div class="metric-strip resource-strip" aria-label="Server resources">${meters}</div>` : ""}
+    <dl class="server-facts">${facts.map(([name, value]) => `<div><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>
+    ${!r && !overview.errors?.resources ? '<p class="empty-inline">Server resources are shown to Managers and Super Admins on the server.</p>' : ""}
+    ${errors.length ? `<p class="empty-inline">Some details are unavailable: ${escapeHtml(errors[0])}</p>` : ""}
+    ${sites ? `<div class="subsection-heading"><div><strong>Websites</strong><small>${sites.length} available to your local account${down ? ` · ${down} down` : ""}</small></div></div>${sites.length ? `<div class="table-wrap"><table class="owner-table site-table"><thead><tr><th>Website</th><th>Type</th><th>Uptime</th><th>Usage</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${siteRows}</tbody></table></div>` : '<p class="empty-inline">No websites are available to your local account on this server.</p>'}` : ""}
+  </section>`;
+}
+
 export function renderFullServerWorkspace(model = {}) {
   const connection = model.connection || {};
   const origin = safeHttps(connectionOrigin(connection));
@@ -818,13 +884,14 @@ export function renderFullServerWorkspace(model = {}) {
   const id = pathPart(connection.id);
   return layout({
     title: serverTitle(connection, "Full Panelavo interface"),
-    description: "Cloud SSH authorization and connection history for a linked Panelavo server.",
+    description: "Live overview, quick actions and history for a linked Panelavo server.",
     nav: "dashboard",
     csrf: model.csrf || "",
     account: model.account,
     bodyClass: "full-panel-main",
     body: `<section class="full-panel-shell"><div class="full-panel-toolbar"><div><a class="back-link" href="/servers">← Servers</a><div class="server-name-row"><h1>${escapeHtml(serverTitle(connection, "Server tools"))}</h1>${renderLabelEditor(connection, model.csrf || "", `/servers/${id}`)}</div><p>${escapeHtml(connection.region || "Region unavailable")} · ${escapeHtml(connection.remoteUser?.username || "Your linked local account")}</p></div><div class="server-actions">${manager ? `<a class="button button-small" href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open manager ${icon("arrow")}</a>` : ""}${id ? renderReconnect(connection, model.csrf || "", Boolean(manager)) : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in</a>` : ""}</div></div>
     ${model.error ? `<div class="alert alert-error" role="alert">${escapeHtml(model.error)}</div>` : ""}
+    ${renderServerOverview(model, connection)}
     ${manager ? `<p class="full-panel-note">Open manager continues in a new tab on this exact server as <strong>${escapeHtml(connection.remoteUser?.username || "your linked local account")}</strong>. The server rechecks the selected connection, current permissions, and MFA. Panelavo Cloud cannot read that server tab.</p>` : ""}
     ${renderCloudSsh(model, connection.id, model.csrf || "")}
     ${Array.isArray(model.history) ? `<details class="workspace-history"><summary>Version and registration history</summary>${renderEvents(model.history)}</details>` : ""}</section>`,
