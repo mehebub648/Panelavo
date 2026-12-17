@@ -125,6 +125,16 @@ async function readForm(req, origin, csrf) {
 
 export function createCloudManagement({ store, origin, secret, cloudSshSecret, lookupRegion = () => null, remote = remotePanel, cloudSsh: providedCloudSsh }) {
   const refreshing = new Map();
+  const probes = new Map();
+  // Many open pages share one check: a result counts for 20 seconds.
+  function serverState(target) {
+    const known = probes.get(target);
+    if (known && Date.now() - known.at < 20_000) return known.task;
+    if (probes.size > 1000) probes.clear();
+    const task = Promise.resolve(remote.probe ? remote.probe(target) : "online").catch(() => "offline");
+    probes.set(target, { at: Date.now(), task });
+    return task;
+  }
   const cloudSsh = providedCloudSsh ?? createCloudSshController({ store, secret: cloudSshSecret ?? secret });
   let accountSsh;
   const callback = `${origin}/servers/callback`;
@@ -265,6 +275,21 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
     if (replacedGrant) await remote.revoke(pending.origin, { client_id: replacedGrant.clientId, token: replacedGrant.refreshToken, token_type_hint: "refresh_token" });
     redirect(res, `/servers/${row.id}`);
   }
+  // What the server pages show: a live answer, never the stored authorization status.
+  async function status(res, account, id) {
+    const row = findOwned(account.id, id);
+    let state = row.status === "active" ? await serverState(row.origin) : row.status;
+    if (state === "online" && !(Date.now() - Date.parse(row.lastCheckedAt) < 10 * 60_000)) {
+      const refresh = withClient(account, id, async (client) => updateMetadata(account, id, await identity(client)))
+        .catch((error) => { if (error instanceof ServerAuthorizationError) state = "reauthorize"; });
+      let timer;
+      await Promise.race([refresh, new Promise((resolve) => { timer = setTimeout(resolve, 12_000); })]);
+      clearTimeout(timer);
+    }
+    const current = findOwned(account.id, id);
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+    res.end(JSON.stringify({ state, version: current.version ?? null, lastCheckedAt: current.lastCheckedAt ?? null }));
+  }
   async function workspace(req, res, url, account, csrf, id, suffix, authAccount) {
     let connection = findOwned(account.id, id);
     const model = { account, connection: publicConnection(connection), csrf };
@@ -292,6 +317,14 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
     if (!((req.method === "GET" && !suffix) || (req.method === "POST" && (sshAction || siteAction)))) return json(res, 405, "method_not_allowed");
     const form = sshAction || siteAction ? await readForm(req, origin, csrf) : null;
     try {
+      if (connection.status === "active") {
+        model.state = await serverState(connection.origin);
+        if (model.state !== "online") throw Object.assign(new Error({
+          offline: "This server is offline or cannot be reached. Check it at your hosting provider, then reload this page.",
+          panel_down: "The server answers, but its Panelavo panel does not. Restart the panel on the server, then reload this page.",
+          certificate: "The server’s HTTPS certificate is not valid, so Panelavo Cloud did not connect. Renew it on the server, then reload this page.",
+        }[model.state]), { status: 502 });
+      }
       await withClient(account, id, async (client) => {
         const metadata = await identity(client);
         await updateMetadata(account, id, metadata);
@@ -343,9 +376,12 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
         else if (req.method === "GET" && url.pathname === "/servers/continue") continueAuthorization(res, url, account, csrf);
         else if (req.method === "GET" && url.pathname === "/servers/callback") await finish(res, url, account, csrf);
         else {
-          const match = url.pathname.match(/^\/servers\/([0-9a-f-]{36})(\/reconnect|\/action|\/disconnect|\/sites\/restart|\/ssh\/(?:request|revoke|run))?$/i);
+          const match = url.pathname.match(/^\/servers\/([0-9a-f-]{36})(\/status|\/reconnect|\/action|\/disconnect|\/sites\/restart|\/ssh\/(?:request|revoke|run))?$/i);
           if (!match) return false;
-          if (req.method === "POST" && match[2] === "/reconnect") await begin(req, res, account, csrf, match[1]);
+          if (req.method === "GET" && match[2] === "/status") {
+            try { await status(res, account, match[1]); }
+            catch (error) { json(res, error.status ?? 502, "unavailable"); }
+          } else if (req.method === "POST" && match[2] === "/reconnect") await begin(req, res, account, csrf, match[1]);
           else await workspace(req, res, url, account, csrf, match[1], match[2] ?? "", authAccount);
         }
       } catch (error) { html(res, { account, csrf, connection: {}, section: "overview", sites: [], tools: [], error: error.message }, error.status ?? 400); }

@@ -176,3 +176,18 @@ test("a native MCP 401 reaches Cloud as a server authorization error without ret
   await assert.rejects(remote.withClient({ origin: "https://panel.example.com" }, { accessToken: "stored-access" }, () => assert.fail("work must not start")), ServerAuthorizationError);
   assert.equal(calls, 1);
 });
+
+test("a server counts as offline only after two checks without an answer", async () => {
+  const { probePanel } = await import("./cloud-remote.mjs");
+  const sequence = (...answers) => { let calls = 0; return { read: async () => { const answer = answers[calls++]; if (answer instanceof Error) throw answer; return answer; }, calls: () => calls }; };
+  const refused = Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+  for (const [answers, expected, calls] of [
+    [[200], "online", 1], [[429], "online", 1], [[502], "panel_down", 1], [[404], "panel_down", 1],
+    [[refused, 200], "online", 2], [[refused, refused], "offline", 2],
+    [[Object.assign(new Error("expired"), { code: "CERT_HAS_EXPIRED" })], "certificate", 1],
+  ]) {
+    const run = sequence(...answers);
+    assert.equal(await probePanel("https://panel.example", run.read), expected);
+    assert.equal(run.calls(), calls);
+  }
+});

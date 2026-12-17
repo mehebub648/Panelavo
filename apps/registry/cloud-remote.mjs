@@ -78,6 +78,35 @@ export async function panelFetch(input, init) {
   });
 }
 
+// One unauthenticated read of the panel's public health address. Returns its HTTP status.
+async function readHealth(origin) {
+  const { url, address } = await resolvePanel(origin);
+  return new Promise((resolve, reject) => {
+    const outgoing = httpsRequest({
+      hostname: url.hostname, servername: url.hostname, port: 443, path: "/api/health/live", method: "GET", agent: false,
+      headers: { accept: "application/json" },
+      lookup: (_host, options, callback) => options.all ? callback(null, [address]) : callback(null, address.address, address.family),
+    }, (response) => { resolve(response.statusCode ?? 502); response.destroy(); });
+    const timer = setTimeout(() => outgoing.destroy(new Error("The server did not answer in time.")), 6_000);
+    outgoing.on("close", () => clearTimeout(timer));
+    outgoing.on("error", reject);
+    outgoing.end();
+  });
+}
+
+// online: the panel answered. panel_down: the server answers, its panel does not. offline: no answer twice.
+export async function probePanel(origin, read = readHealth) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const status = await read(origin);
+      return status === 404 || status >= 500 ? "panel_down" : "online";
+    } catch (error) {
+      if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(String(error?.code ?? ""))) return "certificate";
+      if (attempt) return "offline";
+    }
+  }
+}
+
 async function panelJson(fetchPanel, origin, path, value, form = false) {
   const response = await fetchPanel(`${origin}${path}`, {
     method: "POST", headers: { "content-type": form ? "application/x-www-form-urlencoded" : "application/json", accept: "application/json" },
@@ -127,6 +156,7 @@ export function createRemotePanel(fetchPanel = panelFetch) {
     },
     async exchange(origin, values, options) { return readTokens(await panelJson(fetchPanel, origin, "/oauth/token", values, true), options); },
     async revoke(origin, values) { await panelJson(fetchPanel, origin, "/oauth/revoke", values, true).catch(() => undefined); },
+    probe: (origin) => probePanel(origin),
     async withClient(connection, credentials, work, elicit) {
       const client = new Client({ name: "Panelavo Cloud", version: "0.1.188" }, { capabilities: elicit ? { elicitation: { form: {} } } : {}, versionNegotiation: { mode: "auto" } });
       if (elicit) client.setRequestHandler("elicitation/create", (request) => elicit(request.params));

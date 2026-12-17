@@ -379,9 +379,48 @@
     open();
   }
 
+  const serverStates = {
+    online: ["badge-active", "Online"],
+    offline: ["badge-down", "Offline"],
+    panel_down: ["badge-down", "Panel not responding"],
+    certificate: ["badge-down", "Certificate problem"],
+    reauthorize: ["badge-reauthorize", "Reconnect required"],
+    disconnected: ["badge-disconnected", "Disconnected"],
+  };
+
+  function setupServerStatus(badge) {
+    if (typeof window.fetch !== "function") return;
+    const label = badge.querySelector("[data-status-text]");
+    const card = badge.closest(".server-card");
+    const note = card?.querySelector("[data-server-note]");
+    const version = card?.querySelector("[data-server-version]");
+    const show = (tone, text) => { badge.className = `badge ${tone}`; label.textContent = text; };
+    let checked = false;
+    const check = async () => {
+      if (!checked || !document.hidden) {
+        checked = true;
+        try {
+          const response = await window.fetch(badge.dataset.serverStatus, { credentials: "same-origin", cache: "no-store", redirect: "error", headers: { Accept: "application/json" } });
+          const result = await response.json();
+          const known = response.ok && serverStates[result.state];
+          if (!known) throw new Error("No status");
+          show(...known);
+          if (note) note.hidden = !["offline", "panel_down", "certificate"].includes(result.state);
+          if (version && result.state === "online" && result.version) version.textContent = result.version;
+        } catch {
+          show("badge-unknown", "Could not check");
+        }
+      }
+      window.setTimeout(check, 60_000);
+    };
+    show("badge-unknown", "Checking");
+    void check();
+  }
+
   function setup() {
     document.querySelectorAll("[data-tabs]").forEach((root) => safely(() => setupTabs(root)));
     document.querySelectorAll("[data-filter-scope]").forEach((scope) => safely(() => setupFilter(scope)));
+    document.querySelectorAll("[data-server-status]").forEach((badge) => safely(() => setupServerStatus(badge)));
     document.querySelectorAll("[data-copy]").forEach((button) => safely(() => setupCopyButton(button)));
     document.querySelectorAll("[data-policy-form]").forEach((form) => safely(() => setupPolicyForm(form)));
     document.querySelectorAll("form[data-confirm]").forEach((form) => safely(() => form.addEventListener("submit", (event) => {

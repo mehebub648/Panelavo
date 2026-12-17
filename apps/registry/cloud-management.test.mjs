@@ -470,3 +470,36 @@ test("server overview reads live panel data, deep-links websites and restarts on
   await manager.handle(request("POST", { csrf: "bob-csrf", domain: "app.example.com", runtime: "pm2" }), other, new URL(`${ORIGIN}/servers/${id}/sites/restart`), BOB, "bob-csrf");
   assert.equal(other.status, 404);
 });
+
+test("server status comes from the server, refreshes an old version and stays private to its account", async () => {
+  const { manager, remote, store } = await fixture();
+  await begin(manager);
+  const id = "323e4567-e89b-42d3-a456-426614174000";
+  const row = { id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, serverIp: "8.8.8.8", version: "0.1.209", status: "active", remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" }, lastCheckedAt: "2026-11-25T14:33:31.750Z", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 600_000 }, SECRET) };
+  await store.mutate((state) => state.connections.push(row));
+  let state = "offline";
+  remote.probe = async () => state;
+  const read = async (path = "/status", account = ALICE) => { const res = response(); await manager.handle(request("GET"), res, new URL(`${ORIGIN}/servers/${id}${path}`), account, "csrf"); return res; };
+
+  assert.deepEqual(JSON.parse((await read()).body), { state: "offline", version: "0.1.209", lastCheckedAt: row.lastCheckedAt });
+  assert.equal(remote.calls.withClient.length, 0, "an offline server is not contacted again");
+  const page = await read("");
+  assert.equal(page.status, 502);
+  assert.match(page.body, /offline or cannot be reached/);
+  assert.match(page.body, />Offline</);
+  assert.equal((await read("/status", BOB)).status, 404);
+
+  state = "online";
+  const next = await fixtureClock(() => read());
+  const result = JSON.parse(next.body);
+  assert.equal(result.state, "online");
+  assert.notEqual(result.version, "0.1.209");
+  assert.ok(Date.parse(result.lastCheckedAt) > Date.parse(row.lastCheckedAt));
+});
+
+// Moves past the 20 seconds during which a check is shared.
+async function fixtureClock(work) {
+  const now = Date.now;
+  Date.now = () => now() + 21_000;
+  try { return await work(); } finally { Date.now = now; }
+}

@@ -402,3 +402,34 @@ test("the servers page leads to each overview and starts a new account with the 
   assert.equal(noMatch.querySelector("[data-filter-empty]").hidden, false);
   assert.ok(noMatch.querySelector('[data-filter-empty] a[href="/servers"]'));
 });
+
+test("the servers page never claims a server is up before asking it", async () => {
+  const { renderDashboard } = await import("./views.mjs");
+  const id = "123e4567-e89b-42d3-a456-426614174000";
+  const html = renderDashboard({ account: { id: "a", username: "member" }, csrf: "c", connections: [{ id, origin: "https://panel.example", serverIp: "203.0.113.10", version: "0.1.209", lastCheckedAt: "2026-11-25T14:33:31.750Z", status: "active" }] });
+  const dom = new JSDOM(html, { runScripts: "dangerously", url: "https://panelavo.cloud/servers" });
+  const { document } = dom.window;
+  const badge = document.querySelector("[data-server-status]");
+  assert.equal(badge.textContent, "Not checked");
+  assert.equal(document.querySelector("[data-server-version]").textContent, "0.1.209 on 25 Nov 2026");
+  const requested = [];
+  let answer = { state: "offline", version: "0.1.209" };
+  dom.window.fetch = async (url) => { requested.push(url); if (!answer) throw new Error("network"); return { ok: true, json: async () => answer }; };
+  const settle = () => new Promise((resolve) => dom.window.setTimeout(resolve, 5));
+  enhance(dom); await settle();
+  assert.deepEqual(requested, [`/servers/${id}/status`]);
+  assert.equal(badge.textContent, "Offline");
+  assert.ok(badge.classList.contains("badge-down"));
+  assert.equal(document.querySelector("[data-server-note]").hidden, false);
+
+  answer = { state: "online", version: "0.1.334" };
+  enhance(dom); await settle();
+  assert.equal(badge.textContent, "Online");
+  assert.equal(document.querySelector("[data-server-version]").textContent, "0.1.334");
+  assert.equal(document.querySelector("[data-server-note]").hidden, true);
+
+  answer = null;
+  enhance(dom); await settle();
+  assert.equal(badge.textContent, "Could not check");
+  dom.window.close();
+});
