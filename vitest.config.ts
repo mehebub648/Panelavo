@@ -7,6 +7,7 @@ export default defineConfig({
   test: {
     include: ["src/**/*.{test,spec}.{ts,tsx}"],
     environment: "node",
+    setupFiles: ["src/test/temporary-data-dir.ts"],
     coverage: { reporter: ["text", "html"] },
   },
 });

@@ -1,4 +1,5 @@
 import { withNewPairPreferences } from "@/lib/www-canonical";
+import { recordActivity, withActivity } from "@/server/activity/site-activity";
 import type { PanelActor } from "@/server/auth/site-access";
 import { writableSiteForActor } from "@/server/auth/site-access";
 import { getCloudPanelClient } from "@/server/cloudpanel";
@@ -126,7 +127,7 @@ export async function getSiteCreationDetails(actor: PanelActor) {
   };
 }
 
-export async function createManagedSite(
+async function createManagedSiteNow(
   actor: PanelActor,
   input: ValidCreateSiteInput,
   options: { serverIp?: string } = {},
@@ -307,7 +308,7 @@ export async function createManagedSite(
   };
 }
 
-export async function updateManagedSite(
+async function updateManagedSiteNow(
   actor: PanelActor,
   domain: string,
   input: ValidUpdateSiteInput,
@@ -359,7 +360,7 @@ export async function updateManagedSite(
   };
 }
 
-export async function deleteManagedSite(
+async function deleteManagedSiteNow(
   actor: PanelActor,
   domain: string,
   options: { serverIp?: string } = {},
@@ -391,4 +392,48 @@ export async function deleteManagedSite(
     }
   })();
   return { deleted: true };
+}
+
+// Website lifecycle, recorded in the activity log for every surface (browser, API, AI).
+export async function createManagedSite(
+  actor: PanelActor,
+  input: ValidCreateSiteInput,
+  options: { serverIp?: string } = {},
+) {
+  const kind = String((input as { type?: unknown }).type ?? "");
+  try {
+    const result = await createManagedSiteNow(actor, input, options);
+    await recordActivity(actor, result.site.domain, { kind: "websites", action: "sites.create", summary: `Created the ${kind ? `${kind} ` : ""}website ${result.site.domain}` }, "success");
+    return result;
+  } catch (error) {
+    await recordActivity(actor, null, { kind: "websites", action: "sites.create", summary: `Could not create a ${kind ? `${kind} ` : ""}website` }, "failure", error);
+    throw error;
+  }
+}
+
+export function updateManagedSite(
+  actor: PanelActor,
+  domain: string,
+  input: ValidUpdateSiteInput,
+) {
+  const changed = Object.entries(input).filter(([, value]) => value !== undefined).map(([key]) => key);
+  return withActivity(
+    actor,
+    domain,
+    { kind: "websites", action: "sites.update", summary: `Changed website settings${changed.length ? `: ${changed.join(", ")}` : ""}`.slice(0, 300) },
+    () => updateManagedSiteNow(actor, domain, input),
+  );
+}
+
+export function deleteManagedSite(
+  actor: PanelActor,
+  domain: string,
+  options: { serverIp?: string } = {},
+) {
+  return withActivity(
+    actor,
+    domain,
+    { kind: "websites", action: "sites.delete", summary: `Deleted the website ${domain}` },
+    () => deleteManagedSiteNow(actor, domain, options),
+  );
 }

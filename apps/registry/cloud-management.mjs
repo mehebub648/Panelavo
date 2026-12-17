@@ -4,6 +4,7 @@ import { isPublicIp } from "./location.mjs";
 import { renderServerAuthorization, renderFullServerWorkspace } from "./views.mjs";
 import { createCloudSshController } from "./cloud-ssh.mjs";
 import { readNickname } from "./accounts.mjs";
+import { readActivityEntry } from "./activity-store.mjs";
 
 const legacyKey = (secret) => createHash("sha256").update("panelavo-cloud-delegation\0").update(secret).digest();
 const currentKey = (secret) => Buffer.isBuffer(secret?.key) ? secret.key : legacyKey(secret);
@@ -139,7 +140,7 @@ async function readForm(req, origin, csrf) {
   return value;
 }
 
-export function createCloudManagement({ store, origin, secret, cloudSshSecret, lookupRegion = () => null, remote = remotePanel, cloudSsh: providedCloudSsh }) {
+export function createCloudManagement({ store, origin, secret, cloudSshSecret, lookupRegion = () => null, remote = remotePanel, cloudSsh: providedCloudSsh, activity = null }) {
   const refreshing = new Map();
   const probes = new Map();
   // Many open pages share one check: a result counts for 20 seconds.
@@ -308,9 +309,27 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
   }
   // One server: read its identity, nickname and own uptime record; when that
   // fails, tell offline, a stopped panel and a certificate problem apart.
+  // The server's activity log since the last sync, in pages of 500. Panels
+  // before v0.1.362 have no activity tool and are skipped.
+  async function syncActivity(client, connectionId) {
+    let after = await activity.cursor(connectionId);
+    for (let page = 0; page < 5; page += 1) {
+      let value;
+      try { value = resultData(await client.callTool({ name: "panelavo_list_activity", arguments: { after, limit: 500 } })); }
+      catch { return; }
+      const entries = (Array.isArray(value?.entries) ? value.entries : []).map(readActivityEntry).filter(Boolean);
+      const cursor = Number.isSafeInteger(value?.cursor) && value.cursor >= 0 ? value.cursor : after;
+      await activity.append(connectionId, entries, cursor);
+      if (value?.more !== true || cursor === after) return;
+      after = cursor;
+    }
+  }
   async function syncConnection(row) {
     try {
-      await withClient({ id: row.accountId }, row.id, async (client) => updateMetadata({ id: row.accountId }, row.id, await identity(client)));
+      await withClient({ id: row.accountId }, row.id, async (client) => {
+        await updateMetadata({ id: row.accountId }, row.id, await identity(client));
+        if (activity) await syncActivity(client, row.id).catch((error) => console.error("Activity sync failed:", error?.message ?? error));
+      });
       return "online";
     } catch (error) {
       if (error instanceof ServerAuthorizationError) return "reauthorize";

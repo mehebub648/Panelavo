@@ -1,3 +1,4 @@
+import { withActivity } from "@/server/activity/site-activity";
 import {
   deleteOffsiteBackup,
   getOffsiteDestination,
@@ -36,7 +37,7 @@ export async function getSiteUptimeForActor(actor: PanelActor, domain: string) {
   return getUptime(domain);
 }
 
-export async function saveSiteUptimeForActor(
+async function saveSiteUptimeForActorNow(
   actor: PanelActor,
   domain: string,
   input: unknown,
@@ -53,7 +54,7 @@ export async function getSiteDeployHooksForActor(
   return getDeployHooks(domain);
 }
 
-export async function saveSiteDeployHooksForActor(
+async function saveSiteDeployHooksForActorNow(
   actor: PanelActor,
   domain: string,
   input: unknown,
@@ -81,7 +82,7 @@ export async function getSiteBackupAutomationForActor(
   return { schedule, destination, offsiteBackups };
 }
 
-export async function saveSiteBackupScheduleForActor(
+async function saveSiteBackupScheduleForActorNow(
   actor: PanelActor,
   domain: string,
   input: unknown,
@@ -90,7 +91,7 @@ export async function saveSiteBackupScheduleForActor(
   return saveBackupSchedule(domain, backupScheduleSchema.parse(input));
 }
 
-export async function saveSiteOffsiteDestinationForActor(
+async function saveSiteOffsiteDestinationForActorNow(
   actor: PanelActor,
   domain: string,
   input: unknown,
@@ -103,7 +104,7 @@ export async function saveSiteOffsiteDestinationForActor(
   return { destination, offsiteBackups: await listOffsiteBackups(domain) };
 }
 
-export async function removeSiteOffsiteDestinationForActor(
+async function removeSiteOffsiteDestinationForActorNow(
   actor: PanelActor,
   domain: string,
 ) {
@@ -112,7 +113,7 @@ export async function removeSiteOffsiteDestinationForActor(
   return { deleted: true };
 }
 
-export async function manageSiteOffsiteBackupForActor(
+async function manageSiteOffsiteBackupForActorNow(
   actor: PanelActor,
   domain: string,
   action: "upload" | "restore" | "delete",
@@ -132,4 +133,29 @@ export async function manageSiteOffsiteBackupForActor(
     });
   }
   return { offsiteBackups: await listOffsiteBackups(domain) };
+}
+
+// Recorded in the activity log for every surface (browser, API, AI).
+export function saveSiteUptimeForActor(actor: PanelActor, domain: string, input: unknown) {
+  return withActivity(actor, domain, { kind: "websites", action: "uptime.save", summary: "Changed the uptime check" }, () => saveSiteUptimeForActorNow(actor, domain, input));
+}
+
+export function saveSiteDeployHooksForActor(actor: PanelActor, domain: string, input: unknown) {
+  return withActivity(actor, domain, { kind: "deploy", action: "deploy-hooks.save", summary: "Changed the after-pull steps" }, () => saveSiteDeployHooksForActorNow(actor, domain, input));
+}
+
+export function saveSiteBackupScheduleForActor(actor: PanelActor, domain: string, input: unknown) {
+  return withActivity(actor, domain, { kind: "backups", action: "backups.schedule", summary: "Changed the backup schedule" }, () => saveSiteBackupScheduleForActorNow(actor, domain, input));
+}
+
+export function saveSiteOffsiteDestinationForActor(actor: PanelActor, domain: string, input: unknown) {
+  return withActivity(actor, domain, { kind: "backups", action: "backups.offsite-save", summary: "Changed the off-site backup destination" }, () => saveSiteOffsiteDestinationForActorNow(actor, domain, input));
+}
+
+export function removeSiteOffsiteDestinationForActor(actor: PanelActor, domain: string) {
+  return withActivity(actor, domain, { kind: "backups", action: "backups.offsite-remove", summary: "Removed the off-site backup destination" }, () => removeSiteOffsiteDestinationForActorNow(actor, domain));
+}
+
+export function manageSiteOffsiteBackupForActor(actor: PanelActor, domain: string, action: "upload" | "restore" | "delete", id: string) {
+  return withActivity(actor, domain, { kind: "backups", action: `backups.offsite-${action}`, summary: `${{ upload: "Copied backup", restore: "Restored off-site backup", delete: "Deleted off-site backup" }[action]} ${id.slice(0, 64)}${action === "upload" ? " off-site" : ""}` }, () => manageSiteOffsiteBackupForActorNow(actor, domain, action, id));
 }

@@ -197,7 +197,7 @@ export function createAccountPluginMcpServer({ auth, store, management, origin, 
       ...(actionPolicies.length ? { unknownActionPolicy: "ask" } : {}),
     };
   };
-  const server = new McpServer({ name: "Panelavo", version: "1.3.0" }, { instructions });
+  const server = new McpServer({ name: "Panelavo", version: "1.3.1" }, { instructions });
   server.registerTool("panelavo_report_issue", {
     title: "Report a Panelavo issue or suggestion",
     description: "Submit a Panelavo bug, missing capability or improvement idea found while working. It goes to the Panelavo developers' private inbox and never changes a server. Describe the problem in your own words: no credentials, customer data, raw logs, file contents or conversation text. Works even when a server is down; serverId is optional and must belong to this account. Repeating an identical report within a day returns the first one.",

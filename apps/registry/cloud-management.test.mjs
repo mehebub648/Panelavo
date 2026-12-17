@@ -10,6 +10,7 @@ import { ServerAuthorizationError } from "./cloud-remote.mjs";
 import { sanitizeConnection } from "./accounts.mjs";
 import { renderDashboard } from "./views.mjs";
 import { RegistryStore } from "./store.mjs";
+import { createActivityStore } from "./activity-store.mjs";
 
 const ORIGIN = "https://panelavo.cloud";
 const PANEL = "https://panel.example";
@@ -45,8 +46,15 @@ function toolResult(structuredContent) {
 function fakeClient(calls = []) {
   return {
     async listTools() { return { tools: [] }; },
-    async callTool({ name }) {
+    async callTool({ name, arguments: args }) {
       calls.push(name);
+      if (name === "panelavo_list_activity") {
+        // Two pages of two entries, then nothing new.
+        const all = [1, 2, 3, 4].map((seq) => ({ id: `entry-${seq}`, seq, at: `2026-12-17T10:0${seq}:00.000Z`, kind: "files", action: "file-manager.upload", summary: `Uploaded file ${seq}`, site: "Example.com", actor: "local-user", channel: "browser", result: "success" }));
+        const rest = all.filter((item) => item.seq > (args?.after ?? 0));
+        const page = rest.slice(0, 2);
+        return toolResult({ entries: page, cursor: page.at(-1)?.seq ?? 4, more: rest.length > 2 });
+      }
       if (name === "panelavo_whoami") return toolResult({ id: "local-user-id", username: "local-user", role: "admin" });
       if (name === "panelavo_get_installation_identity") return toolResult({ installationId: INSTALLATION_ID, version: "1.2.3", publicIp: "8.8.8.8", nickname: " Server 2 ", uptime: { upSince: 1, recordedSince: 1, percent: { day: 100, week: 99.9, month: 99.5 }, outages: [{ from: 5, to: 9 }, { from: "x" }] } });
       if (name === "panelavo_list_sites") return toolResult({ sites: [{ domain: "example.com" }] });
@@ -91,8 +99,9 @@ async function fixture(options = {}) {
     { ...OWNER, passwordHash: "hidden", sessionVersion: 0 },
   ));
   const remote = mockRemote();
-  const manager = createCloudManagement({ store, origin: ORIGIN, secret: SECRET, lookupRegion: () => "California, United States", remote, cloudSsh: options.cloudSsh });
-  return { manager, remote, store, dataPath };
+  const activity = createActivityStore(join(directory, "server-activity"));
+  const manager = createCloudManagement({ store, origin: ORIGIN, secret: SECRET, lookupRegion: () => "California, United States", remote, cloudSsh: options.cloudSsh, activity });
+  return { manager, remote, store, dataPath, activity };
 }
 
 async function begin(manager, account = ALICE, csrf = "alice-csrf", administration = false) {
@@ -472,7 +481,7 @@ test("server overview reads live panel data, deep-links websites and restarts on
 });
 
 test("server state comes from the ten-minute sync, never from a page view, and stays private to its account", async () => {
-  const { manager, remote, store } = await fixture();
+  const { manager, remote, store, activity } = await fixture();
   await begin(manager);
   const id = "323e4567-e89b-42d3-a456-426614174000";
   const row = { id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, serverIp: "8.8.8.8", version: "0.1.209", status: "active", remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" }, lastCheckedAt: "2026-11-25T14:33:31.750Z", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 600_000 }, SECRET) };
@@ -505,6 +514,14 @@ test("server state comes from the ten-minute sync, never from a page view, and s
   assert.notEqual(synced.version, "0.1.209");
   assert.ok(Date.parse(synced.lastCheckedAt) > Date.parse(row.lastCheckedAt));
   assert.equal(JSON.parse((await read()).body).state, "online");
+
+  // The same sync copies the server's activity log, page by page, from its cursor.
+  assert.deepEqual((await activity.list([id])).map((item) => [item.summary, item.site, item.connectionId]), [1, 2, 3, 4].map((seq) => [`Uploaded file ${seq}`, "example.com", id]));
+  assert.equal(await activity.cursor(id), 4);
+  const before = remote.calls.tools.filter((name) => name === "panelavo_list_activity").length;
+  await manager.syncAll();
+  assert.equal((await activity.list([id])).length, 4, "entries are not copied twice");
+  assert.equal(remote.calls.tools.filter((name) => name === "panelavo_list_activity").length, before + 1);
 });
 
 // Moves past the 20 seconds during which a check is shared.

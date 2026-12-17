@@ -163,8 +163,8 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-361">
-  <script src="/app.js?v=cloud-361" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-362">
+  <script src="/app.js?v=cloud-362" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   ${nav === "dashboard" ? workspaceHeader(account, csrf, navActive) : `<header class="site-header"><div class="header-inner">${brand()}
@@ -260,7 +260,7 @@ const serverNetwork = `<svg class="server-network" viewBox="0 0 600 430" fill="n
 export function renderHandoff(title, content) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-361">
+    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-362">
     </head><body><main class="handoff">${brand()}<section class="prose-card">${content}</section></main></body></html>`;
 }
 
@@ -347,7 +347,7 @@ const policyLabel = (mode) => mode === "allow" ? "Permitted" : mode === "block" 
 
 const policyToolGroups = [
   ["Websites", [
-    ["panelavo_get_installation_identity", "Read installation identity"], ["panelavo_whoami", "Read linked local account"], ["panelavo_list_sites", "List websites"], ["panelavo_get_site", "Read website overview"], ["panelavo_get_site_section", "Read a website area"], ["panelavo_get_site_domains", "Read domains"], ["panelavo_get_site_dns", "Read DNS"], ["panelavo_list_linked_services", "List linked services"], ["panelavo_get_site_uptime", "Read uptime"], ["panelavo_get_site_creation_options", "Read creation options"], ["panelavo_create_site", "Create website"], ["panelavo_update_site", "Update website"], ["panelavo_delete_site", "Delete website"], ["panelavo_manage_site_section", "Manage website area"], ["panelavo_manage_site_domains", "Manage domains"], ["panelavo_point_site_dns", "Change DNS"], ["panelavo_create_linked_service", "Create linked service"], ["panelavo_list_project_ports", "List project ports"], ["panelavo_create_project_endpoint", "Create project endpoint"], ["panelavo_update_project_endpoint", "Update project endpoint"], ["panelavo_verify_project_endpoint", "Verify project endpoint"], ["panelavo_delete_project_endpoint", "Delete project endpoint"],
+    ["panelavo_get_installation_identity", "Read installation identity"], ["panelavo_whoami", "Read linked local account"], ["panelavo_list_sites", "List websites"], ["panelavo_get_site", "Read website overview"], ["panelavo_get_site_section", "Read a website area"], ["panelavo_get_site_domains", "Read domains"], ["panelavo_get_site_dns", "Read DNS"], ["panelavo_list_linked_services", "List linked services"], ["panelavo_get_site_uptime", "Read uptime"], ["panelavo_list_activity", "Read activity"], ["panelavo_get_site_creation_options", "Read creation options"], ["panelavo_create_site", "Create website"], ["panelavo_update_site", "Update website"], ["panelavo_delete_site", "Delete website"], ["panelavo_manage_site_section", "Manage website area"], ["panelavo_manage_site_domains", "Manage domains"], ["panelavo_point_site_dns", "Change DNS"], ["panelavo_create_linked_service", "Create linked service"], ["panelavo_list_project_ports", "List project ports"], ["panelavo_create_project_endpoint", "Create project endpoint"], ["panelavo_update_project_endpoint", "Update project endpoint"], ["panelavo_verify_project_endpoint", "Verify project endpoint"], ["panelavo_delete_project_endpoint", "Delete project endpoint"],
   ]],
   ["Files, releases and operations", [
     ["panelavo_list_files", "List files"], ["panelavo_read_file", "Read file"], ["panelavo_write_file", "Write file"], ["panelavo_upload_file", "Upload file"], ["panelavo_read_site_log", "Read website log"], ["panelavo_execute_terminal_command", "Run terminal command"], ["panelavo_restart_site", "Restart website"], ["panelavo_begin_artifact_upload", "Begin artifact upload"], ["panelavo_upload_artifact_chunk", "Upload artifact chunk"], ["panelavo_get_artifact_upload", "Read artifact upload"], ["panelavo_delete_artifact_upload", "Delete artifact upload"], ["panelavo_deploy_site", "Deploy website"], ["panelavo_deploy_artifact_release", "Deploy artifact release"], ["panelavo_list_site_releases", "List releases"], ["panelavo_rollback_site_release", "Roll back release"], ["panelavo_diagnose_site_proxy", "Diagnose website proxy"], ["panelavo_run_site_recovery", "Run website recovery"], ["panelavo_run_site_operation", "Run website operation"], ["panelavo_start_site_job", "Start background job"], ["panelavo_get_site_job", "Read background job"], ["panelavo_list_site_jobs", "List site jobs"], ["panelavo_cancel_site_job", "Cancel background job"],
@@ -445,16 +445,27 @@ const eventTitles = {
   "app.approval_consumed": "Approved action used",
 };
 
-const categories = { servers: "Servers", operations: "Operations", apps: "AI assistants", permissions: "Permissions" };
+// Activity types: Cloud events first, then each server's own log.
+const categories = {
+  websites: ["Websites", "globe"], files: ["Files", "file"], domains: ["Domains", "link"], ssl: ["SSL", "lock"],
+  terminal: ["Terminal commands", "terminal"], ssh: ["SSH commands", "key"], git: ["Git", "history"], deploy: ["Deploys and restarts", "refresh"],
+  backups: ["Backups", "boxes"], databases: ["Databases", "grid"], cron: ["Cron jobs", "history"], security: ["Security", "shield"],
+  env: ["Environment", "settings"], server: ["Server and users", "people"], servers: ["Server connections", "server"],
+  apps: ["AI assistants", "chat"], permissions: ["AI permissions", "shield"],
+};
+const channels = { browser: "Browser", ai: "AI assistant", api: "API", system: "Automatic", cloud: "Panelavo Cloud" };
 
 function timeline(items) {
-  return `<ol class="cloud-events">${items.map(({ event, category, server }) => {
-    const title = Object.hasOwn(eventTitles, event.type) ? eventTitles[event.type] : null;
-    const description = [server ? serverTitle(server) : "Account-wide", event.tool && policyName(event.tool), event.action].filter(Boolean).join(" · ");
-    return `<li>
-      <span class="activity-icon">${icon({ servers: "server", operations: "refresh", apps: "chat", permissions: "shield" }[category])}</span>
-      <div><strong>${title ? escapeHtml(title) : eventLabel(event)}</strong><small>${escapeHtml(description)}</small></div>
-      <time datetime="${escapeHtml(event.at)}">${formatDate(event.at)}</time>
+  return `<ol class="cloud-events">${items.map(({ event, entry, category, server, site, channel, result, at }) => {
+    const title = entry ? escapeHtml(entry.summary) : Object.hasOwn(eventTitles, event.type) ? escapeHtml(eventTitles[event.type]) : eventLabel(event);
+    const details = [server ? serverTitle(server) : "Account-wide", site, entry?.actor, channels[channel], !entry && event.tool && policyName(event.tool), !entry && event.action].filter(Boolean).join(" · ");
+    const failed = result === "failure";
+    return `<li${failed ? ' class="event-failed"' : ""}>
+      <span class="activity-icon" title="${escapeHtml(categories[category]?.[0] ?? "")}">${icon(categories[category]?.[1] ?? "info")}</span>
+      <div class="event-body"><strong>${title}</strong>${failed ? `<span class="badge badge-down">Failed</span>` : ""}<small>${escapeHtml(details)}</small>
+        ${entry?.command ? `<code class="event-command">${escapeHtml(entry.command)}</code>` : ""}
+        ${failed && entry?.error ? `<small class="event-error">${escapeHtml(entry.error)}</small>` : ""}</div>
+      <time datetime="${escapeHtml(at)}">${formatDate(at)}</time>
     </li>`;
   }).join("")}</ol>`;
 }
@@ -482,23 +493,36 @@ export function renderOverview({ account, csrf, connections, items }) {
       <ul class="overview-list">${rows}</ul></section>` : `<section class="first-server"><h2>Connect your first server</h2>
       <div class="hero-actions">${add}<a class="button button-quiet" href="/setup">Resume setup</a></div></section>`}
     <section class="overview-block"><div class="block-heading"><h2>Recent activity</h2><a href="/activity">View all activity ${icon("arrow")}</a></div>
-    ${items.length ? timeline(items) : '<p class="empty-inline">Server connections and AI changes will appear here.</p>'}</section>`,
+    ${items.length ? timeline(items) : '<p class="empty-inline">Website changes, commands, server connections and AI changes will appear here.</p>'}</section>`,
     rows ? add : "");
 }
 
-export function renderActivity({ account, csrf, connections, items, category, server, more, page }) {
+export function renderActivity({ account, csrf, connections, items, filters = {}, sites = [], more, page, total = 0 }) {
+  const f = { category: "", server: "", site: "", result: "", via: "", q: "", ...filters };
   const option = (id, title, value) => `<option value="${escapeHtml(id)}"${id === value ? " selected" : ""}>${escapeHtml(title)}</option>`;
-  const link = (number, label) => `<a class="button button-quiet" href="/activity?${escapeHtml(new URLSearchParams({ category, server, page: number }))}">${label}</a>`;
-  return workspacePage(account, csrf, "activity", "Activity", "", `
+  const params = (extra) => new URLSearchParams(Object.entries({ ...f, ...extra }).filter(([, value]) => value !== "" && value !== undefined));
+  const link = (number, label) => `<a class="button button-quiet" href="/activity?${escapeHtml(params({ page: number }))}">${label}</a>`;
+  const filtered = Object.values(f).some(Boolean);
+  // Quick filters for what people look for most often.
+  const quick = [["", "All"], ["files", "Files"], ["domains", "Domains"], ["ssl", "SSL"], ["terminal", "Terminal"], ["ssh", "SSH"], ["deploy", "Deploys"]]
+    .map(([id, name]) => `<a class="filter-chip" href="/activity?${escapeHtml(params({ category: id }))}"${f.category === id ? ' aria-current="true"' : ""}>${name}</a>`).join("");
+  return workspacePage(account, csrf, "activity", "Activity", "What happened on your servers and websites in the last 90 days, synced every 10 minutes.", `
+    <nav class="filter-chips" aria-label="Activity type">${quick}</nav>
     <form class="event-filters" method="get" action="/activity">
-      <label>Category<select name="category"><option value="">All categories</option>
-        ${Object.entries(categories).map(([id, name]) => option(id, name, category)).join("")}</select></label>
-      <label>Server<select name="server"><option value="">All servers and account</option>
-        ${option("account", "Account-wide", server)}
-        ${connections.map((row) => option(row.id, serverTitle(row) + (row.status === "disconnected" ? " (disconnected)" : ""), server)).join("")}</select></label>
-      <button class="button">Apply filters</button><a href="/activity">Clear</a>
+      <label class="event-search">Search<input type="search" name="q" value="${escapeHtml(f.q)}" maxlength="200" placeholder="File name, command, domain or person"></label>
+      <label>Type<select name="category"><option value="">All types</option>
+        ${Object.entries(categories).map(([id, [name]]) => option(id, name, f.category)).join("")}</select></label>
+      <label>Server<select name="server"><option value="">All servers</option>
+        ${option("account", "Account-wide", f.server)}
+        ${connections.map((row) => option(row.id, serverTitle(row) + (row.status === "disconnected" ? " (disconnected)" : ""), f.server)).join("")}</select></label>
+      <label>Website<select name="site"><option value="">All websites</option>
+        ${[...new Set([...sites, f.site].filter(Boolean))].map((site) => option(site, site, f.site)).join("")}</select></label>
+      <label>Result<select name="result"><option value="">Any result</option>${option("success", "Succeeded", f.result)}${option("failure", "Failed", f.result)}</select></label>
+      <label>Done from<select name="via"><option value="">Anywhere</option>${Object.entries(channels).map(([id, name]) => option(id, name, f.via)).join("")}</select></label>
+      <button class="button">Apply filters</button>${filtered ? '<a href="/activity">Clear</a>' : ""}
     </form>
-    ${items.length ? timeline(items) : `<p class="empty-state">${category || server || page > 1 ? 'No matching events. <a href="/activity">Show all activity</a>' : "No activity yet."}</p>`}
+    ${filtered ? `<p class="event-count">${total} matching ${total === 1 ? "event" : "events"}</p>` : ""}
+    ${items.length ? timeline(items) : `<p class="empty-state">${filtered || page > 1 ? 'No matching events. <a href="/activity">Show all activity</a>' : "No activity yet."}</p>`}
     ${page > 1 || more ? `<nav class="hero-actions" aria-label="Activity pages">${page > 1 ? link(page - 1, "Newer") : ""}${more ? link(page + 1, "Older") : ""}</nav>` : ""}`);
 }
 

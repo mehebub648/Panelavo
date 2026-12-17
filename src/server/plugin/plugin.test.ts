@@ -788,7 +788,7 @@ describe("Panelavo plugin isolation and browser OAuth", () => {
     const { client, prompt } = await publicGateway(group.id, true);
     const tools = (await client.listTools()).tools;
     const names = tools.map((tool) => tool.name);
-    expect(tools).toHaveLength(179);
+    expect(tools).toHaveLength(180);
     expect(
       tools.filter((tool) => tool.name === "panelavo_get_guide"),
     ).toHaveLength(1);

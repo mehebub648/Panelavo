@@ -1,3 +1,4 @@
+import { withActivity } from "@/server/activity/site-activity";
 import type { PanelActor } from "@/server/auth/site-access";
 import { revokeAllUserSessions } from "@/server/auth/session";
 import { cloudRoleFor, setPanelAdmin } from "@/server/auth/panel-roles";
@@ -17,7 +18,7 @@ export async function listPanelUsers(actor: PanelActor) {
   return getCloudPanelClient().listUsers(actor.cloudPanel);
 }
 
-export async function managePanelUser(actor: PanelActor, submitted: Record<string, unknown>) {
+async function managePanelUserNow(actor: PanelActor, submitted: Record<string, unknown>) {
   if (actor.user.panelRole !== "super-admin")
     throw new AppError("FORBIDDEN", "Users are available to Super Admins only.", 403);
   const input = { ...submitted };
@@ -60,4 +61,17 @@ export function notifySuperAdminAdded(username: string, message: string) {
     severity: "warning",
     event: "security.super-admin.added",
   }).catch(() => undefined);
+}
+
+// Server-wide, so only Super Admins see it in the activity log.
+export function managePanelUser(actor: PanelActor, submitted: Record<string, unknown>) {
+  const action = String(submitted.action ?? "change").slice(0, 40);
+  const username = String(submitted.username ?? "").slice(0, 160);
+  const verb: Record<string, string> = { add: "Added", create: "Added", update: "Changed", delete: "Deleted" };
+  return withActivity(
+    actor,
+    null,
+    { kind: "server", action: `users.${action}`, summary: `${verb[action] ?? `${action}:`} panel user ${username}`.trim() },
+    () => managePanelUserNow(actor, submitted),
+  );
 }

@@ -14,6 +14,7 @@ import { RegistryStore } from "./store.mjs";
 import * as registryViews from "./views.mjs";
 import { createRegionLookup, isPublicIp } from "./location.mjs";
 import { createCloudManagement, openCredentials, sealCredentials } from "./cloud-management.mjs";
+import { createActivityStore } from "./activity-store.mjs";
 import { createSsoProvider, safeSsoReturnPath } from "./sso.mjs";
 import { createAccountPluginOAuth, safePluginReturnPath } from "./plugin-oauth.mjs";
 import { createAccountPluginMcp } from "./plugin-mcp.mjs";
@@ -99,29 +100,41 @@ function panelOrigin(value) {
   } catch { return null; }
 }
 
-// Filter by owner before resolving server names or applying pagination.
-function activityModel(state, accountId, connections, filters) {
+// Cloud events (connections, AI permissions) and each server's own activity
+// log (files, domains, SSL, commands...), filtered by owner before resolving
+// server names or applying pagination.
+const ACTIVITY_FILTERS = ["category", "server", "site", "result", "via", "q"];
+async function activityModel(state, accountId, connections, filters, activity) {
   const byId = new Map(connections.map((row) => [row.id, row]));
-  const category = filters?.get("category") || "";
-  const server = filters?.get("server") || "";
+  const value = (name) => String(filters?.get(name) ?? "").trim().slice(0, 200);
+  const filter = Object.fromEntries(ACTIVITY_FILTERS.map((name) => [name, value(name)]));
+  filter.site = filter.site.toLowerCase();
+  const query = filter.q.toLowerCase();
   const page = Math.max(1, Math.min(100000, parseInt(filters?.get("page"), 10) || 1));
   const size = filters ? 30 : 5;
-  const items = [];
-  function include(event, group, id) {
-    if (event.accountId !== accountId || (category && category !== group)) return;
-    if (server && server !== (id || "account")) return;
-    if (id && !byId.has(id)) return;
-    items.push({ event, category: group, server: byId.get(id) });
-  }
+  const all = [];
+  const add = (item) => { if (!item.connectionId || byId.has(item.connectionId)) all.push({ ...item, server: byId.get(item.connectionId) }); };
   for (const event of state.events) {
-    if (event.connectionId) include(event, event.type === "site.restarted" ? "operations" : "servers", event.connectionId);
+    if (event.accountId !== accountId || !event.connectionId) continue;
+    add({ at: event.at, category: event.type === "site.restarted" ? "deploy" : "servers", connectionId: event.connectionId, site: typeof event.domain === "string" ? event.domain.toLowerCase() : null, channel: "cloud", result: "success", event });
   }
   for (const event of state.appPolicyEvents) {
-    const permission = /^app\.(policy_|server_)/.test(event.type);
-    include(event, permission ? "permissions" : "apps", event.serverId || event.connectionId);
+    if (event.accountId !== accountId) continue;
+    add({ at: event.at, category: /^app\.(policy_|server_)/.test(event.type) ? "permissions" : "apps", connectionId: event.serverId || event.connectionId || null, site: null, channel: "cloud", result: "success", event });
   }
-  items.sort((a, b) => String(b.event.at).localeCompare(String(a.event.at)));
-  return { items: items.slice((page - 1) * size, page * size), more: items.length > page * size, page, server, category };
+  if (activity) {
+    for (const entry of await activity.list(connections.map((row) => row.id))) add({ at: entry.at, category: entry.kind, connectionId: entry.connectionId, site: entry.site, channel: entry.channel, result: entry.result, entry });
+  }
+  const sites = [...new Set(all.map((item) => item.site).filter(Boolean))].sort();
+  const matches = (item) =>
+    (!filter.category || item.category === filter.category) &&
+    (!filter.server || filter.server === (item.connectionId || "account")) &&
+    (!filter.site || item.site === filter.site) &&
+    (!filter.result || item.result === filter.result) &&
+    (!filter.via || item.channel === filter.via) &&
+    (!query || [item.entry?.summary, item.entry?.command, item.entry?.actor, item.entry?.error, item.site, item.event?.type, item.event?.tool, item.server?.nickname, item.server?.serverIp].some((text) => typeof text === "string" && text.toLowerCase().includes(query)));
+  const items = all.filter(matches).sort((x, y) => String(y.at).localeCompare(String(x.at)));
+  return { items: items.slice((page - 1) * size, page * size), more: items.length > page * size, page, filters: filter, sites, total: items.length };
 }
 
 function safeNext(value, origin) {
@@ -403,12 +416,14 @@ export async function createRegistryServer(options = {}) {
     state.accounts.push({ id: randomUUID(), username: adminUsername, displayName: text(config.adminUser, 100), passwordHash: config.passwordHash, role: "owner", sessionVersion: 0, createdAt: at });
   });
   const lookupRegion = options.lookupRegion ?? await createRegionLookup(process.env.REGISTRY_GEOIP_PATH ?? join(dirname(config.dataPath), "dbip-city-lite.mmdb"));
+  const activity = options.activity ?? createActivityStore(join(dirname(config.dataPath), "server-activity"));
   const cloudManagement = options.cloudManagement ?? createCloudManagement({
     store,
     origin: config.origin,
     secret: keyring.delegation,
     cloudSshSecret: keyring.cloudSsh,
     lookupRegion,
+    activity,
   });
   const sso = await createSsoProvider({
     store,
@@ -508,10 +523,10 @@ export async function createRegistryServer(options = {}) {
         const owned = state.connections.filter((item) => item.accountId === account.id).map(sanitizeConnection);
         const base = { account, csrf: sessionCsrf };
         if (url.pathname === "/dashboard") {
-          return html(res, registryViews.renderOverview({ ...base, connections: owned, ...activityModel(state, account.id, owned) }));
+          return html(res, registryViews.renderOverview({ ...base, connections: owned, ...await activityModel(state, account.id, owned, null, activity) }));
         }
         if (url.pathname === "/activity") {
-          return html(res, registryViews.renderActivity({ ...base, connections: owned, ...activityModel(state, account.id, owned, url.searchParams) }));
+          return html(res, registryViews.renderActivity({ ...base, connections: owned, ...await activityModel(state, account.id, owned, url.searchParams, activity) }));
         }
         const connections = owned.filter((row) => row.status === "active");
         if (url.pathname === "/setup") {

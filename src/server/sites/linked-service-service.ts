@@ -1,3 +1,4 @@
+import { withActivity } from "@/server/activity/site-activity";
 import {
   effectiveWwwCanonical,
   withNewPairPreferences,
@@ -321,7 +322,7 @@ async function activateEndpoint(
   return { site, warnings };
 }
 
-export async function createLinkedServiceForActor(
+async function createLinkedServiceForActorNow(
   actor: PanelActor,
   requestedParentDomain: string,
   submitted: unknown,
@@ -461,7 +462,7 @@ async function endpointAccess(
   return { parentDomain, endpointDomain, meta, site, sites, client };
 }
 
-export async function verifyProjectEndpointForActor(
+async function verifyProjectEndpointForActorNow(
   actor: PanelActor,
   requestedParentDomain: string,
   requestedEndpointDomain: string,
@@ -543,7 +544,7 @@ export async function verifyProjectEndpointForActor(
   };
 }
 
-export async function updateProjectEndpointForActor(
+async function updateProjectEndpointForActorNow(
   actor: PanelActor,
   requestedParentDomain: string,
   requestedEndpointDomain: string,
@@ -643,7 +644,7 @@ export async function updateProjectEndpointForActor(
   };
 }
 
-export async function deleteProjectEndpointForActor(
+async function deleteProjectEndpointForActorNow(
   actor: PanelActor,
   requestedParentDomain: string,
   requestedEndpointDomain: string,
@@ -656,4 +657,21 @@ export async function deleteProjectEndpointForActor(
   if (access.site) await deleteManagedSite(actor, access.endpointDomain);
   else await removeSiteMeta(access.endpointDomain);
   return { deleted: true, domain: access.endpointDomain };
+}
+
+// Recorded in the activity log for every surface (browser, API, AI).
+export function createLinkedServiceForActor(actor: PanelActor, requestedParentDomain: string, submitted: unknown, options: Parameters<typeof createLinkedServiceForActorNow>[3]) {
+  return withActivity(actor, requestedParentDomain, { kind: "websites", action: "endpoints.create", summary: `Created a project endpoint${typeof (submitted as { serviceName?: unknown })?.serviceName === "string" ? ` (${(submitted as { serviceName: string }).serviceName.slice(0, 80)})` : ""}` }, () => createLinkedServiceForActorNow(actor, requestedParentDomain, submitted, options));
+}
+
+export function verifyProjectEndpointForActor(actor: PanelActor, requestedParentDomain: string, requestedEndpointDomain: string, options: { serverIp: string }) {
+  return withActivity(actor, requestedParentDomain, { kind: "websites", action: "endpoints.verify", summary: `Verified the project endpoint ${requestedEndpointDomain}` }, () => verifyProjectEndpointForActorNow(actor, requestedParentDomain, requestedEndpointDomain, options));
+}
+
+export function updateProjectEndpointForActor(actor: PanelActor, requestedParentDomain: string, requestedEndpointDomain: string, submitted: unknown) {
+  return withActivity(actor, requestedParentDomain, { kind: "websites", action: "endpoints.update", summary: `Changed the project endpoint ${requestedEndpointDomain}` }, () => updateProjectEndpointForActorNow(actor, requestedParentDomain, requestedEndpointDomain, submitted));
+}
+
+export function deleteProjectEndpointForActor(actor: PanelActor, requestedParentDomain: string, requestedEndpointDomain: string) {
+  return withActivity(actor, requestedParentDomain, { kind: "websites", action: "endpoints.delete", summary: `Deleted the project endpoint ${requestedEndpointDomain}` }, () => deleteProjectEndpointForActorNow(actor, requestedParentDomain, requestedEndpointDomain));
 }

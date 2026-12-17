@@ -52,6 +52,7 @@ A policy never allows more than the user asked for, or more than their account c
 | Root folder, runtime version, port, label | `panelavo_update_site` |
 | One command as the website's user | `panelavo_execute_terminal_command` |
 | Uptime checks | `panelavo_get_site_uptime`, `panelavo_configure_site_uptime` |
+| Recent activity (files, domains, SSL, commands, deployments) | `panelavo_list_activity` |
 | Server load, disk and software | `panelavo_get_server_resources`, `panelavo_get_server_information` |
 | Users, panel settings, updates, VPN, audit log | `panelavo_list_users`, `panelavo_get_panel_settings`, `panelavo_get_update_status`, `panelavo_get_vpn`, `panelavo_read_audit_log`; a Super Admin must have allowed server administration for this connection |
 

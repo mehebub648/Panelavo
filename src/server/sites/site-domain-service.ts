@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { describeDomainOperation, withActivity } from "@/server/activity/site-activity";
 import { isApexDomain } from "@/lib/domains";
 import {
   WWW_CANONICAL_MODES,
@@ -146,7 +147,11 @@ export function manageSiteDomainsForActor(
   const previous = domainQueues.get(key) ?? Promise.resolve();
   const run = previous
     .catch(() => undefined)
-    .then(() => manageSiteDomains(actor, requestedDomain, submitted, serverIp));
+    .then(() =>
+      withActivity(actor, key, describeDomainOperation(submitted), () =>
+        manageSiteDomains(actor, requestedDomain, submitted, serverIp),
+      ),
+    );
   const settled = run.catch(() => undefined);
   domainQueues.set(key, settled);
   void settled.then(() => {
@@ -409,12 +414,26 @@ export async function pointSiteDnsForActor(
   submitted: unknown,
   serverIp: string,
 ) {
-  const { target } = await accessibleDomainTargetForActor(
+  const { target, site } = await accessibleDomainTargetForActor(
     actor,
     requestedDomain,
     { write: true },
   );
   const input = pointSiteDnsSchema.parse(submitted);
+  return withActivity(
+    actor,
+    site?.domain ?? target,
+    { kind: "domains", action: "domains.point-dns", summary: `Pointed the DNS of ${target} to this server` },
+    () => pointSiteDnsTo(actor, target, input, serverIp),
+  );
+}
+
+async function pointSiteDnsTo(
+  actor: PanelActor,
+  target: string,
+  input: z.infer<typeof pointSiteDnsSchema>,
+  serverIp: string,
+) {
   const outcome = await pointDns({
     userId: actor.user.id,
     domain: target,

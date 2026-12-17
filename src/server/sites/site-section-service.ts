@@ -20,6 +20,7 @@ import { AppError } from "@/server/cloudpanel/errors";
 import { getDeployHooks } from "@/server/deploy/hooks";
 import { getBackupSchedule } from "@/server/backups/schedule";
 import { audit, auditContext } from "@/server/security/log";
+import { describeSiteOperation, withActivity } from "@/server/activity/site-activity";
 import { getSiteMeta } from "@/server/sites/site-meta";
 import { assertDiskGrowthAllowed } from "@/server/system/storage-hygiene";
 import type { SiteSectionExecutionOptions } from "@/types/cloudpanel";
@@ -313,12 +314,18 @@ export async function manageSiteSectionForActor(
     String(input.action),
   );
   try {
-    const result = await client.manageSiteSection(
-      actor.cloudPanel,
+    const result = await withActivity(
+      actor,
       domain,
-      section,
-      operation,
-      execution,
+      describeSiteOperation(section, input),
+      () =>
+        client.manageSiteSection(
+          actor.cloudPanel,
+          domain,
+          section,
+          operation,
+          execution,
+        ),
     );
     const run =
       result && typeof result === "object" && "run" in result

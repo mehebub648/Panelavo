@@ -1,3 +1,4 @@
+import { maskSecrets, recordActivity } from "@/server/activity/site-activity";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PanelActor } from "@/server/auth/site-access";
@@ -184,6 +185,8 @@ export async function prepareAccountSshCommand(actor: PanelActor, submitted: unk
   assertTarget(item, await currentTarget(actor, item));
   const expiresAt = Date.now() + COMMAND_LIFETIME_MS;
   const nonce = createCommandNonce({ authorizationId: item.id, actor, command: input.command, ...(input.cwd ? { cwd: input.cwd } : {}), digest: commandDigest(input.command, input.cwd), targetUnixUser: item.targetUnixUser, targetUid: item.targetUid, timeoutSeconds: input.timeoutSeconds ?? 180, expiresAt });
+  // Server-wide, so only Super Admins see it. Recognisable secrets are masked.
+  await recordActivity(actor, null, { kind: "ssh", action: "account-ssh.command", summary: `Ran an SSH command as ${item.targetUnixUser}${input.cwd ? ` in ${input.cwd.slice(0, 200)}` : ""}`, command: maskSecrets(input.command).slice(0, 2000) }, "success");
   return { nonce, expiresAt, sshCommand: `panelavo-account-ssh-v1 ${nonce}` };
 }
 

@@ -104,6 +104,7 @@ const BASE_TOOLS = [
   "panelavo_get_site_domains",
   "panelavo_get_site_section",
   "panelavo_get_site_uptime",
+  "panelavo_list_activity",
   "panelavo_list_linked_services",
   "panelavo_list_sites",
   "panelavo_whoami",
