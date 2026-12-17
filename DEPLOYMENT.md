@@ -10,7 +10,7 @@ document is for manual operation and updates afterwards. Run all commands as
 the panel's site user from the application directory
 (`/home/<site-user>/htdocs/<panel-domain>`).
 
-Generated Admin and site-user credentials are staged in `/root/.panelavo-setup-credentials` with mode 0600 before their accounts are created. If a later installation step fails, rerunning setup reuses the pending credentials; the file is deleted only after the successful summary is printed. An explicitly supplied `ADMIN_PASSWORD` resets the matching existing active Admin during a retry.
+Generated Admin and site-user credentials are staged in `/root/.panelavo-setup-credentials` with mode 0600 before their accounts are created. If a later installation step fails, rerunning setup reuses the pending credentials; the file is deleted only after the successful summary is printed. An explicitly supplied `ADMIN_PASSWORD` resets the matching existing active Admin during a retry. On an installed panel, setup asks no Super Admin questions and changes no Admin account unless `ADMIN_USER`, `ADMIN_PASSWORD` or `ADMIN_EMAIL` is set.
 
 Current production safeguards, the tested platform boundary, panel-state recovery, deployment/backup guarantees and ChatGPT support are documented in [Production readiness and recovery](docs/PRODUCTION-READINESS.md). The Cloud background-job policy fix also requires reloading only `panelavo-registry` after backing up its exact changed source and private runtime state. Preserve connections, policies, sessions, signing keys and encrypted credentials. Destructive disposable-VPS acceptance remains pending.
 
