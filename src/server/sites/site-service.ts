@@ -1,3 +1,4 @@
+import { withNewPairPreferences } from "@/lib/www-canonical";
 import type { PanelActor } from "@/server/auth/site-access";
 import { writableSiteForActor } from "@/server/auth/site-access";
 import { getCloudPanelClient } from "@/server/cloudpanel";
@@ -230,6 +231,13 @@ export async function createManagedSite(
     throw error;
   }
 
+  const wwwCanonical = withNewPairPreferences(
+    [],
+    aliases,
+    undefined,
+    input.preferredAddress,
+  );
+  let servedCanonical: typeof wwwCanonical;
   if (aliases.length) {
     try {
       await client.manageSiteSection(actor.cloudPanel, domain, "domains", {
@@ -237,14 +245,17 @@ export async function createManagedSite(
         systemDomain: domain,
         aliases,
         block: "none",
+        ...(wwwCanonical ? { wwwCanonical } : {}),
       });
       await setSiteMeta(domain, {
         id,
         category: category.id,
         aliases,
         block: "none",
+        ...(wwwCanonical ? { wwwCanonical } : {}),
       });
       servedAliases = aliases;
+      servedCanonical = wwwCanonical;
     } catch {
       await client
         .manageSiteSection(actor.cloudPanel, domain, "domains", {
@@ -282,6 +293,7 @@ export async function createManagedSite(
         category: category.id,
         aliases: servedAliases,
         block: "none",
+        ...(servedCanonical ? { wwwCanonical: servedCanonical } : {}),
       },
     },
     warnings,

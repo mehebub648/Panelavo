@@ -2784,21 +2784,46 @@ function pathIsContained(string $candidate, string $root): bool
 //   #panel:block:start ... #panel:block:end
 // ACME challenge requests stay reachable while blocking, so certificates for
 // the system domain keep renewing.
+// CloudPanel forces HTTPS with `rewrite ^ https://$host$request_uri permanent;`,
+// which appends the query string a second time (?a=1?a=1). In a server block
+// that listens with TLS and carries that rewrite, a marker-tagged
+// `return 301` placed after the www and system-domain rules answers first, so
+// every plain-HTTP request reaches its preferred HTTPS address in one hop with
+// its path and query intact.
 function applyDomainConfig(string $template, array $aliases, string $block, string $systemDomain, string $redirectTo, array $wwwCanonical = []): string
 {
     $stripped = [];
     $skipping = false;
     foreach (preg_split('/\R/', $template) as $line) {
-        if (str_contains($line, '#panel:block:start') || str_contains($line, '#panel:www:start')) { $skipping = true; continue; }
-        if (str_contains($line, '#panel:block:end') || str_contains($line, '#panel:www:end')) { $skipping = false; continue; }
+        if (str_contains($line, '#panel:block:start') || str_contains($line, '#panel:www:start') || str_contains($line, '#panel:https:start')) { $skipping = true; continue; }
+        if (str_contains($line, '#panel:block:end') || str_contains($line, '#panel:www:end') || str_contains($line, '#panel:https:end')) { $skipping = false; continue; }
         if ($skipping) continue;
         if (preg_match('/^(\s*)server_name\s+[^;]*;\s*#panel:orig=(.*)$/', $line, $m)) {
             $line = $m[1] . 'server_name ' . trim($m[2]) . ';';
         }
         $stripped[] = $line;
     }
-    $result = [];
+    // Which server blocks terminate TLS and force HTTPS with CloudPanel's rewrite.
+    $forcesHttps = [];
+    $blockIndex = -1;
+    $tls = false;
+    $rewrite = false;
     foreach ($stripped as $line) {
+        if (preg_match('/^\s*server\s*\{/', $line)) {
+            if ($blockIndex >= 0) $forcesHttps[$blockIndex] = $tls && $rewrite;
+            $blockIndex++;
+            $tls = $rewrite = false;
+        } elseif (preg_match('/^\s*listen\s+[^;]*\b443\b[^;]*\bssl\b/', $line)) {
+            $tls = true;
+        } elseif (preg_match('/^\s*rewrite\s+\^\s+https:\/\/\$host\$request_uri\s+permanent\s*;/', $line)) {
+            $rewrite = true;
+        }
+    }
+    if ($blockIndex >= 0) $forcesHttps[$blockIndex] = $tls && $rewrite;
+    $result = [];
+    $blockIndex = -1;
+    foreach ($stripped as $line) {
+        if (preg_match('/^\s*server\s*\{/', $line)) $blockIndex++;
         if (!preg_match('/^(\s*)server_name\s+([^;]+);\s*$/', $line, $m)) {
             $result[] = $line;
             continue;
@@ -2831,6 +2856,11 @@ function applyDomainConfig(string $template, array $aliases, string $block, stri
             $result[] = $indent . 'if ($request_uri ~ "^/\.well-known/acme-challenge/") { set $panel_block ""; }';
             $result[] = $indent . 'if ($panel_block = "1") { ' . $action . ' }';
             $result[] = $indent . '#panel:block:end';
+        }
+        if ($forcesHttps[$blockIndex] ?? false) {
+            $result[] = $indent . '#panel:https:start';
+            $result[] = $indent . 'if ($scheme != "https") { return 301 https://$host$request_uri; }';
+            $result[] = $indent . '#panel:https:end';
         }
     }
     return implode("\n", $result);

@@ -1,3 +1,4 @@
+import { WWW_CANONICAL_MODES } from "@/lib/www-canonical";
 import { z } from "zod";
 
 export function normalizeDomain(value: string) {
@@ -61,6 +62,9 @@ export const aliasList = z.array(domainValue).max(10).default([]);
 const shared = {
   category: categoryId,
   aliases: aliasList,
+  // Preferred address for each bare/www pair in `aliases`; the bare domain
+  // when left out.
+  preferredAddress: z.enum(WWW_CANONICAL_MODES).optional(),
   siteUserPassword: password,
   label: z.string().trim().max(80).refine(
     (value) => !/[\x00-\x1f\x7f]/.test(value),

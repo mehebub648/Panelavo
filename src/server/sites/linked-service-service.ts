@@ -1,3 +1,7 @@
+import {
+  effectiveWwwCanonical,
+  withNewPairPreferences,
+} from "@/lib/www-canonical";
 import { randomInt } from "node:crypto";
 import {
   createLinkedServiceSchema,
@@ -282,6 +286,7 @@ async function activateEndpoint(
           systemDomain: details.domain,
           aliases: meta.aliases,
           block: "none",
+          wwwCanonical: effectiveWwwCanonical(meta),
         },
       );
     } catch {
@@ -382,11 +387,13 @@ export async function createLinkedServiceForActor(
     targetPort: input.targetPort,
   };
   options.onPrepared?.(prepared);
+  const wwwCanonical = withNewPairPreferences([], aliases, undefined);
   const meta: SiteMeta = {
     id,
     category: category.id,
     aliases,
     block: "none",
+    ...(wwwCanonical ? { wwwCanonical } : {}),
     parent: parentDomain,
     serviceName: input.serviceName,
     targetPort: input.targetPort,

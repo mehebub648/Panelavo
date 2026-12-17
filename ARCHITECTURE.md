@@ -232,7 +232,7 @@ Direct MCP tools are available for common website work: `panelavo_list_files`, `
 
 The update launcher normalizes shell line endings before execution and records worker startup or early-exit failures. Queued attempts that never enter the worker expire after two minutes on the next status check, releasing maintenance mode without interrupting an active build or reload.
 
-Domain metadata stores optional wwwCanonical preferences and legacy wwwRedirects containing bare aliases. Domain sync validates that both names belong to the alias list, then installs idempotent, host-specific 301 rules in the selected direction with ACME exemptions through the existing Nginx rollback updater. Alias removal prunes paired rules. Broker protocol 28 enforces this contract; missing metadata means no redirects.
+Domain metadata stores optional wwwCanonical preferences and legacy wwwRedirects containing bare aliases. Domain sync validates that both names belong to the alias list, then installs idempotent, host-specific 301 rules in the selected direction with ACME exemptions through the existing Nginx rollback updater. Alias removal prunes paired rules. Broker protocol 28 enforces this contract. A pair formed by site creation, a project endpoint or `add-alias` is stored as `apex` unless the request names another `preferredAddress` (`src/lib/www-canonical.ts`); existing entries are never replaced, and pairs without an entry (saved before that default) still mean both. A system-domain redirect target is resolved to its pair's preferred host before sync, so it is one hop. `src/server/sites/canonical-url-check.ts` fetches the preferred host's home page over local HTTPS (5 s, 512 KB, certificate not checked) and reports canonical/og:url tags that name the system domain as warnings.
 
 ## Frontend building blocks
 
@@ -290,7 +290,7 @@ The global /domains route keeps its URL but is labeled Cloudflare DNS. Site-scop
 
 Certificate reuse activates a matching unexpired trusted certificate. Issuance selects only certificates covering the complete requested hostname set and propagates default-activation failures.
 
-Broker protocol 28 accepts an explicit per-domain wwwCanonical map (apex/www/both) while retaining legacy wwwRedirects. Both attached names are required. The vhost transformer removes the prior managed redirect block, recreates the chosen direction and preserves ACME challenges and request URI.
+Broker protocol 28 accepts an explicit per-domain wwwCanonical map (apex/www/both) while retaining legacy wwwRedirects. Both attached names are required. The vhost transformer removes the prior managed redirect block, recreates the chosen direction and preserves ACME challenges and request URI. In a server block that listens with TLS and carries CloudPanel's `rewrite ^ https://$host$request_uri permanent;` (which appends the query a second time), it adds a marker-tagged `if ($scheme != "https") { return 301 https://$host$request_uri; }` after the host rules, so HTTP reaches the preferred HTTPS address in one hop without a duplicated query. No protocol change: servers get it with the next broker refresh, and a site's vhost gets it at its next domain sync.
 
 Root listener inspection carries an explicit availability verdict through Operations, endpoint verification and port repair. Failed or unavailable socket inspection is distinct from an empty listener list and cannot authorize a port change or pass deployment verification.
 

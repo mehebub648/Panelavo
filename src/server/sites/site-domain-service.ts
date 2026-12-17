@@ -1,5 +1,11 @@
 import { z } from "zod";
 import { isApexDomain } from "@/lib/domains";
+import {
+  WWW_CANONICAL_MODES,
+  effectiveWwwCanonical,
+  preferredHost,
+  withNewPairPreferences,
+} from "@/lib/www-canonical";
 import { domainValue } from "@/schemas/sites";
 import type { PanelActor } from "@/server/auth/site-access";
 import {
@@ -11,6 +17,7 @@ import { pointDns, pointDnsError } from "@/server/cloudflare/point-dns";
 import { getZones } from "@/server/cloudflare/store";
 import { AppError } from "@/server/cloudpanel/errors";
 import { resolveDnsOriginStatus } from "@/server/network/dns-origin";
+import { systemDomainUrlWarning } from "@/server/sites/canonical-url-check";
 import {
   certificateAlreadyCovers,
   issueSiteSsl,
@@ -28,6 +35,7 @@ export const siteDomainActionSchema = z.discriminatedUnion("action", [
       action: z.literal("add-alias"),
       domain: domainValue,
       includeWww: z.boolean().optional(),
+      preferredAddress: z.enum(WWW_CANONICAL_MODES).optional(),
     })
     .strict(),
   z.object({ action: z.literal("remove-alias"), domain: domainValue }).strict(),
@@ -42,7 +50,7 @@ export const siteDomainActionSchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("set-www-canonical"),
       domain: domainValue,
-      mode: z.enum(["apex", "www", "both"]),
+      mode: z.enum(WWW_CANONICAL_MODES),
     })
     .strict(),
   z
@@ -74,29 +82,34 @@ export type SiteDomainAction = z.infer<typeof siteDomainActionSchema>;
 export type PointSiteDnsInput = z.infer<typeof pointSiteDnsSchema>;
 
 async function syncVhost(actor: PanelActor, domain: string, meta: SiteMeta) {
-  const wwwCanonical = Object.fromEntries(
-    meta.aliases
-      .filter(
-        (name) =>
-          !name.startsWith("www.") && meta.aliases.includes(`www.${name}`),
-      )
-      .map((name) => [
-        name,
-        meta.wwwCanonical?.[name] ??
-          (meta.wwwRedirects?.includes(name) ? "www" : "both"),
-      ]),
-  );
+  const wwwCanonical = effectiveWwwCanonical(meta);
   await writableSiteForActor(actor, domain).then(({ client }) =>
     client.manageSiteSection(actor.cloudPanel, domain, "domains", {
       action: "sync",
       systemDomain: domain,
       aliases: meta.aliases,
       block: meta.aliases.length ? meta.block : "none",
-      redirectTo: meta.redirectTo,
+      // Send the system domain straight to the preferred address: one hop.
+      redirectTo: meta.redirectTo
+        ? preferredHost(meta.redirectTo, wwwCanonical)
+        : undefined,
       wwwRedirects: meta.wwwRedirects ?? [],
       wwwCanonical,
     }),
   );
+}
+
+async function pushCanonicalWarning(
+  warnings: string[],
+  domain: string,
+  meta: SiteMeta,
+  alias: string,
+) {
+  const warning = await systemDomainUrlWarning(
+    preferredHost(alias, effectiveWwwCanonical(meta)),
+    domain,
+  );
+  if (warning) warnings.push(warning);
 }
 
 export async function getSiteDomainsForActor(
@@ -180,7 +193,17 @@ async function manageSiteDomains(
         "A website can have no more than 10 additional domains.",
         400,
       );
+    const previous = [...meta.aliases];
     meta.aliases.push(...additions);
+    // A newly formed bare/www pair prefers the bare domain unless the request
+    // says otherwise; a pair that already has a preference keeps it.
+    const wwwCanonical = withNewPairPreferences(
+      previous,
+      meta.aliases,
+      meta.wwwCanonical,
+      input.preferredAddress,
+    );
+    if (wwwCanonical) meta.wwwCanonical = wwwCanonical;
     await syncVhost(actor, domain, meta);
     await setSiteMeta(domain, meta);
 
@@ -200,6 +223,7 @@ async function manageSiteDomains(
         'The domain is attached, but HTTPS could not be updated. Fix any DNS warning, then use "Configure DNS & HTTPS" to retry.',
       );
     }
+    await pushCanonicalWarning(warnings, domain, meta, input.domain);
   } else if (input.action === "remove-alias") {
     if (!meta.aliases.includes(input.domain))
       throw new AppError(
@@ -266,6 +290,7 @@ async function manageSiteDomains(
     meta.wwwRedirects = Array.from(redirects);
     await syncVhost(actor, domain, meta);
     await setSiteMeta(domain, meta);
+    await pushCanonicalWarning(warnings, domain, meta, input.domain);
   } else if (input.action === "set-block") {
     if (input.block !== "none" && !meta.aliases.length)
       throw new AppError(
@@ -326,6 +351,8 @@ async function manageSiteDomains(
     } else {
       await issueSiteSsl(actor.cloudPanel, domain, plan.san);
     }
+    const [first] = meta.aliases;
+    if (first) await pushCanonicalWarning(warnings, domain, meta, first);
   }
 
   const dns = await resolveDnsOriginStatus(

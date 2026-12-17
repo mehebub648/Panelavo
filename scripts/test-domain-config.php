@@ -25,4 +25,14 @@ $both = applyDomainConfig($apex, $aliases, 'none', 'system.example.com', '', ['e
 check(!str_contains($both, 'panel_www_redirect'), 'Keeping both addresses must remove canonical redirect rules');
 $blocked = applyDomainConfig($enabled, $aliases, 'error', 'system.example.com', '', ['example.com' => 'www']);
 check(str_contains($blocked, 'return 403;') && str_contains($blocked, 'return 301'), 'System-domain policy must coexist');
+$cloudPanel = "server {\n  listen 80;\n  listen 443 ssl;\n  server_name system.example.com;\n  if (\$scheme != \"https\") {\n    rewrite ^ https://\$host\$request_uri permanent;\n  }\n}\nserver {\n  listen 8080;\n  server_name system.example.com;\n}\n";
+$forced = applyDomainConfig($cloudPanel, $aliases, 'redirect', 'system.example.com', 'example.com', ['example.com' => 'apex']);
+check(substr_count($forced, 'return 301 https://$host$request_uri;') === 1, 'Only the TLS block that forces HTTPS gets the one-hop HTTPS rule');
+$www = strpos($forced, 'return 301 https://example.com$request_uri;');
+$system = strpos($forced, 'panel_block = "1"');
+$https = strpos($forced, '#panel:https:start');
+check($www !== false && $system !== false && $https !== false && $www < $https && $system < $https, 'Host redirects must answer before the generic HTTPS redirect');
+check($https < strpos($forced, 'rewrite ^ https://'), 'The one-hop rule must precede the query-duplicating CloudPanel rewrite');
+check(applyDomainConfig($forced, $aliases, 'redirect', 'system.example.com', 'example.com', ['example.com' => 'apex']) === $forced, 'HTTPS rule must be idempotent');
+check(!str_contains(applyDomainConfig($template, $aliases, 'none', 'system.example.com', ''), 'panel:https'), 'Templates that do not force HTTPS stay untouched');
 echo "Domain configuration tests passed.\n";

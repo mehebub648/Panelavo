@@ -515,7 +515,7 @@ Website Domains shows Your domains before the system-domain controls. Its certif
 
 HTTPS readiness requires the covering trusted certificate to be active. Panelavo activates an existing matching certificate when possible and reports activation failures instead of claiming success.
 
-For every attached domain/www pair, choose Use domain without www, Use www, or Keep both in website Domains. Redirects preserve the requested path and query string; existing www preferences remain effective.
+When a domain and its www companion are served together (at site creation or when a domain is added), Panelavo redirects www to the bare domain by default; the create and add forms, and later website Domains, offer Use www or Keep both instead. Both names stay on the certificate. Plain HTTP and the other name go to the preferred HTTPS address in one 301, with path and query kept once, and a system domain set to redirect goes straight there too. Adding a domain never changes an existing pair's choice; pairs saved before this default keep serving both addresses. After a domain is added, its preferred address changes, or DNS & HTTPS is configured, Panelavo reads the home page through the local web server and warns when its canonical URL or og:url still names the temporary system domain.
 
 Operations always displays Website traffic with the configured private port and any detected website-owned ports. If listener inspection is unavailable, Panelavo reports that uncertainty and blocks ownership-dependent actions instead of claiming the application is stopped.
 

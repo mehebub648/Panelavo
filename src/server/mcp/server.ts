@@ -108,6 +108,12 @@ const siteDomainOperationToolSchema = z.discriminatedUnion("action", [
       .describe(
         "Also serve and secure www.<domain>. Defaults to true for recognized apex domains and false for subdomains.",
       ),
+    preferredAddress: z
+      .enum(["apex", "www", "both"])
+      .optional()
+      .describe(
+        "When this forms a bare/www pair: apex (default) redirects www to the bare domain, www redirects the bare domain to www, both serves both. A pair that already has a preference keeps it.",
+      ),
   }),
   z.object({ action: z.literal("remove-alias"), domain: domainSchema }),
   z.object({
@@ -245,6 +251,12 @@ const createSiteToolSchema = z.object({
   ]),
   category: z.string().min(1).max(32),
   aliases: z.array(z.string()).max(10).default([]),
+  preferredAddress: z
+    .enum(["apex", "www", "both"])
+    .optional()
+    .describe(
+      "Preferred address for each bare/www pair in aliases: apex (default) redirects www to the bare domain, www the reverse, both keeps both.",
+    ),
   siteUserPassword: z.string().min(12).max(128),
   label: z.string().max(80).optional(),
   phpVersion: z.string().max(32).optional(),
