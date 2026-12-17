@@ -9,6 +9,7 @@ const alerted = new Map<string, number>();
 
 const STAGES = {
   password: { what: "Sign-in", limit: "10 tries in 15 minutes" },
+  passkey: { what: "Passkey sign-in", limit: "10 tries in 15 minutes" },
   "two-factor": { what: "Two-factor code", limit: "8 tries in 10 minutes" },
 } as const;
 

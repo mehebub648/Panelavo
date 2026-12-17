@@ -5,6 +5,7 @@ import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
 import { revokeAllMcpConnections } from "@/server/mcp/oauth";
 import { revokeAllApiTokens } from "@/server/auth/api-tokens";
+import { revokeAllPasskeys } from "@/server/auth/passkeys";
 import { sendNotification } from "@/server/notifications/send";
 import type { CloudPanelUser, PanelRole } from "@/types/cloudpanel";
 
@@ -36,6 +37,7 @@ export async function managePanelUser(actor: PanelActor, submitted: Record<strin
   const revokeCredentials = ["reset-password", "delete"].includes(action) || (action === "update" && input.status === false);
   if (target && revokeCredentials) {
     await revokeAllUserSessions(target.username);
+    await revokeAllPasskeys(target.id, target.username);
     await revokeAllMcpConnections(target.id, target.username);
     await revokeAllApiTokens(target.id, { includeDeployment: true });
   }

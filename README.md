@@ -169,6 +169,8 @@ Browser sessions and API tokens are bound to the original stable CloudPanel acco
 
 After the CLI bridge accepts credentials and MFA when enabled, the browser receives only a random application-session identifier. Every protected route revalidates the account and current role through the bridge. Restricted site lists are selected from the user's CloudPanel assignments before they reach the browser. Profile includes self-service authenticator enrollment and disable controls: unconfirmed secrets are encrypted in `.data`, expire after ten minutes, and are written to CloudPanel only after its own MFA verifier accepts the first code.
 
+**Passkeys** are an optional way to sign in locally with a fingerprint, face, device PIN or security key instead of the password and authenticator code. **Profile → Passkeys** adds up to 20, each with a name, and removes them one by one; adding one needs the current password, plus a current code when two-factor is on. They work without `panelavo.cloud`. Panelavo stores only each public key and its name in `.data/passkeys.json`, bound to the stable CloudPanel account ID, and reads the live account at every sign-in, so a disabled, deleted or recreated account cannot use them. An administrator's password reset, disable or delete in Panelavo removes the account's passkeys, and removing a passkey ends the sessions it started. Changing your own password, or turning the authenticator app on or off, keeps them. A password reset made directly in CloudPanel also keeps them: remove them in Profile, or reset the password in Panelavo. Passkeys belong to the panel's HTTPS domain: after a panel address change everyone signs in with the password and adds them again.
+
 Profile also issues scoped API tokens for automation. Token secrets are shown once and only an HMAC digest is stored; expiry, revocation, per-token throttling, and current CloudPanel account/role revalidation apply on every use. Send `Authorization: Bearer <token>` to `GET /api/v1/sites`, `GET /api/v1/sites/<domain>/sections/<section>`, or `POST /api/v1/sites/<domain>/sections/<section>`. Read calls require `sites:read`; mutations require `sites:write` and still pass through the same schemas, site assignments, server-owned operation plans, and broker authorization as the browser UI. The versioned API deliberately does not expose Terminal's free-form command surface.
 
 ### AI assistant (MCP) access
@@ -330,7 +332,7 @@ Alerts are grouped by topic, and each topic can be switched off:
 
 - **Websites:** a website down or back up, a TLS certificate expiring, a failed deployment (including ones started by a deployment token), a failed scheduled backup.
 - **Server:** CPU, CPU steal, memory or disk over its threshold, low disk space, pending security updates or a reboot, a degraded database gateway, an available Panelavo update.
-- **Security:** sign-in or two-factor attempts blocked by the rate limit (at most one alert per address every 15 minutes), and a new Super Admin, whether created, promoted or invited.
+- **Security:** sign-in, passkey or two-factor attempts blocked by the rate limit (at most one alert per address every 15 minutes), and a new Super Admin, whether created, promoted or invited.
 
 Test notifications always send. **Recent deliveries** lists the newest notifications with each channel's result and error. A failed channel is tried again after 1 and 5 minutes, and can be retried by hand.
 
@@ -365,7 +367,7 @@ PHP versions are discovered from `/etc/php`. The create form deliberately prefer
 ## Security assumptions and limitations
 
 - State-changing API requests require JSON, same-origin fetch metadata, and a matching configured origin when supplied.
-- Login, MFA, and site creation have in-process rate limits. Use a shared trusted rate limiter before multi-instance deployment.
+- Login, passkey, MFA, and site creation have in-process rate limits. Use a shared trusted rate limiter before multi-instance deployment.
 - API responses are non-cacheable. Middleware sets CSP, anti-framing, MIME-sniffing, referrer, and permissions headers.
 - Audit logs are structured and centrally redact passwords, MFA codes, cookies, CSRF values, and authorization data.
 - VPN secrets and complete client profiles are one-time browser payloads; VPN audit events retain only the action and non-secret device identifier.
