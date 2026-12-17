@@ -544,7 +544,8 @@ export async function createRegistryServer(options = {}) {
         const owned = state.connections.filter((item) => item.accountId === account.id).map(sanitizeConnection);
         const base = { account, csrf: sessionCsrf };
         if (url.pathname === "/dashboard") {
-          return html(res, registryViews.renderOverview({ ...base, connections: owned, ...await activityModel(state, account.id, owned, null, activity) }));
+          // Deleted servers leave the lists but keep their names in the activity history.
+          return html(res, registryViews.renderOverview({ ...base, connections: owned.filter((row) => !row.removedAt), ...await activityModel(state, account.id, owned, null, activity) }));
         }
         if (url.pathname === "/activity") {
           return html(res, registryViews.renderActivity({ ...base, connections: owned, ...await activityModel(state, account.id, owned, url.searchParams, activity) }));
@@ -563,7 +564,7 @@ export async function createRegistryServer(options = {}) {
         const sshAccount = { ...account, sessionVersion: accountRecord.sessionVersion };
         const ssh = accountSsh?.model ? await Promise.all(connections.map(async (connection) => ({ connectionId: connection.id, connection, active: true, ...(await accountSsh.model({ account: sshAccount, connectionId: connection.id })) }))) : [];
         const knownSsh = new Set(ssh.map((item) => item.connectionId));
-        for (const connection of state.connections.filter((item) => item.accountId === account?.id && !knownSsh.has(item.id))) {
+        for (const connection of state.connections.filter((item) => item.accountId === account?.id && !item.removedAt && !knownSsh.has(item.id))) {
           const authorizations = (state.accountSshAuthorizations ?? []).filter((item) => item.accountId === account.id && item.connectionId === connection.id && item.status === "revocation_pending").map((item) => Object.fromEntries(["id", "connectionId", "unixUser", "uid", "isRoot", "status", "publicKeyFingerprint", "hostKeyFingerprint", "createdAt", "updatedAt"].map((name) => [name, item[name] ?? null])));
           if (authorizations.length) ssh.push({ connectionId: connection.id, connection: sanitizeConnection(connection), active: false, authorizations });
         }
@@ -663,7 +664,7 @@ export async function createRegistryServer(options = {}) {
         if (url.pathname.startsWith("/servers/") && await cloudManagement.handle(req, res, url, account, sessionCsrf, { ...account, sessionVersion: accountRecord.sessionVersion })) return;
         if (req.method === "GET" && url.pathname === "/servers") {
           const state = store.snapshot();
-          const connections = state.connections.filter((connection) => connection.accountId === account.id).map(sanitizeConnection);
+          const connections = state.connections.filter((connection) => connection.accountId === account.id && !connection.removedAt).map(sanitizeConnection);
           const query = text(url.searchParams.get("q"), 120);
           const matching = query ? connections.filter((connection) => [connection.serverIp, connection.region, connection.nickname, connection.origin, connection.remoteUser?.username].some((value) => typeof value === "string" && value.toLowerCase().includes(query.toLowerCase()))) : connections;
           return html(res, views.renderDashboard({

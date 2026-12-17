@@ -363,6 +363,39 @@ test("disconnect revokes only the owning grant, retains safe history, and blocks
   assert.equal(remote.calls.withClient.length, 0);
 });
 
+test("only a disconnected server can be deleted, and it leaves the lists but keeps its history", async () => {
+  const { manager, store } = await fixture();
+  const id = "d23e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, serverIp: "8.8.8.8",
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    status: "active", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "access", refreshToken: "refresh", expiresAt: Date.now() + 60_000 }, SECRET),
+  }));
+  const remove = async (account = ALICE, csrf = "alice-csrf") => { const res = response(); await manager.handle(request("POST", { csrf }), res, new URL(`${ORIGIN}/servers/${id}/delete`), account, csrf); return res; };
+
+  // Still connected: refused, nothing changes.
+  assert.equal((await remove()).status, 409);
+  assert.equal(store.snapshot().connections[0].removedAt, undefined);
+
+  await store.mutate((state) => { Object.assign(state.connections[0], { status: "disconnected", encryptedCredentials: null }); });
+  let card = renderDashboard({ account: ALICE, connections: [sanitizeConnection(store.snapshot().connections[0])], csrf: "alice-csrf" });
+  assert.match(card, new RegExp(`action="/servers/${id}/delete"`));
+  assert.equal((await remove(BOB, "bob-csrf")).status, 404, "another account cannot delete it");
+
+  const res = await remove();
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.location, "/servers");
+  const row = store.snapshot().connections[0];
+  assert.ok(row.removedAt, "the record stays for history");
+  assert.equal(sanitizeConnection(row).removedAt, row.removedAt);
+  assert.ok(store.snapshot().events.some((event) => event.type === "installation.removed" && event.connectionId === id));
+  // Gone from its own page, and a second delete finds nothing.
+  const page = response();
+  await manager.handle(request("GET"), page, new URL(`${ORIGIN}/servers/${id}`), ALICE, "alice-csrf");
+  assert.equal(page.status, 404);
+  assert.equal((await remove()).status, 404);
+});
+
 test("Cloud SSH routes stay account-scoped and disconnect revokes SSH before the OAuth grant", async () => {
   const calls = [];
   const cloudSsh = {

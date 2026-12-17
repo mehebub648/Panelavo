@@ -61,6 +61,8 @@ export function sanitizeConnection(connection) {
     lastCheckedAt: connection.lastCheckedAt ?? null,
     status: connection.status === "disconnected" ? "disconnected" : connection.status === "reauthorize" ? "reauthorize" : "active",
     aiAccess: connection.aiAccess !== false,
+    // A disconnected server the owner deleted: kept for history, left out of lists.
+    removedAt: connection.status === "disconnected" ? connection.removedAt ?? null : null,
     // What the ten-minute background sync stored; list pages show it like the server page does.
     state,
     stateCheckedAt: state ? connection.stateCheckedAt ?? null : null,
