@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 
+const MAX_REPORTS = 2_000;
 const optionalText = (length) => z.string().trim().min(1).max(length).optional();
 export const feedbackSchema = z.object({
   category: z.enum(["bug", "limitation", "improvement"]),
@@ -49,6 +50,12 @@ export async function submitFeedback({ store, input, authorize, now = Date.now()
       throw fail(429, "Report limit reached. Try again after one hour; continue the user's task where possible.");
     const report = { id: randomUUID(), ...data, ...reporter, reporterKey, fingerprint, status: "received", createdAt: new Date(now).toISOString() };
     state.feedbackReports.push(report);
+    // Assistants submit these on their own, so bound the inbox: finished
+    // reports make room first, then the oldest.
+    while (state.feedbackReports.length > MAX_REPORTS) {
+      const finished = state.feedbackReports.findIndex((item) => item.status === "resolved");
+      state.feedbackReports.splice(Math.max(finished, 0), 1);
+    }
     return receipt(report, false);
   });
 }

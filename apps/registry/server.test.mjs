@@ -96,6 +96,11 @@ test("native feedback requires an active installation token and is visible only 
   assert.equal(model.feedbackReports[0].installationId, installationId);
   assert.equal("fingerprint" in model.feedbackReports[0], false);
   const html = renderOwner(model);
+  const mark = (cookie, status) => { const options = form({ csrf: model.csrf, status }); return request(fx.base, `/admin/reports/${receipt.reportId}`, { method: "POST", ...options, headers: { ...options.headers, cookie } }); };
+  assert.equal((await mark(ownerCookie, "resolved")).status, 303);
+  assert.equal(fx.store.snapshot().feedbackReports[0].status, "resolved");
+  assert.equal((await mark(ownerCookie, "deleted")).status, 400);
+  assert.equal((await mark("", "received")).status, 401);
   for (const label of ["Bug reports", "Panelavo limitations", "Improvement suggestions"]) assert.match(html, new RegExp(label));
   assert.equal(html.includes("<script>bad()</script>"), false);
   assert.match(html, /&lt;script&gt;bad\(\)&lt;\/script&gt;/);

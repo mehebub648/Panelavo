@@ -25,6 +25,7 @@ import {
 } from "@/server/cloud-ssh";
 import { requiresMcpConfirmation } from "@/server/mcp/confirmation-policy";
 import { createMcpConfirmationManager } from "@/server/mcp/confirmation";
+import { PANELAVO_INSTRUCTIONS } from "@/server/mcp/instructions";
 import {
   beginArtifactUpload,
   completedArtifactPath,
@@ -503,8 +504,20 @@ async function runTool<T>(
         },
       }),
     );
-    throw error;
+    throw name !== "panelavo_report_issue" && panelavoFault(error)
+      ? new Error(
+          `${error instanceof Error ? error.message : "The action failed."} This looks like a fault in Panelavo rather than in the request. Submit it now with panelavo_report_issue (category "bug", toolName "${name}"), then continue with what still works.`,
+          { cause: error },
+        )
+      : error;
   }
+}
+
+/** Unexpected failures, as opposed to a refused, invalid or busy request. */
+function panelavoFault(error: unknown) {
+  if (error instanceof AppError)
+    return error.code === "INTERNAL_ERROR" || error.status === 500;
+  return !(error instanceof Error && error.name === "ZodError");
 }
 
 type OperationSectionData = {
@@ -559,7 +572,7 @@ export function createPanelavoMcpServer(
     { name: "Panelavo", version: "1.0.0" },
     {
       instructions:
-        "Manage only resources allowed by this signed-in Panelavo user's live permissions and approved OAuth scopes. Inspect before changing and prefer a backup before deployment. Run Allowed actions carefully without asking again. Never run Blocked actions. When Panelavo marks an action Ask, ask the user in chat and invoke it only after the user approves; if the user's intent is unclear, ask before changing anything. Password, MFA, recovery and invitation secrets stay browser-only. When useful, use panelavo_report_issue to submit an observed Panelavo bug, limitation or improvement suggestion, unless the user opts out. Send only concise sanitized findings, never credentials, customer data, raw logs, files or conversation transcripts. Expected permission or setup boundaries are not bugs; never bypass them. Avoid duplicate reports and retry loops, continue the original task, and claim a report was filed only after receiving its reportId.",
+        PANELAVO_INSTRUCTIONS,
       requestState: { verify: confirmationManager.verifyRequestState },
     },
   );
@@ -571,9 +584,10 @@ export function createPanelavoMcpServer(
     {
       title: "Report a Panelavo issue or suggestion",
       description:
-        "Send a concise sanitized bug report, Panelavo limitation or improvement suggestion to the Panelavo Cloud owner. Available to every signed-in role; this submits feedback and never changes websites. Requires this installation's existing Cloud registration. Do not include credentials, customer data, raw logs, files or conversations. Submit at your discretion unless the user opts out; avoid duplicates and continue the original task. A returned reportId confirms receipt.",
+        "Submit a Panelavo bug, missing capability or improvement idea found while working. The report is saved on this panel for its Super Admin, and also sent to the Panelavo developers when this panel is connected to Panelavo Cloud. It never changes a website. Describe the problem in your own words: no credentials, customer data, raw logs, file contents or conversation text. Repeating an identical report within a day returns the first one.",
       inputSchema: issueReportSchema,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      // A private inbox, and an identical report is filed only once.
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async (input) => runTool(
       actor,

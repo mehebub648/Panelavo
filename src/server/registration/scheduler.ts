@@ -1,3 +1,4 @@
+import { deliverWaitingReports } from "@/server/feedback/report";
 import { reportRegistration } from "./client";
 
 const CHECK_INTERVAL_MS = 60 * 60_000;
@@ -10,6 +11,7 @@ export async function runRegistrationScheduler() {
   state.running = true;
   try {
     await reportRegistration();
+    await deliverWaitingReports();
   } finally {
     state.running = false;
   }

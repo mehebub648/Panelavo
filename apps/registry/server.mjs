@@ -839,6 +839,16 @@ function html(res, content, status = 200) {
 }
 
 async function handleAdmin({ res, url, form, store, secret, views, csrfToken, account }) {
+  const reportMatch = url.pathname.match(/^\/admin\/reports\/([0-9a-f-]+)$/i);
+  if (reportMatch && UUID.test(reportMatch[1])) {
+    if (!["received", "resolved"].includes(form.status)) return json(res, 400, { error: "invalid_request" });
+    const updated = await store.mutate((state) => {
+      const report = state.feedbackReports.find((item) => item.id === reportMatch[1].toLowerCase());
+      if (report) report.status = form.status;
+      return Boolean(report);
+    });
+    return updated ? redirect(res, "/admin#feedback-heading") : json(res, 404, { error: "not_found" });
+  }
   if (url.pathname === "/admin/clients") {
     const name = text(form.name, 100);
     if (!name) return json(res, 400, { error: "name_required" });

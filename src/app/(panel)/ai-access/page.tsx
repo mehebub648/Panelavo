@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
+import { AiReports } from "@/components/mcp/ai-reports";
 import { McpSetupGuide } from "@/components/mcp/mcp-setup-guide";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireUserOrRedirect } from "@/server/auth/require-user";
+import { listSavedReports } from "@/server/feedback/store";
 import { listMcpConnections } from "@/server/mcp/oauth";
 
 export const metadata: Metadata = { title: "AI access" };
@@ -14,6 +16,9 @@ export default async function AiAccessPage() {
     session.user.username,
   );
 
+  const reports =
+    session.user.panelRole === "super-admin" ? await listSavedReports() : null;
+
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5">
       <PageHeader
@@ -21,6 +26,7 @@ export default async function AiAccessPage() {
         description="Connect an AI assistant to the websites you can access. It works with the same permissions you have here."
       />
       <McpSetupGuide user={session.user} initialConnections={connections} />
+      {reports ? <AiReports reports={reports} /> : null}
     </div>
   );
 }
