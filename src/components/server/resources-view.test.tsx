@@ -2,7 +2,7 @@
 
 import React from "react";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServerResources, ServerStorageBreakdown } from "@/types/cloudpanel";
 import { ResourcesView } from "./resources-view";
@@ -87,6 +87,21 @@ describe("ResourcesView", () => {
     fireEvent.click(screen.getByRole("button", { name: "30 days" }));
     expect(screen.getByRole("heading", { name: "Last 30 days" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("names websites by added domain and label, and accounts for all CPU", () => {
+    const data = resources();
+    data.websites[11] = { ...data.websites[11], displayDomain: "shop.example.com", label: "Main shop" };
+    data.untracked = { cpuPercent: 4, stealAndInterruptsPercent: 6 };
+    render(<ResourcesView initialData={data} initialHistory={[]} />);
+    expect(screen.getAllByText("shop.example.com").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Main shop · site-12\.example\.test/).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByText("CPU")[0].closest("button")!);
+    const dialog = screen.getByText("Top consumers").parentElement!;
+    // All 11 websites using CPU, then the remainder rows.
+    for (const name of ["shop.example.com", "site-02.example.test", "Shared website processes", "System", "Short-lived processes", "Steal and interrupts"])
+      expect(within(dialog).getByText(name)).toBeInTheDocument();
+    expect(within(dialog).getByText(/add up to about the server total: 100% of one core/)).toBeInTheDocument();
   });
 
   it("offers the CPU steal report for the chosen range", () => {

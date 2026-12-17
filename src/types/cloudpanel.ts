@@ -236,7 +236,14 @@ export interface ServerResourceUser {
 export type ServerResourceSource = "owner" | "path" | "container" | "port";
 
 export interface ServerResourceWebsite {
+  /** CloudPanel site id; missing from root bridges before v0.1.341. */
+  siteId?: string;
+  /** CloudPanel's system domain (`site-21004.<ip>.<base>` for generated ones). */
   domain: string;
+  /** Added by the panel: the site's first added domain, else `domain`. */
+  displayDomain?: string;
+  /** Added by the panel: the site label, or a linked service's name. */
+  label?: string;
   siteUser: string;
   type: SiteType;
   cpuPercent: number;
@@ -281,6 +288,16 @@ export interface ServerResources {
   websites: ServerResourceWebsite[];
   shared: ServerResourceRemainder;
   system: ServerResourceRemainder;
+  /**
+   * Process CPU no live process accounts for: processes that started and
+   * exited between two readings. Null without an earlier reading; missing from
+   * root bridges before v0.1.341.
+   */
+  untracked?: {
+    cpuPercent: number | null;
+    /** Steal, irq and softirq time in the same window: busy time no process used. */
+    stealAndInterruptsPercent?: number | null;
+  };
   attribution: {
     memoryMethod: "pss" | "rss";
     note: string;

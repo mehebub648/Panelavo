@@ -6792,6 +6792,14 @@ function readMeminfo(): array
 // Each scan stores its tick readings (root-owned, in /var/lib/panelavo), so the
 // next scan within five minutes measures the window since then (an average over
 // the page's one-minute refresh) instead of sleeping 500 ms for a second pass.
+//
+// A process that started inside the window counts all its ticks (PHP-FPM
+// `ondemand` workers live only seconds). Processes that started and exited
+// between two readings cannot be traced to anyone: `untrackedPercent` is the
+// process CPU the machine counters saw that no live process accounts for
+// (busy time minus steal, irq and softirq, minus every counted process), and
+// `stealAndInterruptsPercent` that steal, irq and softirq time, so the parts add
+// up to the machine's busy time.
 function sampleCpuStateFile(): string
 {
     return '/var/lib/panelavo/resource-cpu.json';
@@ -6804,7 +6812,8 @@ function sampleCpu(): array
         if (!$line || !preg_match('/^cpu\s+(.+)$/', $line, $m)) return null;
         $parts = array_map('intval', preg_split('/\s+/', trim($m[1])));
         $idle = ($parts[3] ?? 0) + ($parts[4] ?? 0);
-        return [array_sum($parts), $idle];
+        // irq, softirq and steal: busy time that belongs to no process.
+        return [array_sum($parts), $idle, ($parts[5] ?? 0) + ($parts[6] ?? 0) + ($parts[7] ?? 0)];
     };
     $readProcs = function (): array {
         $ticks = [];
@@ -6816,9 +6825,9 @@ function sampleCpu(): array
             $fields = preg_split('/\s+/', trim(substr($stat, $close + 1)));
             $uid = @fileowner(dirname($file));
             if ($uid === false) continue;
-            // Fields after the closing paren: state=0 … utime=11, stime=12.
+            // Fields after the closing paren: state=0 … utime=11, stime=12, starttime=19.
             $ticks[(int) basename(dirname($file))] =
-                [(int) $uid, (int) ($fields[11] ?? 0) + (int) ($fields[12] ?? 0)];
+                [(int) $uid, (int) ($fields[11] ?? 0) + (int) ($fields[12] ?? 0), (int) ($fields[19] ?? 0)];
         }
         return $ticks;
     };
@@ -6836,7 +6845,9 @@ function sampleCpu(): array
         $statA = array_map('intval', $previous['stat']);
         $procA = [];
         foreach ($previous['procs'] as $pid => $entry) {
-            if (is_array($entry) && count($entry) === 2) $procA[(int) $pid] = [(int) $entry[0], (int) $entry[1]];
+            // Readings stored before v0.1.341 have no start time.
+            if (is_array($entry) && in_array(count($entry), [2, 3], true))
+                $procA[(int) $pid] = [(int) $entry[0], (int) $entry[1], isset($entry[2]) ? (int) $entry[2] : null];
         }
         $t0 = (float) $previous['at'];
     } else {
@@ -6868,16 +6879,33 @@ function sampleCpu(): array
 
     $hertz = (int) trim((string) shell_exec('getconf CLK_TCK 2>/dev/null'));
     if ($hertz <= 0) $hertz = 100;
+    // Process start times are in ticks since boot; the window start in the same unit.
+    $bootTime = preg_match('/^btime\s+(\d+)$/m', (string) @file_get_contents('/proc/stat'), $btime) ? (int) $btime[1] : 0;
+    $windowStart = $bootTime > 0 ? ($t0 - $bootTime) * $hertz : null;
     $byUid = [];
     $byPid = [];
-    foreach ($procB as $pid => [$uid, $t]) {
-        // A PID reused by another user since the stored reading is not compared.
-        if (!isset($procA[$pid]) || $procA[$pid][0] !== $uid) continue;
-        $delta = $t - $procA[$pid][1];
+    $countedTicks = 0;
+    foreach ($procB as $pid => [$uid, $t, $started]) {
+        $previous = $procA[$pid] ?? null;
+        // The same process in both readings: the same owner and, when known, start time.
+        $same = $previous !== null && $previous[0] === $uid && ($previous[2] === null || $previous[2] === $started);
+        if ($same) $delta = $t - $previous[1];
+        // New since the first reading (or a reused PID): every tick it used is in the window.
+        elseif ($windowStart !== null && $started >= $windowStart) $delta = $t;
+        else continue;
         if ($delta <= 0) continue;
-        $percent = $delta / $hertz / $elapsed * 100;
-        $byPid[$pid] = round($percent, 1);
+        // Unrounded: the website, user and remainder totals are rounded once.
+        $byPid[$pid] = $delta / $hertz / $elapsed * 100;
         $byUid[$uid] = ($byUid[$uid] ?? 0) + $delta;
+        $countedTicks += $delta;
+    }
+    $untrackedPercent = null;
+    $stealAndInterruptsPercent = null;
+    if ($statA && $statB && isset($statA[2], $statB[2]) && $statB[0] > $statA[0]) {
+        $nonProcessTicks = max(0, $statB[2] - $statA[2]);
+        $processTicks = ($statB[0] - $statA[0]) - ($statB[1] - $statA[1]) - $nonProcessTicks;
+        $untrackedPercent = round(max(0, $processTicks - $countedTicks) / $hertz / $elapsed * 100, 1);
+        $stealAndInterruptsPercent = round($nonProcessTicks / $hertz / $elapsed * 100, 1);
     }
     $byUser = [];
     foreach ($byUid as $uid => $ticksDelta) {
@@ -6887,7 +6915,7 @@ function sampleCpu(): array
         // Single-core units (100 = one full core), matching capacity cores×100.
         $byUser[$name] = round($ticksDelta / $hertz / $elapsed * 100, 1);
     }
-    return ['usedPercent' => $usedPercent, 'byUser' => $byUser, 'byPid' => $byPid];
+    return ['usedPercent' => $usedPercent, 'byUser' => $byUser, 'byPid' => $byPid, 'untrackedPercent' => $untrackedPercent, 'stealAndInterruptsPercent' => $stealAndInterruptsPercent];
 }
 
 function resourceCommand(array $args, int $seconds = 3): array
@@ -8056,6 +8084,7 @@ function resourceSites($manager): array
         $type = (string) ($types[$domain] ?? $site->getType());
         if (!in_array($type, ['php', 'nodejs', 'static', 'python', 'reverse-proxy', 'docker'], true)) $type = 'reverse-proxy';
         $sites[] = [
+            'id' => (string) $site->getId(),
             'domain' => $domain,
             'user' => (string) $site->getUser(),
             'type' => $type,
@@ -8299,6 +8328,8 @@ function serverResources($manager): array
             if (pathIsContained($site['root'], $other['root']) || pathIsContained($other['root'], $site['root'])) { $diskShared = true; break; }
         }
         $websites[] = [
+            // The panel matches its site labels by CloudPanel id.
+            'siteId' => $site['id'],
             'domain' => $site['domain'],
             'siteUser' => $site['user'],
             'type' => $site['type'],
@@ -8379,6 +8410,8 @@ function serverResources($manager): array
             'memoryBytes' => $system['memoryBytes'],
             'processes' => $system['processes'],
         ],
+        // Null when the window has no earlier reading of the irq/softirq/steal counters.
+        'untracked' => ['cpuPercent' => $cpuSample['untrackedPercent'], 'stealAndInterruptsPercent' => $cpuSample['stealAndInterruptsPercent']],
         'attribution' => [
             'memoryMethod' => count(array_filter($processes, static fn($process) => !$process['pss'] && $process['memoryBytes'] > 0)) === 0 ? 'pss' : 'rss',
             'note' => 'Processes are assigned only by Unix ownership, application-root evidence, rootless cgroup ownership, or uniquely matched root-Docker metadata. Unresolved and shared processes are kept separate instead of guessed.',

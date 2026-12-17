@@ -14,6 +14,9 @@ vi.mock("@/server/auth/require-user", () => ({
 vi.mock("@/server/system/resource-snapshot", () => ({
   getServerResourceSnapshot: mocks.snapshot,
 }));
+vi.mock("@/server/system/resource-websites", () => ({
+  nameResourceWebsites: async (value: unknown) => value,
+}));
 vi.mock("@/server/system/resource-history", () => ({
   getResourceHistory: mocks.history,
   getHourlyResourceHistory: mocks.hourly,

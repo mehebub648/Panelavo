@@ -30,6 +30,11 @@ export async function getLabelsForSites(sites: CloudPanelSite[]) {
   );
 }
 
+/** Every stored label, keyed by lowercase domain. */
+export async function getAllSiteLabels() {
+  return (await store.load()).labels;
+}
+
 export async function getSiteLabel(domain: string, siteId: string) {
   const record = (await store.load()).labels[domain.toLowerCase()];
   return record?.siteId === siteId ? record.label : undefined;

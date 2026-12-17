@@ -128,6 +128,20 @@ function UsageCell({
   );
 }
 
+type ResourceWebsite = ServerResources["websites"][number];
+
+/** The name the Websites list uses: the first added domain, else the system domain. */
+function siteName(entry: ResourceWebsite) {
+  return entry.displayDomain || entry.domain;
+}
+
+/** Label, then the system domain when an added domain is shown, then `rest`. */
+function siteNote(entry: ResourceWebsite, rest: string) {
+  return [entry.label, siteName(entry) !== entry.domain ? entry.domain : "", rest]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 // Lightweight SVG area chart over the sampled history (values are 0–100%).
 // `overlay` draws a second, dashed series (CPU steal) over the points that have it.
 function HistoryChart({
@@ -469,7 +483,6 @@ export function ResourcesView({
       void loadStorage();
   }, [detail, loadStorage, storage, storageBusy, storageError]);
 
-  const maxCpu = Math.max(1, ...data.websites.map((entry) => entry.cpuPercent));
   const maxMemory = Math.max(
     1,
     ...data.websites.map((entry) => entry.memoryBytes),
@@ -509,10 +522,12 @@ export function ResourcesView({
         (entry) =>
           !needle ||
           entry.domain.includes(needle) ||
+          siteName(entry).toLowerCase().includes(needle) ||
+          (entry.label ?? "").toLowerCase().includes(needle) ||
           entry.siteUser.toLowerCase().includes(needle),
       )
       .sort((a, b) => {
-        if (sort === "domain") return a.domain.localeCompare(b.domain);
+        if (sort === "domain") return siteName(a).localeCompare(siteName(b));
         if (sort === "cpu")
           return (
             b.cpuPercent - a.cpuPercent || a.domain.localeCompare(b.domain)
@@ -573,16 +588,39 @@ export function ResourcesView({
             ? [{ label: "Steal", value: `${latestSteal}%` }]
             : []),
         ],
-        consumers: [...data.websites]
-          .sort((a, b) => b.cpuPercent - a.cpuPercent)
-          .filter((entry) => entry.cpuPercent > 0)
-          .slice(0, 10)
-          .map((entry) => ({
-            name: entry.domain,
-            note: `${entry.type} · ${entry.processes} processes`,
-            value: `${entry.cpuPercent}%`,
-            percent: (entry.cpuPercent / maxCpu) * 100,
-          })),
+        // Websites, then the CPU no website owns, so the list accounts for
+        // all process CPU: shared site users, host services, and processes
+        // that started and exited between two measurements.
+        consumers: (() => {
+          const rows = [
+            ...[...data.websites]
+              .sort((a, b) => b.cpuPercent - a.cpuPercent)
+              // Every website using CPU, so the rows add up to the total.
+              .filter((entry) => entry.cpuPercent > 0)
+              .map((entry) => ({
+                name: siteName(entry),
+                note: siteNote(entry, `${entry.type} · ${entry.processes} processes`),
+                cpu: entry.cpuPercent,
+              })),
+            ...(
+              [
+                ["Shared website processes", `site users shared by several websites · ${data.shared.processes} processes`, data.shared.cpuPercent],
+                ["System", `host services such as the database, web server, Docker and this panel · ${data.system.processes} processes`, data.system.cpuPercent],
+                ["Short-lived processes", "started and exited between two measurements, mostly PHP workers; their website cannot be known", data.untracked?.cpuPercent ?? 0],
+                ["Steal and interrupts", "CPU time the host took (steal) or hardware interrupts used; no process ran", data.untracked?.stealAndInterruptsPercent ?? 0],
+              ] as const
+            )
+              .filter(([, , cpu]) => cpu > 0)
+              .map(([name, note, cpu]) => ({ name, note, cpu })),
+          ];
+          const top = Math.max(1, ...rows.map((row) => row.cpu));
+          return rows.map((row) => ({
+            name: row.name,
+            note: row.note,
+            value: `${row.cpu}%`,
+            percent: (row.cpu / top) * 100,
+          }));
+        })(),
       },
       memory: {
         title: "Memory usage",
@@ -608,8 +646,8 @@ export function ResourcesView({
           .filter((entry) => entry.memoryBytes > 0)
           .slice(0, 10)
           .map((entry) => ({
-            name: entry.domain,
-            note: `${entry.type} · ${entry.processes} processes`,
+            name: siteName(entry),
+            note: siteNote(entry, `${entry.type} · ${entry.processes} processes`),
             value: formatBytes(entry.memoryBytes),
             percent: (entry.memoryBytes / maxMemory) * 100,
           })),
@@ -630,16 +668,17 @@ export function ResourcesView({
           .sort((a, b) => (b.diskBytes ?? 0) - (a.diskBytes ?? 0))
           .slice(0, 10)
           .map((entry) => ({
-            name: entry.domain,
-            note: entry.diskShared
-              ? "shared application root"
-              : "application root",
+            name: siteName(entry),
+            note: siteNote(
+              entry,
+              entry.diskShared ? "shared application root" : "application root",
+            ),
             value: formatBytes(entry.diskBytes ?? 0),
             percent: ((entry.diskBytes ?? 0) / maxDisk) * 100,
           })),
       },
     }),
-    [data, latestSteal, maxCpu, maxMemory, maxDisk],
+    [data, latestSteal, maxMemory, maxDisk],
   );
 
   const active = detail ? metricConfig[detail] : null;
@@ -900,14 +939,14 @@ export function ResourcesView({
                   <td className="px-5 py-3">
                     <div className="flex items-center gap-3">
                       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-panel-50 text-xs font-bold text-panel-700">
-                        {entry.domain.slice(0, 2).toUpperCase()}
+                        {siteName(entry).slice(0, 2).toUpperCase()}
                       </span>
                       <div className="min-w-0">
                         <p className="max-w-64 truncate font-semibold text-ink">
-                          {entry.domain}
+                          {siteName(entry)}
                         </p>
-                        <p className="truncate text-xs text-slate-400">
-                          {entry.siteUser}
+                        <p className="max-w-64 truncate text-xs text-slate-400">
+                          {siteNote(entry, entry.siteUser)}
                         </p>
                       </div>
                     </div>
@@ -1402,6 +1441,13 @@ export function ResourcesView({
                     <h4 className="mb-2 text-sm font-bold text-slate-700">
                       Top consumers
                     </h4>
+                    {detail === "cpu" && (
+                      <p className="-mt-1 mb-2 text-xs text-slate-400">
+                        Share of one core (100% = one full core). Together the
+                        rows add up to about the server total: {Math.round(data.cpu.usedPercent * data.cpu.cores * 10) / 10}%
+                        of one core.
+                      </p>
+                    )}
                     {active.consumers.length ? (
                       <div className="space-y-2">
                         {active.consumers.map((consumer) => (

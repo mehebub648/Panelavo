@@ -8,6 +8,7 @@ import {
   getResourceHistory,
 } from "@/server/system/resource-history";
 import { getServerResourceSnapshot } from "@/server/system/resource-snapshot";
+import { nameResourceWebsites } from "@/server/system/resource-websites";
 import { fail, ok } from "@/server/http";
 
 // A poll names the newest points it already has (`since`, `hourlySince`) and
@@ -36,7 +37,8 @@ async function handleGET(request: NextRequest) {
     const params = request.nextUrl.searchParams;
     const delta = params.has("since") || params.has("hourlySince");
     return ok({
-      resources,
+      // Named per request, so a label or domain change shows on the next poll.
+      resources: await nameResourceWebsites(resources),
       history: after(history, params.get("since")),
       hourly: after(hourly, params.get("hourlySince")),
       delta,
