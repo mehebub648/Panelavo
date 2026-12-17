@@ -370,20 +370,40 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
     let connection = findOwned(account.id, id);
     const model = { account, connection: publicConnection(connection), csrf };
     if (req.method === "POST" && suffix === "/disconnect") {
-      await readForm(req, origin, csrf);
-      if (accountSsh) await accountSsh.revokeAll({ account: authAccount ?? account, connectionId: id });
-      if ((connection.cloudSshAuthorizations ?? []).some((record) => !["revoked", "denied"].includes(record.status))) {
-        await withClient(account, id, async (client) => {
-          const tools = (await client.listTools()).tools;
-          await cloudSsh.revokeAll({ account, connection, client, tools });
-        });
+      const form = await readForm(req, origin, csrf);
+      const sshAccount = authAccount ?? account;
+      // Removing without the server's cleanup is only for a server that cannot be reached.
+      const unreachable = async () => (await serverState(connection.origin)) !== "online";
+      let abandoned = false;
+      if (form.force === "1") {
+        if (!(await unreachable())) throw Object.assign(new Error("This server answers again. Disconnect it normally so it removes the SSH keys itself."), { status: 409 });
+        if (accountSsh) await accountSsh.abandonAll({ account: sshAccount, connectionId: id });
+        abandoned = true;
+      } else {
+        try {
+          if (accountSsh) await accountSsh.revokeAll({ account: sshAccount, connectionId: id });
+          if ((connection.cloudSshAuthorizations ?? []).some((record) => !["revoked", "denied"].includes(record.status))) {
+            await withClient(account, id, async (client) => {
+              const tools = (await client.listTools()).tools;
+              await cloudSsh.revokeAll({ account, connection, client, tools });
+            });
+          }
+        } catch (error) {
+          if (!(await unreachable())) throw error;
+          return html(res, { account, csrf, connection: {}, error: error.message, forceDisconnect: { id, title: connection.nickname || connection.serverIp || connection.origin } }, 409);
+        }
       }
       connection = findOwned(account.id, id);
       const grant = connection.encryptedCredentials ? openCredentials(connection.encryptedCredentials, secret) : null;
       await store.mutate((state) => {
         const row = state.connections.find((item) => item.id === id && item.accountId === account.id);
         row.encryptedCredentials = null; row.status = "disconnected";
-        event(state, "installation.disconnected", { accountId: account.id, connectionId: id, installationId: row.installationId });
+        // The Cloud's private keys go; the record says the server never confirmed removing the public keys.
+        if (abandoned) for (const record of row.cloudSshAuthorizations ?? []) {
+          if (["revoked", "denied"].includes(record.status)) continue;
+          record.status = "revocation_pending"; record.encryptedPrivateKey = null; record.updatedAt = new Date().toISOString();
+        }
+        event(state, "installation.disconnected", { accountId: account.id, connectionId: id, installationId: row.installationId, ...(abandoned ? { withoutServerCleanup: true } : {}) });
       });
       if (grant) await remote.revoke(connection.origin, { client_id: grant.clientId, token: grant.refreshToken, token_type_hint: "refresh_token" });
       return redirect(res, "/servers");

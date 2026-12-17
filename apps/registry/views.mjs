@@ -1125,6 +1125,12 @@ const sslLabel = (value) => {
   return days < 0 ? '<span class="site-flag site-flag-danger">SSL expired</span>' : days <= 14 ? `<span class="site-flag site-flag-warning">SSL ${days}d</span>` : "";
 };
 
+// Offered only when a disconnect needed the server and the server cannot be reached.
+function renderForceDisconnect(target, csrf) {
+  const id = pathPart(target.id);
+  return `<div class="section-card"><h2>Remove ${escapeHtml(target.title || "this server")} without its cleanup?</h2><p>This server cannot be reached, so it cannot confirm that it removed the SSH keys Panelavo Cloud added to it. If you remove it anyway, Panelavo Cloud deletes its own private keys and access to the server, so nobody can use those keys. The public keys may stay in the server's <code>authorized_keys</code> files until you delete the server or remove them there.</p><form method="post" action="/servers/${id}/disconnect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="force" value="1"><div class="server-actions"><button class="button button-danger" type="submit">Remove anyway</button><a class="button button-secondary" href="/servers">Keep it</a></div></form></div>`;
+}
+
 function renderServerOverview(model, connection) {
   const overview = model.overview;
   if (!overview) return "";
@@ -1179,7 +1185,7 @@ export function renderFullServerWorkspace(model = {}) {
     bodyClass: "full-panel-main",
     body: `<section class="full-panel-shell"><div class="full-panel-toolbar"><div><a class="back-link" href="/servers">All servers</a><div class="server-name-row"><h1>${connection.id ? escapeHtml(serverTitle(connection, "Server overview")) : "Server unavailable"}</h1>${stateBadge(model.state)}</div>${connection.id ? `<p>${escapeHtml([connection.nickname ? connection.serverIp : null, connection.region, connection.remoteUser?.username, connection.uptime?.percent?.month != null ? `${uptimeText(connection)} uptime in 30 days` : null].filter(Boolean).join(" · "))}</p>` : ""}</div><div class="server-actions">${manager ? `<a class="button button-small" title="The server rechecks the selected connection, current permissions, and MFA." href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open in panel ${icon("external")}</a>` : ""}${id ? renderReconnect(connection, model.csrf || "", Boolean(manager)) : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in</a>` : ""}</div></div>
     ${model.error ? `<div class="alert alert-error" role="alert">${escapeHtml(model.error)}</div>` : ""}
-    ${!connection.id && model.error ? '<a class="button" href="/servers?add=1">Try connecting again</a>' : renderServerOverview(model, connection)}
+    ${model.forceDisconnect ? renderForceDisconnect(model.forceDisconnect, model.csrf || "") : !connection.id && model.error ? '<a class="button" href="/servers?add=1">Try connecting again</a>' : renderServerOverview(model, connection)}
     ${renderCloudSsh(model, connection.id, model.csrf || "")}
     ${Array.isArray(model.history) ? `<details class="workspace-history"><summary>Version and registration history</summary>${renderEvents(model.history)}</details>` : ""}</section>`,
   });

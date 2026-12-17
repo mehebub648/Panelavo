@@ -203,8 +203,16 @@ export function createAccountSshController({ store, secret, management, generate
       const records = (store.snapshot().accountSshAuthorizations ?? []).filter((item) => item.accountId === account.id && item.connectionId === connectionId && !["revoked", "denied"].includes(item.status));
       const results = [];
       for (const record of records) results.push(await controller.revoke({ account, connectionId, authorizationId: record.id }));
-      if (results.some((result) => result.status === "revocation_pending")) throw new Error("One or more forced SSH keys still need verified removal before this server can be disconnected.");
+      if (results.some((result) => result.status === "revocation_pending")) throw Object.assign(new Error("One or more forced SSH keys still need verified removal before this server can be disconnected."), { sshCleanupPending: true });
       return results;
+    },
+    // For a server that cannot be reached: delete the Cloud's private keys without
+    // the server's confirmation. Records stay "revocation_pending" so the SSH page
+    // keeps showing that the public keys may still be on that server.
+    async abandonAll({ account, connectionId }) {
+      const records = (store.snapshot().accountSshAuthorizations ?? []).filter((item) => item.accountId === account.id && item.connectionId === connectionId && !["revoked", "denied"].includes(item.status));
+      for (const record of records) await update(account, connectionId, record.id, (live) => { live.status = "revocation_pending"; live.encryptedPrivateKey = null; live.approvalUrl = null; });
+      return records.length;
     },
     async run({ account, connectionId, authorizationId, command, cwd, timeoutSeconds = 120, signal, beforeExecute }) {
       if (typeof command !== "string" || !command.length || command.length > 4000 || command.includes("\0") || (cwd !== undefined && (typeof cwd !== "string" || cwd.length > 512 || !cwd.startsWith("/") || cwd.includes("\0"))) || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 300) throw new Error("Use a command of at most 4,000 characters, an absolute working directory, and a timeout of 1–300 seconds.");
