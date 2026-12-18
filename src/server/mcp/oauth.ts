@@ -565,7 +565,11 @@ export async function isMcpCloudInterfaceGrantActive(
   });
 }
 
-export async function findActiveMcpCloudInterfaceGrantId(
+/**
+ * The live grant a local user approved for one Panelavo Cloud connection.
+ * The username is the local account that signed in to approve it.
+ */
+export async function findActiveMcpCloudInterfaceGrant(
   clientId: string,
   userId: string,
 ) {
@@ -576,12 +580,20 @@ export async function findActiveMcpCloudInterfaceGrantId(
       client?.redirectUris.length !== 1 ||
       client.redirectUris[0] !== CLOUD_INTERFACE_REDIRECT_URI
     ) return null;
-    return state.grants.find(
-      (grant) => grant.clientId === clientId &&
-        grant.userId === String(userId) &&
-        !grant.revokedAt && grant.expiresAt > now,
-    )?.id ?? null;
+    const grant = state.grants.find(
+      (candidate) => candidate.clientId === clientId &&
+        candidate.userId === String(userId) &&
+        !candidate.revokedAt && candidate.expiresAt > now,
+    );
+    return grant ? { id: grant.id, username: grant.username } : null;
   });
+}
+
+export async function findActiveMcpCloudInterfaceGrantId(
+  clientId: string,
+  userId: string,
+) {
+  return (await findActiveMcpCloudInterfaceGrant(clientId, userId))?.id ?? null;
 }
 
 function hmac(namespace: string, value: string) {

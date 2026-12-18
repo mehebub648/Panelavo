@@ -45,7 +45,14 @@ export type PanelavoSsoTransaction = {
 type Store = {
   links: PanelavoSsoLink[];
   transactions: PanelavoSsoTransaction[];
+  /**
+   * Cloud connection grants whose link the local user removed. A Cloud
+   * sign-in through one of them no longer links itself; linking again from
+   * My profile clears the entry.
+   */
+  unlinkedGrantIds?: string[];
 };
+const MAX_UNLINKED_GRANTS = 1_000;
 const MAX_TRANSACTIONS = 1_000;
 const store = encryptedJsonStore<Store>("panelavo-sso.enc", () => ({
   links: [],
@@ -192,6 +199,10 @@ export function savePanelavoSsoLink(
   input: Omit<PanelavoSsoLink, "id" | "createdAt" | "issuer">,
 ) {
   return mutate((value) => {
+    if (value.unlinkedGrantIds?.includes(input.grantId))
+      value.unlinkedGrantIds = value.unlinkedGrantIds.filter(
+        (grantId) => grantId !== input.grantId,
+      );
     const current = value.links.find(
       (link) =>
         link.installationId === input.installationId &&
@@ -220,8 +231,18 @@ export function removePanelavoSsoLink(id: string, localUserId: string) {
     );
     if (!current) return null;
     value.links = value.links.filter((link) => link.id !== id);
+    value.unlinkedGrantIds = [
+      ...(value.unlinkedGrantIds ?? []).filter(
+        (grantId) => grantId !== current.grantId,
+      ),
+      current.grantId,
+    ].slice(-MAX_UNLINKED_GRANTS);
     return current;
   });
+}
+
+export function isPanelavoSsoGrantUnlinked(grantId: string) {
+  return mutate((value) => Boolean(value.unlinkedGrantIds?.includes(grantId)));
 }
 
 export async function isPanelavoSsoLinkActive(id: string, localUserId: string) {

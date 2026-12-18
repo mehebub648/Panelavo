@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   consume: vi.fn(),
   findLink: vi.fn(),
+  grantUnlinked: vi.fn(),
   rebindLink: vi.fn(),
   saveLink: vi.fn(),
   saveServerListCredential: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock("./panelavo-sso-store", () => ({
   PANELAVO_SSO_ISSUER: "https://panelavo.cloud",
   consumePanelavoSsoTransaction: mocks.consume,
   findPanelavoSsoLink: mocks.findLink,
+  isPanelavoSsoGrantUnlinked: mocks.grantUnlinked,
   rebindPanelavoSsoLinkCredential: mocks.rebindLink,
   savePanelavoSsoLink: mocks.saveLink,
   savePanelavoServerListCredential: mocks.saveServerListCredential,
@@ -36,7 +38,7 @@ vi.mock("@/server/sites/panel-self", () => ({
   getPanelPublicDomain: mocks.panelDomain,
 }));
 vi.mock("@/server/mcp/oauth", () => ({
-  findActiveMcpCloudInterfaceGrantId: mocks.findGrant,
+  findActiveMcpCloudInterfaceGrant: mocks.findGrant,
   isMcpCloudInterfaceGrantActive: mocks.grantActive,
 }));
 
@@ -125,7 +127,8 @@ beforeEach(() => {
   mocks.registration.mockResolvedValue(installationId);
   mocks.consume.mockResolvedValue(transaction);
   mocks.findLink.mockResolvedValue(link);
-  mocks.findGrant.mockResolvedValue("grant-one");
+  mocks.findGrant.mockResolvedValue({ id: "grant-one", username: "alice" });
+  mocks.grantUnlinked.mockResolvedValue(false);
   mocks.grantActive.mockResolvedValue(true);
   mocks.getCurrentUser.mockResolvedValue({
     id: "local-user-one",
@@ -216,7 +219,7 @@ describe("Panelavo native SSO client", () => {
   });
 
   it("rebinds only the current credential for the same signed linked identity", async () => {
-    mocks.findGrant.mockResolvedValue("grant-two");
+    mocks.findGrant.mockResolvedValue({ id: "grant-two", username: "alice" });
     mocks.getCurrentUser.mockResolvedValue({
       id: "local-user-one",
       username: "alice",
@@ -262,7 +265,7 @@ describe("Panelavo native SSO client", () => {
   });
 
   it("fails closed if the exact linked credential changes during rebinding", async () => {
-    mocks.findGrant.mockResolvedValue("grant-two");
+    mocks.findGrant.mockResolvedValue({ id: "grant-two", username: "alice" });
     mocks.rebindLink.mockResolvedValue(null);
 
     await expect(
@@ -327,8 +330,46 @@ describe("Panelavo native SSO client", () => {
     expect(mocks.rebindLink).not.toHaveBeenCalled();
   });
 
+  it("links the first Cloud sign-in through the grant its local user approved", async () => {
+    mocks.findLink.mockResolvedValue(null);
+    mocks.saveLink.mockImplementation(async (input) => ({ ...link, ...input }));
+    const result = await completePanelavoSso(
+      { code: "code", state: "state", cookieState: "state" },
+      fetcher(),
+    );
+    expect(mocks.grantUnlinked).toHaveBeenCalledWith("grant-one");
+    expect(mocks.getCurrentUser).toHaveBeenCalledWith(
+      expect.objectContaining({ usernameHint: "alice", userId: "local-user-one" }),
+    );
+    expect(mocks.saveLink).toHaveBeenCalledWith({
+      subject: "cloud-user-one",
+      installationId,
+      localUserId: "local-user-one",
+      localUsername: "alice",
+      connectionId,
+      mcpClientId: "client-one",
+      grantId: "grant-one",
+      cloudUsername: "Cloud Alice",
+    });
+    expect(result.link.grantId).toBe("grant-one");
+    expect(result.user.id).toBe("local-user-one");
+  });
+
+  it("does not link itself when the approving local account changed", async () => {
+    mocks.findLink.mockResolvedValue(null);
+    mocks.getCurrentUser.mockResolvedValue({ id: "someone-else", username: "alice", status: true });
+    await expect(
+      completePanelavoSso(
+        { code: "code", state: "state", cookieState: "state" },
+        fetcher(),
+      ),
+    ).rejects.toThrow("linked local account has changed");
+    expect(mocks.saveLink).not.toHaveBeenCalled();
+  });
+
   it("does not recreate a removed or revoked local link", async () => {
     mocks.findLink.mockResolvedValue(null);
+    mocks.grantUnlinked.mockResolvedValue(true);
     await expect(
       completePanelavoSso(
         { code: "code", state: "state", cookieState: "state" },
@@ -336,6 +377,7 @@ describe("Panelavo native SSO client", () => {
       ),
     ).rejects.toThrow("not linked yet");
     expect(mocks.rebindLink).not.toHaveBeenCalled();
+    expect(mocks.saveLink).not.toHaveBeenCalled();
   });
 
   it("rejects a different connection identity selected by a normal login", async () => {

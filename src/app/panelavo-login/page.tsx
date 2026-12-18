@@ -15,9 +15,9 @@ export default async function PanelavoLoginResult({
   let action = "Try Panelavo again";
   let href = "/api/auth/panelavo/start";
   if (reason === "unlinked") {
-    title = "Link Panelavo first";
+    title = "Link Panelavo again";
     description =
-      "Sign in with your local server account, open My profile, and link your Panelavo account. This proves which local account you own.";
+      "The link between your Panelavo account and this server was removed here. Sign in with your local server account, open My profile, and link Panelavo again.";
     action = "Sign in locally to link";
     href = "/login?returnTo=/profile";
   } else if (reason === "reconnect") {

@@ -10,12 +10,13 @@ import { AppError } from "@/server/cloudpanel/errors";
 import { getOrCreateInstallationId } from "@/server/registration/store";
 import { getPanelPublicDomain } from "@/server/sites/panel-self";
 import {
-  findActiveMcpCloudInterfaceGrantId,
+  findActiveMcpCloudInterfaceGrant,
   isMcpCloudInterfaceGrantActive,
 } from "@/server/mcp/oauth";
 import {
   consumePanelavoSsoTransaction,
   findPanelavoSsoLink,
+  isPanelavoSsoGrantUnlinked,
   PANELAVO_SSO_ISSUER,
   rebindPanelavoSsoLinkCredential,
   savePanelavoSsoLink,
@@ -363,12 +364,13 @@ export async function completePanelavoSso(
     );
 
   let link: PanelavoSsoLink | null;
-  const grantId = await findActiveMcpCloudInterfaceGrantId(
+  const grant = await findActiveMcpCloudInterfaceGrant(
     claims.panelavo_mcp_client_id,
     claims.panelavo_user_id,
   );
-  if (!grantId)
+  if (!grant)
     throw new PanelavoSsoConnectionError(claims.panelavo_connection_id);
+  const grantId = grant.id;
   if (transaction.intent === "link") {
     if (!transaction.localUserId || !transaction.localUsername)
       throw new AppError("FORBIDDEN", "The local link proof is missing.", 403);
@@ -393,6 +395,25 @@ export async function completePanelavoSso(
       localUserId: claims.panelavo_user_id,
       connectionId: claims.panelavo_connection_id,
     });
+    // Connecting this server to Panelavo Cloud already made the local user
+    // sign in here and approve this exact grant for this connection, which
+    // proves the same ownership as linking from My profile. The first Cloud
+    // sign-in therefore links itself, unless the user removed that link.
+    if (!link && !(await isPanelavoSsoGrantUnlinked(grantId))) {
+      await liveLocalUser(grant.username, claims.panelavo_user_id);
+      link = await savePanelavoSsoLink({
+        subject: claims.sub,
+        installationId: claims.panelavo_installation_id,
+        localUserId: claims.panelavo_user_id,
+        localUsername: grant.username,
+        connectionId: claims.panelavo_connection_id,
+        mcpClientId: claims.panelavo_mcp_client_id,
+        grantId,
+        ...(claims.preferred_username
+          ? { cloudUsername: claims.preferred_username }
+          : {}),
+      });
+    }
     if (!link)
       throw new AppError(
         "FORBIDDEN",
