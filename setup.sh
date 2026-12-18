@@ -1448,6 +1448,14 @@ if [ -n "${PANEL_BASE_DOMAIN}" ]; then
   fi
 fi
 
+# Public status page on status.<IPv4>.sslip.io (whatever the address mode):
+# the panel's own uptime record, plus /health answered by Nginx alone.
+if [[ "${SERVER_IP}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+  log "Setting up the status page on status.${SERVER_IP}.sslip.io ..."
+  bash "${SRC_DIR}/scripts/provision-status-site.sh" "${SERVER_IP}" "${APP_PORT}" \
+    || warn "The status page could not be set up; retry with: bash ${SRC_DIR}/scripts/provision-status-site.sh ${SERVER_IP}"
+fi
+
 # File-manager uploads are base64-encoded JSON, so the proxy allowance must be
 # larger than the 64 MiB decoded-file limit enforced by the browser and bridge.
 # MCP artifacts use bounded raw chunks; disable proxy request buffering so
