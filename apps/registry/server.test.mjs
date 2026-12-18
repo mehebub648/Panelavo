@@ -471,7 +471,7 @@ test("shared metadata uses generic previews and keeps private pages out of searc
   assert.equal(publicDocument.querySelector('link[rel="manifest"]')?.getAttribute("href"), "/site.webmanifest?v=343");
   assert.equal(publicDocument.querySelector('meta[property="og:image"]')?.getAttribute("content"), "https://panelavo.cloud/branding/social-preview.png?v=343");
   assert.equal(publicDocument.querySelector('meta[name="twitter:card"]')?.getAttribute("content"), "summary_large_image");
-  assert.equal(publicDocument.querySelector('meta[name="theme-color"]')?.getAttribute("content"), "#17689f");
+  assert.equal(publicDocument.querySelector('meta[name="theme-color"]')?.getAttribute("content"), "#080917");
   assert.equal(publicDocument.querySelector('meta[name="robots"]'), null);
   assert.equal(privateDocument.querySelector('meta[name="robots"]')?.getAttribute("content"), "noindex,nofollow");
   assert.equal(privateDocument.querySelector('meta[property="og:title"]')?.getAttribute("content"), "Panelavo Cloud · Your servers. One clear view.");
@@ -1218,13 +1218,13 @@ test("adding a server without MFA leads through setup and back to the typed addr
   response = await post("/account/reauthenticate", { currentPassword: password, mfaCode: totp(secret), server });
   assert.equal(response.headers.get("location"), next, "forms from before the confirm page still return");
   response = await post("/confirm", { currentPassword: password, mfaCode: totp(secret), next: "https://evil.example/" });
-  assert.equal(response.headers.get("location"), "/dashboard", "a foreign address is ignored");
+  assert.equal(response.headers.get("location"), "/servers", "a foreign address is ignored");
   response = await post("/confirm", { currentPassword: password, mfaCode: "000000", next });
   assert.equal(response.status, 401);
   assert.match(await response.text(), /The password or code is not correct/);
 });
 
-test("ordinary signup offers optional setup, sign-in opens the dashboard, and explicit destinations win", async (t) => {
+test("ordinary signup offers optional setup, sign-in opens Servers, and explicit destinations win", async (t) => {
   const fx = await start();
   t.after(() => new Promise((resolve) => fx.server.close(resolve)));
   const user = { username: "casey", displayName: "Casey", password: "a secure test password" };
@@ -1234,22 +1234,23 @@ test("ordinary signup offers optional setup, sign-in opens the dashboard, and ex
   const get = (path) => request(fx.base, path, { headers: { cookie } });
   for (let step = 1; step <= 4; step++) {
     const document = new JSDOM(await (await get("/setup?step=" + step)).text()).window.document;
-    assert.ok(document.querySelector('a[href="/dashboard"].button'));
+    assert.ok(document.querySelector('a[href="/servers"].button'));
     assert.equal(document.querySelector('[aria-current="step"]').getAttribute("href"), "/setup?step=" + step);
     assert.match(document.querySelector(".setup-actions").textContent, /Skip this step/);
   }
-  const dashboard = await (await get("/dashboard")).text();
-  assert.match(dashboard, /Connect your first server/);
+  assert.equal((await get("/dashboard")).headers.get("location"), "/servers");
+  const dashboard = renderDashboard(await (await get("/servers")).json());
+  assert.match(dashboard, /Add your first server/);
   assert.doesNotMatch(dashboard, /href="\/admin"/);
   assert.equal((await get("/admin")).status, 403);
   assert.equal((await get("/dashboard?q=stage")).headers.get("location"), "/servers?q=stage");
   for (const next of ["", "/permissions", "/servers", "/ssh", "/activity"]) {
     const response = await request(fx.base, "/login", { method: "POST", ...form({ ...user, next }) });
-    assert.equal(response.headers.get("location"), next || "/dashboard");
+    assert.equal(response.headers.get("location"), next || "/servers");
   }
 });
 
-test("dashboard and activity isolate accounts and filter before pagination", async (t) => {
+test("activity isolates accounts and filters before pagination", async (t) => {
   const fx = await start();
   t.after(() => new Promise((resolve) => fx.server.close(resolve)));
   const login = await request(fx.base, "/login", { method: "POST", ...form({ username: "owner", password: "correct horse battery staple" }) });
@@ -1271,11 +1272,8 @@ test("dashboard and activity isolate accounts and filter before pagination", asy
     assert.equal(res.status, 200);
     return new JSDOM(await res.text()).window.document;
   };
-  const dashboard = await page("/dashboard");
-  assert.equal(dashboard.querySelectorAll(".cloud-events li").length, 5);
-  assert.match(dashboard.querySelector(".cloud-events li").textContent, /Server turned off/);
-  assert.equal(dashboard.querySelector(".overview-row").getAttribute("href"), "/servers/" + server);
   const all = await page("/activity");
+  assert.match(all.querySelector(".cloud-events li").textContent, /Server turned off/);
   assert.equal(all.querySelectorAll(".cloud-events li").length, 30);
   const second = await page(all.querySelector('a[href*="page=2"]').getAttribute("href"));
   assert.equal(second.querySelectorAll(".cloud-events li").length, 3);

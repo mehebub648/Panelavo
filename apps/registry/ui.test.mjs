@@ -125,7 +125,7 @@ test("the sidebar links directly to each workspace and keeps administration owne
   for (const role of ["owner", "member"]) {
     const dom = new JSDOM(renderChatgpt({ account: { username: "sample", role } }));
     const nav = dom.window.document.querySelector(".workspace-nav");
-    const paths = ["/dashboard", "/servers", "/chatgpt", "/permissions", "/ssh", "/activity", "/account"];
+    const paths = ["/servers", "/chatgpt", "/permissions", "/ssh", "/activity", "/account"];
     if (role === "owner") paths.push("/admin");
     assert.deepEqual([...nav.querySelectorAll("a")].map(a => a.getAttribute("href")), paths);
     assert.equal(nav.querySelector('[aria-current="page"]').getAttribute("href"), "/chatgpt");
@@ -379,7 +379,7 @@ test("the servers page leads to each overview and starts a new account with the 
 });
 
 test("the servers page shows the synced state and nickname without asking the server", async () => {
-  const { renderDashboard, renderOverview } = await import("./views.mjs");
+  const { renderDashboard } = await import("./views.mjs");
   const id = "123e4567-e89b-42d3-a456-426614174000";
   const base = { id, origin: "https://panel.example", serverIp: "203.0.113.10", version: "0.1.209", lastCheckedAt: "2026-11-25T14:33:31.750Z", status: "active" };
   const render = (connection) => new JSDOM(renderDashboard({ account: { id: "a", username: "member" }, csrf: "c", connections: [connection] }), { runScripts: "dangerously", url: "https://panelavo.cloud/servers" });
@@ -403,7 +403,4 @@ test("the servers page shows the synced state and nickname without asking the se
   assert.match(down.querySelector(".server-summary").textContent, /Uptime, 30 days99\.50%/);
   assert.equal(down.querySelector(".server-label-editor"), null, "no label editor");
 
-  const overview = new JSDOM(renderOverview({ account: { id: "a", username: "member" }, csrf: "c", connections: [{ ...base, nickname: "Server 2", state: "online" }], items: [] })).window.document;
-  assert.equal(overview.querySelector(".overview-row strong").textContent, "Server 2");
-  assert.equal(overview.querySelector(".overview-row .badge").textContent, "Online");
 });

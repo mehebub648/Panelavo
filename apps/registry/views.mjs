@@ -103,13 +103,13 @@ const publicNav = (active, next) => {
   const query = next ? `?next=${encodeURIComponent(next)}` : "";
   return `${active === "home" ? '<a class="home-link" href="#how">How it works</a>' : ""}
     <a href="/chatgpt"${active === "chatgpt" ? ' aria-current="page"' : ""}>AI assistants</a>
-    <a href="/privacy">Privacy</a>
+    ${active === "home" ? '<a href="#faq">FAQ</a>' : '<a href="/privacy">Privacy</a>'}
     ${active === "login" ? "" : `<a class="nav-keep" href="/login${query}">Sign in</a>`}
     ${active === "signup" ? "" : `<a class="button button-small${active === "login" ? " nav-keep" : ""}" href="/signup${query}">Create account</a>`}`;
 };
 
 const destinations = [
-  ["dashboard", "Dashboard", "grid"], ["servers", "Servers", "server"],
+  ["servers", "Servers", "server"],
   ["chatgpt", "AI assistants", "chat"], ["permissions", "Permissions", "shield"],
   ["ssh", "SSH access", "terminal"], ["activity", "Activity", "history"],
   ["account", "Account", "user"], ["admin", "Administration", "settings"],
@@ -145,7 +145,7 @@ const layout = ({
   <title>${escapeHtml(title)} · Panelavo Cloud</title>
   <meta name="description" content="${escapeHtml(description)}">
   <meta name="application-name" content="Panelavo Cloud">
-  <meta name="theme-color" content="#17689f">
+  <meta name="theme-color" content="${nav === "dashboard" ? "#17689f" : "#080917"}">
   ${nav === "dashboard" || ["Sign in", "Create account", "Review server access", "Approve app access"].includes(title) ? '<meta name="robots" content="noindex,nofollow">' : ""}
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Panelavo Cloud">
@@ -163,8 +163,8 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-382">
-  <script src="/app.js?v=cloud-382" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-386">
+  <script src="/app.js?v=cloud-386" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   ${nav === "dashboard" ? workspaceHeader(account, csrf, navActive) : `<header class="site-header"><div class="header-inner">${brand()}
@@ -196,64 +196,36 @@ const homeFaq = [
   ["How do I stop access?", "Disconnect an AI app or a server from your account at any time. App connections also expire after 30 days, and changing your Cloud password ends them."],
 ];
 
-// A shared rack shape keeps the network illustration independent of screen size.
-const serverNetwork = `<svg class="server-network" viewBox="0 0 600 430" fill="none" aria-hidden="true">
+// A dotted horizon and routes between servers. The SVG scales without client-side animation.
+const network = `<svg class="network" viewBox="0 0 1440 400" preserveAspectRatio="none" aria-hidden="true" fill="none">
   <defs>
-    <linearGradient id="lid" x2=".85" y2="1">
-      <stop stop-color="#59caff"/><stop offset=".55" stop-color="#137de1"/><stop offset="1" stop-color="#1753ba"/>
-    </linearGradient>
-    <linearGradient id="steel" x2="0" y2="1">
-      <stop stop-color="white"/><stop offset="1" stop-color="#d9ecff"/>
-    </linearGradient>
-    <radialGradient id="wash">
-      <stop stop-color="#c1e3ff"/><stop offset="1" stop-color="#eff9ff" stop-opacity="0"/>
+    <radialGradient id="sky">
+      <stop stop-color="#9366ff"/><stop offset=".56" stop-color="#502bdd" stop-opacity=".62"/><stop offset="1" stop-color="#2f17ae" stop-opacity="0"/>
     </radialGradient>
-    <pattern id="grid" width="80" height="40" patternUnits="userSpaceOnUse">
-      <path d="M0 20 40 0 80 20 40 40Z" stroke="#9dc8ec" stroke-width=".7"/>
-    </pattern>
-    <g id="rack" stroke-linejoin="round">
-      <path d="M-104 0H104V31Q104 36 98 39L8 84Q0 88-8 84L-98 39Q-104 36-104 31Z" fill="currentColor"/>
-      <path d="M0 52 104 0V31Q104 36 98 39L8 84Q4 86 0 86Z" fill="#062956" opacity=".27"/>
-      <path d="M-99-6-10-50Q0-55 10-50L99-6Q109 0 99 6L10 50Q0 55-10 50L-99 6Q-109 0-99-6Z" fill="url(#steel)" stroke="white" stroke-width="1.6"/>
-      <g stroke-linecap="round" stroke-width="4" transform="matrix(1 .5 0 1 -87 22)">
-        <path d="M0 0H32" stroke="#092e5d"/><path d="M0 0H17" stroke="#47e6ff"/>
-        <path d="M56 0h1m8 0h1" stroke="#38f5c7"/>
-      </g>
-      <path d="M25 56v10m7-13v10m7-14v10m7-13v10m7-14v10m7-13v10m7-14v10m7-13v10m7-14v10" stroke="#042453" opacity=".52" stroke-width="3" stroke-linecap="round"/>
-    </g>
-    <g id="node">
-      <use href="#rack" y="12" color="#b4cee9"/>
-      <use href="#rack" y="-32" color="#d1e6fa"/>
-      <path d="m-34-32 34-17 34 17-34 17Z" fill="#89b7df"/><path d="m-19-32 19-9 19 9-19 9Z" fill="white"/>
-    </g>
-    <g id="wires" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M300 230 100 330M300 230 500 330M300 230V360"/>
-      <path d="m300 230-98-49v-48l-98-49M300 230l98-49v-48l98-49"/>
-      <path d="m100 305 200 100 200-100"/>
+    <linearGradient id="surface" x2="0" y2="1">
+      <stop stop-color="#dddaff"/><stop offset=".025" stop-color="#9782ff"/><stop offset=".11" stop-color="#5138ce"/><stop offset=".48" stop-color="#20175d"/><stop offset="1" stop-color="#080917"/>
+    </linearGradient>
+    <linearGradient id="route">
+      <stop stop-color="#a994ff" stop-opacity=".18"/><stop offset=".5" stop-color="#c7bfff"/><stop offset="1" stop-color="#928aff" stop-opacity=".25"/>
+    </linearGradient>
+    <g id="point">
+      <circle r="31" fill="url(#sky)"/><circle r="10" stroke="#ebeaff" opacity=".45"/><circle r="4.5" fill="white"/>
     </g>
   </defs>
-  <ellipse cx="300" cy="235" rx="300" ry="195" fill="url(#wash)"/>
-  <path d="M0 180 300 30 600 180V300L350 425H250L0 300Z" fill="url(#grid)" opacity=".44"/>
-  <use href="#wires" stroke="#fff" stroke-width="8"/>
-  <use href="#wires" stroke="#2398eb" stroke-width="2.5"/>
-  <g fill="white" stroke="#2398eb" stroke-width="3">
-    <circle cx="104" cy="84" r="5"/><circle cx="496" cy="84" r="5"/>
-    <circle cx="196" cy="353" r="5"/><circle cx="404" cy="353" r="5"/>
+  <ellipse cx="720" cy="239" rx="785" ry="214" fill="url(#sky)"/>
+  <path d="M-20 350Q720 -19 1460 350V400H-20Z" fill="url(#surface)" stroke="#dfdcff" stroke-width="2"/>
+  <g stroke="#e4dfff" stroke-linecap="round">
+    ${Array.from({length: 42}, (_, i) => {
+      const y = 350 + i * 3 + i * i / 9;
+      return `<path d="M-20 ${y} q740 -369 1480 0" stroke-dasharray=".1 ${4 + i / 5}" stroke-width="${1 + i / 26}" opacity="${.55 - i / 85}"/>`;
+    }).join("")}
   </g>
-  <use href="#node" transform="translate(100 262) scale(.72)"/>
-  <use href="#node" transform="translate(500 262) scale(.72)"/>
-  <g transform="translate(300 91)">
-    <use href="#rack" y="94" color="#0c3d7d"/>
-    <use href="#rack" y="47" color="#0d55a5"/>
-    <use href="#rack" color="#126ac1"/>
-    <path d="M-98-6-10-50Q0-55 10-50L98-6Q108 0 98 6L10 50Q0 55-10 50L-98 6Q-108 0-98-6Z" fill="url(#lid)"/>
-    <path d="m0-30 28 15v30L0 30l-28-15v-30ZM-28-15 0 0l28-15M0 0v30" stroke="white" stroke-width="4" stroke-linejoin="round"/>
+  <g stroke="url(#route)" stroke-width="1.4">
+    <path d="M-60 148Q89 124 236 276Q482 44 705 220Q993 -75 1216 278Q1352 149 1490 173"/>
+    <path d="M-40 358Q238 38 501 240Q879 38 1050 255Q1244 39 1480 80"/>
+    <path d="M236 276Q665 -113 1050 255Q1263 127 1460 349" opacity=".45"/>
   </g>
-  <g transform="translate(300 357)">
-    <path d="m0-24 49 24v10L0 35l-49-25V0Z" fill="#145fae"/>
-    <path d="M0-25 49 0 0 25-49 0Z" fill="url(#lid)" stroke="white" stroke-width="2"/>
-    <path d="m-10-8 12 6-12 6M0 9l11-5" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
+  ${[[236,276],[501,240],[705,220],[1050,255],[1216,278]].map(([x,y]) => `<use href="#point" x="${x}" y="${y}"/>`).join("")}
 </svg>`;
 
 // Consent and single sign-on run outside the workspace, sometimes before sign-in.
@@ -261,28 +233,28 @@ const serverNetwork = `<svg class="server-network" viewBox="0 0 600 430" fill="n
 export function renderHandoff(title, content, { script = false } = {}) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-382">${script ? '<script src="/app.js?v=cloud-382" defer></script>' : ""}
+    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-386">${script ? '<script src="/app.js?v=cloud-386" defer></script>' : ""}
     </head><body><main class="handoff">${brand()}<section class="prose-card">${content}</section></main></body></html>`;
 }
 
 export function renderHome() {
   return layout({
-    title: "Your Panelavo servers in one place",
+    title: "Manage servers with ChatGPT or Claude",
     description:
       "Manage your Panelavo servers and websites from ChatGPT or Claude, with the permissions you choose.",
     navActive: "home",
     bodyClass: "home",
     body: `<section class="home-hero">
       <div class="home-hero-copy">
-        <h1>Run your servers from <span>ChatGPT or Claude.</span></h1>
-        <p class="lede">Deploy updates, run backups and diagnose outages. You choose what your AI assistant can do.</p>
+        <h1>Run your servers with <span>ChatGPT or Claude.</span></h1>
+        <p class="lede">Deploy updates, back up sites and diagnose outages from chat. You decide what your assistant can do.</p>
         <div class="hero-actions">
-          <a class="button" href="/signup">Create free account ${icon("arrow")}</a>
-          <a class="button button-quiet" href="#demo">Try the demo</a>
+          <a class="button" href="/signup">Get started free ${icon("arrow")}</a>
+          <a class="button button-quiet" href="#demo">See demo</a>
         </div>
         <p class="home-requirement">${icon("server")} Requires Panelavo on your CloudPanel server.</p>
       </div>
-      ${serverNetwork}
+      ${network}
     </section>
 
     <section class="demo" aria-labelledby="demo">
@@ -313,8 +285,8 @@ export function renderHome() {
     <section class="home-section" aria-labelledby="how"><h2 id="how">How it works</h2>
       <ol class="step-grid">
         <li><h3>Add your servers</h3><p>Approve each connection in your server’s panel.</p></li>
-        <li><h3>Connect your AI app</h3><p>Choose an app below and sign in with Panelavo.</p></li>
-        <li><h3>Make a request</h3><p>Try “Back up shop.example.com tonight.”</p></li>
+        <li><h3>Connect your AI app</h3><p>Select your assistant below and sign in with Panelavo.</p></li>
+        <li><h3>Make a request</h3><p>Try “Back up shop.example.com now.”</p></li>
       </ol>
       <div class="assistant-grid">${connectApps(`${cloudOrigin}/mcp`).map((app) => `<a class="assistant-card" href="/chatgpt#${app.id}"><strong>${escapeHtml(app.name)}</strong>${icon("chevron")}</a>`).join("")}</div>
     </section>
@@ -323,7 +295,7 @@ export function renderHome() {
       <div class="faq-list">${homeFaq.map(([q, a]) => `<details class="faq-item"><summary>${escapeHtml(q)}${icon("plus")}</summary><p>${escapeHtml(a)}</p></details>`).join("")}</div>
     </section>
 
-    <section class="home-section home-end"><h2>Add your first server</h2><a class="button" href="/signup">Create free account ${icon("arrow")}</a></section>`,
+    <section class="home-section home-end"><h2>Add your first server</h2><a class="button" href="/signup">Get started free ${icon("arrow")}</a></section>`,
   });
 }
 
@@ -334,7 +306,7 @@ export function renderPrivacy() {
       "The exact information Panelavo Cloud stores for optional installation registration.",
     body: `<section class="page-shell narrow"><h1 class="page-heading">What Panelavo Cloud stores</h1><p class="page-subtitle">Registration is optional. Your server works independently of Cloud.</p>
       <div class="section-card privacy-card"><div class="section-heading"><span class="section-icon">${icon("server")}</span><div><h2>Registration data</h2></div></div><ul class="check-list"><li>A random installation ID created locally</li><li>The server’s public IP address</li><li>The installed Panelavo version</li><li>Registration and report times</li></ul>
-      <details><summary>Account notes and location</summary><h3>Information the dashboard owner may add</h3><p>A client name, internal reference, contact details and support notes. These are entered in the private dashboard; the client server does not send them.</p><h3>Estimated server region</h3><p>Panelavo Cloud estimates a broad geographic region from the reported public server IP using a bundled DB-IP City Lite database. The lookup runs locally: the server IP is not sent to DB-IP or another geolocation service. This is an IP estimate and does not verify a datacenter or precise physical location. <a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a>.</p></details>
+      <details><summary>Account notes and location</summary><h3>Information the Cloud owner may add</h3><p>A client name, internal reference, contact details and support notes. These are entered in Administration; the client server does not send them.</p><h3>Estimated server region</h3><p>Panelavo Cloud estimates a broad geographic region from the reported public server IP using a bundled DB-IP City Lite database. The lookup runs locally: the server IP is not sent to DB-IP or another geolocation service. This is an IP estimate and does not verify a datacenter or precise physical location. <a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a>.</p></details>
       <details><summary>What passive registration does not collect</summary><p>Passive registration does not receive CloudPanel accounts, users, passwords, sessions, SSH keys, API tokens, website lists, website files, domains, server specifications, logs or environment values.</p></details>
       <details><summary>Optional server management</summary><p>Open in panel signs you in on the selected server in a new tab. That server verifies the exact cloud connection and linked local identity, then applies its normal permissions and MFA. The manager is never embedded in Panelavo Cloud, and Panelavo Cloud cannot read its password or native session cookie. Cloud retains the encrypted, user-authorized OAuth connection for account linking and metadata. A linked native manager may separately receive a read-only credential to show the account’s connected servers in its Switch server menu. The native server encrypts it locally, while Cloud stores only its hash; it expires with the Cloud session within 12 hours and cannot open manager sessions or authorize SSH and terminal commands. Cloud receives no local CloudPanel or root password. Separately requested Cloud SSH stores an encrypted private key and requires native website approval before use.</p></details>
       <details><summary>AI connections</summary><p>Connecting the Panelavo plugin authorizes the app to use this account’s currently connected servers and servers added later. Each request uses that server’s live local permissions. ChatGPT receives the server metadata and results of requested website tools, which may include files, logs or other website information. It never receives the stored delegation tokens, local passwords, native browser sessions or Cloud SSH private keys. App bearer credentials are stored only as hashes, expire after 15 minutes, and use rotating refresh credentials for a connection lasting up to 30 days. Disconnect the app on the ChatGPT page to revoke access without disconnecting your servers. Changing the Cloud account password also invalidates app access.</p></details>
@@ -505,26 +477,6 @@ function workspacePage(account, csrf, navActive, title, description, content, ac
       ${actions}</div>${content}</section>` });
 }
 
-export function renderOverview({ account, csrf, connections, items }) {
-  const reconnect = connections.find((row) => row.status === "reauthorize");
-  const notice = reconnect ? `<div class="attention">${icon("info")}<div>
-    <strong>${escapeHtml(serverTitle(reconnect))} needs your approval</strong>
-    </div>${renderReconnect(reconnect, csrf)}</div>` : "";
-  const rows = connections.map((row) => `<li><a class="overview-row" href="/servers/${pathPart(row.id)}">
-    ${icon("server")}<strong>${escapeHtml(serverTitle(row))}</strong>
-    <span>${escapeHtml(row.region || "Region unavailable")}</span>${connectionBadge(row)}${icon("chevron")}
-  </a></li>`).join("");
-  const add = `<a class="button" href="/servers?add=1">${icon("plus")} Add server</a>`;
-  return workspacePage(account, csrf, "dashboard", "Dashboard", "", `
-    ${notice}
-    ${rows ? `<section class="overview-block"><div class="block-heading"><h2>Servers</h2><a href="/servers">View all servers ${icon("arrow")}</a></div>
-      <ul class="overview-list">${rows}</ul></section>` : `<section class="first-server"><h2>Connect your first server</h2>
-      <div class="hero-actions">${add}<a class="button button-quiet" href="/setup">Resume setup</a></div></section>`}
-    <section class="overview-block"><div class="block-heading"><h2>Recent activity</h2><a href="/activity">View all activity ${icon("arrow")}</a></div>
-    ${items.length ? timeline(items) : '<p class="empty-inline">Website changes, commands, server connections and AI changes will appear here.</p>'}</section>`,
-    rows ? add : "");
-}
-
 export function renderActivity({ account, csrf, connections, items, filters = {}, sites = [], more, page, total = 0 }) {
   const f = { category: "", server: "", site: "", result: "", via: "", q: "", ...filters };
   const option = (id, title, value) => `<option value="${escapeHtml(id)}"${id === value ? " selected" : ""}>${escapeHtml(title)}</option>`;
@@ -571,11 +523,11 @@ export function renderSetup({ account, csrf, secured, connected, linked, step })
         ${done ? `<p>${icon("check")} Already set up</p>` : `<a class="button" href="${url}" target="_blank" rel="noopener">${action} ${icon("external")}</a><p>Opens in a new tab.</p>`}
         <div class="setup-actions">
           ${current > 1 ? `<a href="/setup?step=${current - 1}">Back</a>` : ""}
-          ${!done ? `<a href="${last ? "/dashboard" : "/setup?step=" + (current + 1)}">Skip this step</a>` : ""}
+          ${!done ? `<a href="${last ? "/servers" : "/setup?step=" + (current + 1)}">Skip this step</a>` : ""}
           ${!last ? `<a class="button button-quiet" href="/setup?step=${current + 1}">Next ${icon("arrow")}</a>` : ""}
         </div>
       </section>
-    </div>`, '<a class="button button-quiet" href="/dashboard">Go to dashboard</a>');
+    </div>`, '<a class="button button-quiet" href="/servers">Go to servers</a>');
 }
 
 export function renderPermissions({ account, csrf, connections = [], aiServers = connections, policies = [], saved, policyError }) {
@@ -654,8 +606,8 @@ export function renderChatgpt({ account, csrf = "", grants = [], disconnected = 
   });
 }
 
-export function renderLogin({ error, success, next = "/dashboard" } = {}) {
-  const returnTo = String(next || "/dashboard");
+export function renderLogin({ error, success, next = "/servers" } = {}) {
+  const returnTo = String(next || "/servers");
   return layout({
     title: "Sign in",
     description: "Sign in to your private Panelavo Cloud account.",
@@ -675,8 +627,8 @@ export function renderLogin({ error, success, next = "/dashboard" } = {}) {
 }
 
 // The second sign-in step, shown only when this browser has not passed it before.
-export function renderLoginVerify({ error, next = "/dashboard", codes = false, passkeys = false } = {}) {
-  const returnTo = String(next || "/dashboard");
+export function renderLoginVerify({ error, next = "/servers", codes = false, passkeys = false } = {}) {
+  const returnTo = String(next || "/servers");
   const passkeyBlock = passkeys ? `<div class="passkey-signin" data-passkey="signin" data-next="${escapeHtml(returnTo)}" hidden><button class="button button-wide" type="button">${icon("passkey")} Use your passkey</button><p class="passkey-message" role="alert" hidden></p><p class="or-line"><span>or enter a code</span></p></div>` : "";
   const label = codes ? "Code from your authenticator app" : "Recovery code";
   const hint = codes ? "Or one of your recovery codes" : "One of the codes you saved when you added a passkey";
@@ -733,8 +685,8 @@ export function renderResetPassword({ server = "", username = "", code = "", inv
   });
 }
 
-export function renderSignup({ error, next = "/dashboard" } = {}) {
-  const returnTo = String(next || "/dashboard");
+export function renderSignup({ error, next = "/servers" } = {}) {
+  const returnTo = String(next || "/servers");
   return layout({
     title: "Create account",
     description: "Create your private Panelavo Cloud account.",
@@ -963,7 +915,7 @@ export function renderDashboard(model = {}) {
     bodyClass: "dashboard-main",
     body: `<section class="dashboard-shell"><div class="dashboard-heading"><div><h1 class="page-heading">Your servers</h1></div>${firstRun ? "" : `<details class="connect-server"${model.pendingOrigin || model.add ? " open" : ""}><summary class="button">${icon("plus")} Add server</summary>${connectForm(true)}</details>`}</div>
       ${flash ? `<div class="alert ${flash.type === "error" ? "alert-error" : "alert-success"}" role="status">${escapeHtml(flash.message || flash)}</div>` : ""}
-      ${firstRun ? `<section class="first-server"><h2>Add your first server</h2>${connectForm()}</section>` : `<section data-filter-scope>${connections.length > 3 || model.query ? `<form class="server-search" method="get" action="/servers"><label class="sr-only" for="server-search">Find a server</label><div><input id="server-search" name="q" type="search" value="${escapeHtml(model.query || "")}" placeholder="Find by nickname, IP, region or address" data-filter-input><button class="button button-small button-quiet" type="submit">${icon("search")} Search</button></div><span class="server-result-count"><span data-filter-count>${connections.length}</span> shown</span></form>` : ""}
+      ${firstRun ? `<section class="first-server"><h2>Add your first server</h2>${connectForm()}<a href="/setup">Resume setup</a></section>` : `<section data-filter-scope>${connections.length > 3 || model.query ? `<form class="server-search" method="get" action="/servers"><label class="sr-only" for="server-search">Find a server</label><div><input id="server-search" name="q" type="search" value="${escapeHtml(model.query || "")}" placeholder="Find by nickname, IP, region or address" data-filter-input><button class="button button-small button-quiet" type="submit">${icon("search")} Search</button></div><span class="server-result-count"><span data-filter-count>${connections.length}</span> shown</span></form>` : ""}
       <section class="server-grid" aria-live="polite">${connections.map((item) => renderConnectionCard(item, csrf)).join("")}<div class="empty-state" data-filter-empty${connections.length ? " hidden" : ""}><h2>No matching servers</h2><p>Try another nickname, IP, region or panel address.</p>${model.query ? '<a class="button button-small button-quiet" href="/servers">Show all servers</a>' : ""}</div></section></section>`}
     </section>`,
   });
@@ -975,7 +927,7 @@ const renderSwitchServerCard = (connection, currentOrigin, csrf) => {
   const current = Boolean(origin && currentOrigin && new URL(origin).origin === currentOrigin);
   return `<article class="server-card switch-server-card"><div class="server-card-head"><div class="server-identity"><span class="mini-icon">${icon("server")}</span><div><div class="server-name-row"><h2>${escapeHtml(serverTitle(connection))}</h2>${connection.nickname && connection.serverIp ? `<span class="server-label">${escapeHtml(connection.serverIp)}</span>` : ""}</div><div class="server-location"><span class="region-name">${escapeHtml(connection.region || "Region unavailable")}</span><span class="estimate-cue">Server region · IP estimate</span></div></div></div>${current ? badge("current") : connectionBadge(connection)}</div>
     <dl class="server-facts"><div><dt>Local account</dt><dd>${escapeHtml(connection.remoteUser?.username || "Linked account unavailable")}</dd></div><div><dt>Panel address</dt><dd>${escapeHtml(origin || "Unavailable")}</dd></div></dl>
-    <div class="server-actions">${manager ? `<a class="button button-small" href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open in panel ${icon("arrow")}</a>` : `<a class="button button-small button-quiet" href="/dashboard${origin ? `?server=${encodeURIComponent(new URL(origin).origin)}` : ""}">Reconnect in My servers</a>`}</div>
+    <div class="server-actions">${manager ? `<a class="button button-small" href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open in panel ${icon("arrow")}</a>` : `<a class="button button-small button-quiet" href="/servers${origin ? `?server=${encodeURIComponent(new URL(origin).origin)}` : ""}">Reconnect in My servers</a>`}</div>
   </article>`;
 };
 

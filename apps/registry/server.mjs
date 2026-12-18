@@ -155,7 +155,7 @@ async function activityModel(state, accountId, connections, filters, activity) {
   filter.site = filter.site.toLowerCase();
   const query = filter.q.toLowerCase();
   const page = Math.max(1, Math.min(100000, parseInt(filters?.get("page"), 10) || 1));
-  const size = filters ? 30 : 5;
+  const size = 30;
   const all = [];
   const add = (item) => { if (!item.connectionId || byId.has(item.connectionId)) all.push({ ...item, server: byId.get(item.connectionId) }); };
   for (const event of state.events) {
@@ -186,16 +186,15 @@ function safeNext(value, origin) {
   if (pluginPath) return pluginPath;
   const ssoPath = safeSsoReturnPath(value, origin);
   if (ssoPath) return ssoPath;
-  if (typeof value !== "string" || value.length > 600) return "/dashboard";
+  if (typeof value !== "string" || value.length > 600) return "/servers";
   try {
     const parsed = new URL(value, origin);
     const server = panelOrigin(parsed.searchParams.get("server"));
-    if (parsed.origin !== origin) return "/dashboard";
+    if (parsed.origin !== origin) return "/servers";
     // The confirm and Account pages carry their own checked return address.
     if (["/confirm", "/account"].includes(parsed.pathname) && parsed.searchParams.get("next")) return `${parsed.pathname}?next=${encodeURIComponent(safeNext(parsed.searchParams.get("next"), origin))}`;
     if (["/chatgpt", "/account", "/admin", "/permissions", "/ssh", "/activity", "/setup"].includes(parsed.pathname)) return parsed.pathname;
     if (parsed.pathname === "/owner") return "/admin";
-    if (parsed.pathname === "/dashboard" && !server && !parsed.searchParams.has("q")) return "/dashboard";
     if (parsed.pathname.startsWith("/servers/") && UUID.test(parsed.pathname.slice("/servers/".length))) return parsed.pathname;
     if (parsed.pathname === "/connect" && server)
       return `/connect?server=${encodeURIComponent(server)}`;
@@ -208,8 +207,8 @@ function safeNext(value, origin) {
       return `/servers${params.size ? `?${params}` : ""}`;
     }
     if (/^\/chatgpt\/(?:native-)?approvals\/[A-Za-z0-9_-]{32}$/.test(parsed.pathname)) return parsed.pathname;
-    return "/dashboard";
-  } catch { return "/dashboard"; }
+    return "/servers";
+  } catch { return "/servers"; }
 }
 
 // Where the Account and confirm pages send the visitor next. Reads `next`, or the
@@ -635,16 +634,11 @@ export async function createRegistryServer(options = {}) {
         const grants = account ? state.pluginGrants.filter((grant) => grant.accountId === account.id && !grant.revokedAt && grant.expiresAt > Date.now()).map((grant) => ({ id: grant.id, clientName: grant.clientName, createdAt: grant.createdAt, expiresAt: grant.expiresAt, capabilityRevision: grant.capabilityRevision ?? 1, canAdminister: grant.canAdminister === true, canUseAccountSsh: grant.canUseAccountSsh === true })) : [];
         return html(res, (views.renderChatgpt ?? registryViews.renderChatgpt)({ account, csrf: sessionCsrf, grants, disconnected: url.searchParams.get("disconnected") === "1" }));
       }
-      if (req.method === "GET" && ["/setup", "/activity", "/permissions", "/ssh", "/dashboard"].includes(url.pathname)
-          && !(url.pathname === "/dashboard" && (url.searchParams.has("server") || url.searchParams.has("q")))) {
+      if (req.method === "GET" && ["/setup", "/activity", "/permissions", "/ssh"].includes(url.pathname)) {
         if (!account) return redirect(res, "/login?next=" + encodeURIComponent(url.pathname));
         const state = store.snapshot();
         const owned = state.connections.filter((item) => item.accountId === account.id).map(sanitizeConnection);
         const base = { account, csrf: sessionCsrf };
-        if (url.pathname === "/dashboard") {
-          // Deleted servers leave the lists but keep their names in the activity history.
-          return html(res, registryViews.renderOverview({ ...base, connections: owned.filter((row) => !row.removedAt), ...await activityModel(state, account.id, owned, null, activity) }));
-        }
         if (url.pathname === "/activity") {
           return html(res, registryViews.renderActivity({ ...base, connections: owned, ...await activityModel(state, account.id, owned, url.searchParams, activity) }));
         }
@@ -691,11 +685,11 @@ export async function createRegistryServer(options = {}) {
         });
         if (!created) return html(res, views.renderSignup({ error: "That username is already in use.", next }), 409);
         setSessionCookie(res, makeSession(created, config.sessionSecret, currentTime));
-        return redirect(res, next === "/dashboard" ? "/setup" : next);
+        return redirect(res, next === "/servers" ? "/setup" : next);
       }
       if (req.method === "GET" && url.pathname === "/login") return account ? redirect(res, safeNext(url.searchParams.get("next"), config.origin)) : html(res, views.renderLogin({ next: safeNext(url.searchParams.get("next"), config.origin), success: url.searchParams.get("reset") === "1" ? "Password changed. Sign in with your new password." : null, error: url.searchParams.get("expired") === "1" ? "That sign-in took too long. Enter your password again." : null }));
       if (req.method === "POST" && url.pathname === "/login") {
-        if (!validFormOrigin(req, config.origin)) return html(res, views.renderLogin({ error: "This sign-in request could not be verified. Please try again from this refreshed page.", next: "/dashboard" }), 403);
+        if (!validFormOrigin(req, config.origin)) return html(res, views.renderLogin({ error: "This sign-in request could not be verified. Please try again from this refreshed page.", next: "/servers" }), 403);
         const form = await body(req, "form");
         const next = safeNext(form.next, config.origin);
         if (!permitLogin(ip)) return html(res, views.renderLogin({ error: "Too many attempts. Try later.", next }), 429);

@@ -116,7 +116,7 @@ test("an account adds several passkeys, signs in without a password and removes 
   const answer = laptop.get(options.challenge);
   const signedIn = await fresh.json("/login/passkey", { step: "finish", next: "https://evil.example/", response: answer });
   assert.equal(signedIn.status, 200);
-  assert.equal(signedIn.next, "/dashboard", "a foreign return address is ignored");
+  assert.equal(signedIn.next, "/servers", "a foreign return address is ignored");
   assert.equal((await browser().json("/login/passkey", { step: "finish", response: answer })).status, 400, "an answer works once");
   assert.match(await fresh.page("/account"), /Add another passkey/);
   const ready = await fresh.form("/servers/connect", { origin: "http://not-https.example" });
@@ -141,7 +141,7 @@ test("a stolen password cannot change the strong sign-in of an account with a pa
   // A password alone no longer opens a session: the second step asks for the passkey or a recovery code.
   const thief = browser();
   const attempt = await thief.signIn();
-  assert.equal(attempt.headers.get("location"), "/login/verify?next=%2Fdashboard");
+  assert.equal(attempt.headers.get("location"), "/login/verify?next=%2Fservers");
   assert.match(await thief.page("/login/verify"), /Use your passkey/);
   assert.equal((await thief.form("/login/verify", { mfaCode: "AAAAA-AAAAA" })).status, 401);
   assert.equal((await thief.add(authenticator(), "Thief", PASSWORD)).status, 401);
@@ -161,7 +161,7 @@ test("a stolen password cannot change the strong sign-in of an account with a pa
   assert.doesNotMatch(await other.page("/account"), /confirm it’s you first/);
 
   const lost = browser(); await lost.signIn();
-  assert.equal((await lost.form("/login/verify", { mfaCode: recoveryCodes[0] })).headers.get("location"), "/dashboard", "a recovery code replaces a lost passkey");
+  assert.equal((await lost.form("/login/verify", { mfaCode: recoveryCodes[0] })).headers.get("location"), "/servers", "a recovery code replaces a lost passkey");
   const again = browser(); await again.signIn();
   assert.equal((await again.form("/login/verify", { mfaCode: recoveryCodes[0] })).status, 401, "a recovery code works once");
 });
@@ -177,7 +177,7 @@ test("passkeys and the authenticator app work together, and turning the app off 
   const secret = setup.match(/<code>([A-Z2-7]+)<\/code>/)[1];
   const on = await user.form("/account/mfa", { operation: "confirm", currentPassword: PASSWORD, mfaCode: totp(secret) });
   assert.equal(on.status, 200);
-  assert.equal((await browser().form("/login", { username: "owner", password: PASSWORD })).headers.get("location"), "/login/verify?next=%2Fdashboard", "the password now needs a code");
+  assert.equal((await browser().form("/login", { username: "owner", password: PASSWORD })).headers.get("location"), "/login/verify?next=%2Fservers", "the password now needs a code");
   const signIn = async () => { const visitor = browser(); const options = await visitor.json("/login/passkey", { step: "options" }); return [visitor, await visitor.json("/login/passkey", { step: "finish", response: phone.get(options.challenge) })]; };
   let [visitor, result] = await signIn();
   assert.equal(result.status, 200, "a passkey needs no code");
