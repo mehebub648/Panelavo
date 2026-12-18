@@ -171,7 +171,7 @@ export function createPasskeyRoutes({ store, origin, json, body, verifyPassword,
       if (!live.mfa) { live.mfa = { recoveryCodeHashes: recovery.hashes }; issued = true; }
       return live;
     });
-    startSession(res, saved);
+    startSession(res, saved, session.nonce);
     return json(res, 200, { ok: true, ...(issued ? { recoveryCodes: recovery.codes } : {}) });
   }
 
@@ -199,7 +199,7 @@ export function createPasskeyRoutes({ store, origin, json, body, verifyPassword,
         const owner = `${context.record.id}:${context.session.nonce}`;
         if (form.step === "options") json(res, 200, signInOptions(challenges.create("confirm", owner), descriptors(context.record)));
         else {
-          startSession(res, await signIn(form.response, "confirm", owner, context.record.id));
+          startSession(res, await signIn(form.response, "confirm", owner, context.record.id), context.session.nonce);
           json(res, 200, { ok: true });
         }
       } catch (error) {

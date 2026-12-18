@@ -136,7 +136,7 @@ async function readForm(req, origin, csrf) {
   const chunks = [];
   for await (const chunk of req) { bytes += chunk.length; if (bytes > 256 * 1024) throw Object.assign(new Error("This form is too large."), { status: 413 }); chunks.push(chunk); }
   const value = Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString("utf8")));
-  if (!safeEqual(value.csrf, csrf)) throw Object.assign(new Error("This page expired. Reload it before trying again."), { status: 403 });
+  if (!safeEqual(value.csrf, csrf)) throw Object.assign(new Error("This page expired. Reload it before trying again."), { status: 403, expired: true });
   return value;
 }
 
@@ -369,10 +369,20 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
   async function workspace(req, res, url, account, csrf, id, suffix, authAccount) {
     let connection = findOwned(account.id, id);
     const model = { account, connection: publicConnection(connection), csrf };
+    // A removal from a page whose sign-in token changed since it loaded asks once
+    // more with a fresh token, rather than leaving a dead end.
+    const removalForm = async () => {
+      try { return await readForm(req, origin, csrf); }
+      catch (error) {
+        if (!error.expired) throw error;
+        html(res, { account, csrf, connection: {}, confirmRemove: { id, title: connection.nickname || connection.serverIp || connection.origin, action: suffix === "/delete" ? "delete" : "disconnect" } }, 403);
+        return null;
+      }
+    };
     // Delete a disconnected server from the lists. Its record and history stay;
     // connecting the same server again brings it back.
     if (req.method === "POST" && suffix === "/delete") {
-      await readForm(req, origin, csrf);
+      if (!(await removalForm())) return;
       if (connection.status !== "disconnected") throw Object.assign(new Error("Disconnect this server before deleting it."), { status: 409 });
       await store.mutate((state) => {
         const row = state.connections.find((item) => item.id === id && item.accountId === account.id && item.status === "disconnected" && !item.removedAt);
@@ -382,8 +392,10 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
       });
       return redirect(res, "/servers");
     }
+    // Removing a server disconnects it and takes it off the lists in one step.
     if (req.method === "POST" && suffix === "/disconnect") {
-      const form = await readForm(req, origin, csrf);
+      const form = await removalForm();
+      if (!form) return;
       const sshAccount = authAccount ?? account;
       // Removing without the server's cleanup is only for a server that cannot be reached.
       const unreachable = async () => (await serverState(connection.origin)) !== "online";
@@ -410,13 +422,14 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
       const grant = connection.encryptedCredentials ? openCredentials(connection.encryptedCredentials, secret) : null;
       await store.mutate((state) => {
         const row = state.connections.find((item) => item.id === id && item.accountId === account.id);
-        row.encryptedCredentials = null; row.status = "disconnected";
+        row.encryptedCredentials = null; row.status = "disconnected"; row.removedAt = new Date().toISOString();
         // The Cloud's private keys go; the record says the server never confirmed removing the public keys.
         if (abandoned) for (const record of row.cloudSshAuthorizations ?? []) {
           if (["revoked", "denied"].includes(record.status)) continue;
           record.status = "revocation_pending"; record.encryptedPrivateKey = null; record.updatedAt = new Date().toISOString();
         }
         event(state, "installation.disconnected", { accountId: account.id, connectionId: id, installationId: row.installationId, ...(abandoned ? { withoutServerCleanup: true } : {}) });
+        event(state, "installation.removed", { accountId: account.id, connectionId: id, installationId: row.installationId });
       });
       if (grant) await remote.revoke(connection.origin, { client_id: grant.clientId, token: grant.refreshToken, token_type_hint: "refresh_token" });
       return redirect(res, "/servers");

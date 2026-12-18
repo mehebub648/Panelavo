@@ -205,8 +205,10 @@ function cookies(req) {
   }));
 }
 
+// options.nonce keeps the CSRF token of a session that only confirmed its identity
+// again, so forms already open in other tabs of that browser keep working.
 function makeSession(account, secret, currentTime, options = {}) {
-  const payload = Buffer.from(JSON.stringify({ accountId: account.id, sessionVersion: account.sessionVersion, authTime: currentTime, ...(options.mfa ? { mfaTime: currentTime } : {}), exp: currentTime + SESSION_AGE_SECONDS, nonce: randomBytes(18).toString("hex") })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ accountId: account.id, sessionVersion: account.sessionVersion, authTime: currentTime, ...(options.mfa ? { mfaTime: currentTime } : {}), exp: currentTime + SESSION_AGE_SECONDS, nonce: typeof options.nonce === "string" && /^[0-9a-f]{36}$/.test(options.nonce) ? options.nonce : randomBytes(18).toString("hex") })).toString("base64url");
   return `${payload}.${digest(secret, payload)}`;
 }
 
@@ -483,7 +485,7 @@ export async function createRegistryServer(options = {}) {
     body,
     verifyPassword,
     createRecoveryCodes: () => createRecoveryCodes(keyring.mfa),
-    startSession: (res, account) => setSessionCookie(res, makeSession(account, config.sessionSecret, Math.floor(Date.now() / 1000), { mfa: true })),
+    startSession: (res, account, nonce) => setSessionCookie(res, makeSession(account, config.sessionSecret, Math.floor(Date.now() / 1000), { mfa: true, nonce })),
     safeNext: (value) => safeNext(value, config.origin),
     permit: rateLimiter({ limit: 40, windowMs: 15 * 60 * 1000 }),
   });
@@ -768,7 +770,7 @@ export async function createRegistryServer(options = {}) {
             return current;
           });
           if (!confirmed) return json(res, 409, { error: "account_changed" });
-          setSessionCookie(res, makeSession(confirmed, config.sessionSecret, currentTime, { mfa: true }));
+          setSessionCookie(res, makeSession(confirmed, config.sessionSecret, currentTime, { mfa: true, nonce: session.nonce }));
           return redirect(res, next === "/account" ? "/account?reauth=done" : next);
         }
         if (url.pathname === "/account/passkeys/remove") {

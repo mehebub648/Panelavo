@@ -322,7 +322,7 @@ test("rejected credentials open recovery for the exact server and preserve its a
   await manager.withAccountClient(ALICE.id, id, (client) => client.listTools());
 });
 
-test("disconnect revokes only the owning grant, retains safe history, and blocks later management", async () => {
+test("removing revokes only the owning grant, leaves the lists, retains safe history, and blocks later management", async () => {
   const { manager, remote, store } = await fixture();
   const id = "623e4567-e89b-42d3-a456-426614174000";
   await store.mutate((state) => state.connections.push({
@@ -354,13 +354,38 @@ test("disconnect revokes only the owning grant, retains safe history, and blocks
   assert.equal(disconnected.status, "disconnected");
   assert.equal(disconnected.encryptedCredentials, null);
   assert.equal(sanitizeConnection(disconnected).status, "disconnected");
+  assert.ok(disconnected.removedAt, "one step also removes it from the lists");
   assert.ok(store.snapshot().events.some((event) => event.type === "installation.disconnected" && event.accountId === ALICE.id));
+  assert.ok(store.snapshot().events.some((event) => event.type === "installation.removed" && event.connectionId === id));
 
   const managed = response();
   await manager.handle(request("GET"), managed, new URL(`${ORIGIN}/servers/${id}`), ALICE, "alice-csrf");
-  assert.equal(managed.status, 502);
-  assert.match(managed.body, /Reconnect this server/);
+  assert.equal(managed.status, 404);
   assert.equal(remote.calls.withClient.length, 0);
+});
+
+test("a removal from a page with an old sign-in token asks again with a fresh one", async () => {
+  const { manager, remote, store } = await fixture();
+  const id = "723e4567-e89b-42d3-a456-426614174000";
+  await store.mutate((state) => state.connections.push({
+    id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, serverIp: "8.8.8.8", nickname: "Old box",
+    remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+    status: "active", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "access", refreshToken: "refresh", expiresAt: Date.now() + 60_000 }, SECRET),
+  }));
+  let res = response();
+  await manager.handle(request("POST", { csrf: "old-csrf" }), res, new URL(`${ORIGIN}/servers/${id}/disconnect`), ALICE, "alice-csrf");
+  assert.equal(res.status, 403);
+  assert.match(res.body, /Remove Old box\?/);
+  assert.match(res.body, new RegExp(`action="/servers/${id}/disconnect"`));
+  assert.match(res.body, /name="csrf" value="alice-csrf"/);
+  assert.doesNotMatch(res.body, /Try connecting again/);
+  assert.equal(store.snapshot().connections[0].status, "active", "nothing changes without a valid token");
+  assert.equal(remote.calls.revoke.length, 0);
+
+  res = response();
+  await manager.handle(request("POST", { csrf: "alice-csrf" }), res, new URL(`${ORIGIN}/servers/${id}/disconnect`), ALICE, "alice-csrf");
+  assert.equal(res.status, 303);
+  assert.ok(store.snapshot().connections[0].removedAt);
 });
 
 test("only a disconnected server can be deleted, and it leaves the lists but keeps its history", async () => {

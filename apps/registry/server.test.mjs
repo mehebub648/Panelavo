@@ -1175,6 +1175,9 @@ test("adding a server without MFA leads through setup and back to the typed addr
   assert.doesNotMatch(html, /data-passkey/, "no passkey button without a passkey");
   response = await post("/confirm", { currentPassword: password, mfaCode: totp(secret), next });
   assert.equal(response.headers.get("location"), next);
+  const confirmedCookie = response.headers.get("set-cookie").split(";", 1)[0];
+  const confirmedPage = await (await request(fixture.base, next, { headers: { cookie: confirmedCookie } })).text();
+  assert.equal(confirmedPage.match(/name="csrf" value="([^"]+)"/)[1], csrf, "forms already open in other tabs keep working after an identity check");
   response = await post("/account/reauthenticate", { currentPassword: password, mfaCode: totp(secret), server });
   assert.equal(response.headers.get("location"), next, "forms from before the confirm page still return");
   response = await post("/confirm", { currentPassword: password, mfaCode: totp(secret), next: "https://evil.example/" });
