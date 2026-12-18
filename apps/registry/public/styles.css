@@ -4256,3 +4256,11 @@ body.home {
 .consent-confirm p:last-child { margin-bottom: 0; }
 .handoff .consent-confirm form, .handoff .consent-confirm [data-passkey] { margin-block: 10px; }
 .handoff .form-note { text-align: left; font-size: 14px; line-height: 1.6; }
+
+/* "Trust this browser" on the second sign-in step. */
+.check-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  font-size: 0.875rem;
+}

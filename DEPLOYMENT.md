@@ -345,3 +345,5 @@ Git mutation dialogs display failed-action messages inside the open form. Duplic
 Interrupted Git requests explain that the operation may already have completed and offer a read-only repository refresh. The interface hides raw HTML/JSON transport errors and never automatically repeats a mutation after losing its response.
 
 The 0.1.211 Account SSH discovery and diagnostic changes ship in the Cloud registry. After deploying the registry, verify overview and exact-schema discovery with an SSH-consented app on an enrolled server.
+
+**Cloud password reset command (v0.1.382).** `setup.sh`, including `PANELAVO_BROKER_ONLY=true`, installs a root-owned `/usr/local/sbin/panelavo-cloud-password-reset` with the panel folder filled in. Root or the panel user runs `panelavo-cloud-password-reset <cloud-username>` to get a one-time, 15-minute Panelavo Cloud reset link for an account that has this server connected. On a server without the installed copy, run `bash <panel folder>/scripts/panelavo-cloud-password-reset <cloud-username>`. The panel must run v0.1.382 or newer, which adds `POST /api/cloud/password-reset`.

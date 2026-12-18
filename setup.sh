@@ -1029,6 +1029,24 @@ install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-cloud-ssh" "${PANEL
 install -o root -g root -m 0644 "${SRC_DIR}/scripts/account-ssh-gate.py" "${BROKER_ROOT}/account-ssh-gate.py"
 install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-account-ssh" "${PANELAVO_ACCOUNT_SSH_GATE}"
 install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-update-recover" "${UPDATE_RECOVERY_HELPER}"
+# `panelavo-cloud-password-reset <username>` prints a one-time Panelavo Cloud
+# password-reset link for an account connected to this server. Root gets its own
+# root-owned copy with this panel's folder filled in; the copy does its file work
+# as the panel user and never runs code from the panel's folder.
+RESET_APP_ROOT="${SITE_ROOT:-}"
+if [ -z "${RESET_APP_ROOT}" ]; then
+  for EXISTING_ENV in "/home/${SITE_USER}/htdocs/"*/.env.local; do
+    if [ -f "${EXISTING_ENV}" ]; then RESET_APP_ROOT="$(dirname "${EXISTING_ENV}")"; break; fi
+  done
+fi
+if [ -n "${RESET_APP_ROOT}" ]; then
+  RESET_COMMAND_TMP="$(mktemp)"
+  sed "s|@PANELAVO_APP_ROOT@|${RESET_APP_ROOT}|" "${SRC_DIR}/scripts/panelavo-cloud-password-reset" > "${RESET_COMMAND_TMP}"
+  install -o root -g root -m 0755 "${RESET_COMMAND_TMP}" /usr/local/sbin/panelavo-cloud-password-reset
+  rm -f "${RESET_COMMAND_TMP}"
+else
+  warn "The panel folder was not found; panelavo-cloud-password-reset was not installed."
+fi
 install -d -o root -g root -m 0700 /var/lib/panelavo/account-ssh
 install -d -o root -g root -m 0755 "${PANELAVO_CLOUD_SSH_KEYS}"
 if [ ! -e "${PANELAVO_CLOUD_SSH_KEYS}/authorized_keys" ]; then

@@ -163,8 +163,8 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-381">
-  <script src="/app.js?v=cloud-381" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-382">
+  <script src="/app.js?v=cloud-382" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   ${nav === "dashboard" ? workspaceHeader(account, csrf, navActive) : `<header class="site-header"><div class="header-inner">${brand()}
@@ -261,7 +261,7 @@ const serverNetwork = `<svg class="server-network" viewBox="0 0 600 430" fill="n
 export function renderHandoff(title, content, { script = false } = {}) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-381">${script ? '<script src="/app.js?v=cloud-381" defer></script>' : ""}
+    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-382">${script ? '<script src="/app.js?v=cloud-382" defer></script>' : ""}
     </head><body><main class="handoff">${brand()}<section class="prose-card">${content}</section></main></body></html>`;
 }
 
@@ -654,7 +654,7 @@ export function renderChatgpt({ account, csrf = "", grants = [], disconnected = 
   });
 }
 
-export function renderLogin({ error, next = "/dashboard" } = {}) {
+export function renderLogin({ error, success, next = "/dashboard" } = {}) {
   const returnTo = String(next || "/dashboard");
   return layout({
     title: "Sign in",
@@ -663,15 +663,73 @@ export function renderLogin({ error, next = "/dashboard" } = {}) {
     navActive: "login",
     next: returnTo,
     body: `<section class="auth-wrap"><div class="auth-card"><h1>Sign in</h1>
-      ${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}
+      ${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}${success ? `<div class="alert alert-success" role="status">${escapeHtml(success)}</div>` : ""}
       <div class="passkey-signin" data-passkey="signin" data-next="${escapeHtml(returnTo)}" hidden><button class="button button-wide" type="button">${icon("passkey")} Sign in with a passkey</button><p class="passkey-message" role="alert" hidden></p><p class="or-line"><span>or use your password</span></p></div>
       <form method="post" action="/login" class="stack-form">
         <input type="hidden" name="next" value="${escapeHtml(returnTo)}">
         <div class="field-row"><label for="username">Username</label><input id="username" name="username" autocomplete="username" required maxlength="120"></div>
         <div class="field-row"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
-        <div class="field-row"><label for="mfa-code">Authenticator or recovery code <span class="field-hint">Only if you use an authenticator app</span></label><input id="mfa-code" name="mfaCode" autocomplete="one-time-code" inputmode="numeric" maxlength="11"></div>
         <button class="button button-wide button-quiet" type="submit">Sign in</button>
-      </form><p class="form-note">New to Panelavo Cloud? <a href="/signup?next=${encodeURIComponent(returnTo)}">Create an account</a>.</p></div></section>`,
+      </form><p class="form-note"><a href="/forgot-password">Forgot your password?</a></p><p class="form-note">New to Panelavo Cloud? <a href="/signup?next=${encodeURIComponent(returnTo)}">Create an account</a>.</p></div></section>`,
+  });
+}
+
+// The second sign-in step, shown only when this browser has not passed it before.
+export function renderLoginVerify({ error, next = "/dashboard", codes = false, passkeys = false } = {}) {
+  const returnTo = String(next || "/dashboard");
+  const passkeyBlock = passkeys ? `<div class="passkey-signin" data-passkey="signin" data-next="${escapeHtml(returnTo)}" hidden><button class="button button-wide" type="button">${icon("passkey")} Use your passkey</button><p class="passkey-message" role="alert" hidden></p><p class="or-line"><span>or enter a code</span></p></div>` : "";
+  const label = codes ? "Code from your authenticator app" : "Recovery code";
+  const hint = codes ? "Or one of your recovery codes" : "One of the codes you saved when you added a passkey";
+  return layout({
+    title: "Confirm sign-in",
+    description: "Confirm your sign-in to Panelavo Cloud.",
+    bodyClass: "auth-main",
+    navActive: "login",
+    next: returnTo,
+    body: `<section class="auth-wrap"><div class="auth-card"><h1>Confirm it’s you</h1>
+      <p>This browser has not been used with your account before.</p>
+      ${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}
+      ${passkeyBlock}
+      <form method="post" action="/login/verify" class="stack-form">
+        <input type="hidden" name="next" value="${escapeHtml(returnTo)}">
+        <div class="field-row"><label for="mfa-code">${label} <span class="field-hint">${hint}</span></label><input id="mfa-code" name="mfaCode" autocomplete="one-time-code" ${codes ? 'inputmode="numeric" ' : ""}maxlength="11" required autofocus></div>
+        <label class="check-row"><input type="checkbox" name="remember" value="1" checked> Trust this browser for 90 days</label>
+        <button class="button button-wide${passkeys ? " button-quiet" : ""}" type="submit">Continue</button>
+      </form><p class="form-note"><a href="/login?next=${encodeURIComponent(returnTo)}">Start again</a></p></div></section>`,
+  });
+}
+
+export function renderForgotPassword() {
+  return layout({
+    title: "Forgot password",
+    description: "Reset your Panelavo Cloud password from one of your servers.",
+    bodyClass: "auth-main",
+    navActive: "login",
+    body: `<section class="auth-wrap"><div class="auth-card"><h1>Reset your password</h1>
+      <p>A reset link comes from one of the servers connected to your account, so only someone who controls that server can get it.</p>
+      <ol class="mfa-steps"><li>Sign in to the server over SSH as <code>root</code> or as the panel user <code>panelavo</code>.</li><li>Run this, with your Panelavo Cloud username:<pre><code>panelavo-cloud-password-reset your-username</code></pre></li><li>Open the link it prints within 15 minutes and choose a new password.</li></ol>
+      <p class="form-note">On a server installed before this command existed, run <code>bash /home/panelavo/htdocs/panel.*/scripts/panelavo-cloud-password-reset your-username</code>.</p>
+      <p class="form-note">Your authenticator app or passkey still applies after the reset. <a href="/login">Back to sign in</a></p></div></section>`,
+  });
+}
+
+export function renderResetPassword({ server = "", username = "", code = "", invalid = false, error } = {}) {
+  const body = invalid
+    ? `<p>This reset link is incomplete. Copy the whole link the server printed, or run the command again.</p><p class="form-note"><a href="/forgot-password">How to get a reset link</a></p>`
+    : `${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}<p>Account <strong>${escapeHtml(username)}</strong>, confirmed by <strong>${escapeHtml(server.replace(/^https:\/\//, ""))}</strong>. Every other sign-in ends.</p>
+      <form method="post" action="/reset-password" class="stack-form">
+        <input type="hidden" name="server" value="${escapeHtml(server)}"><input type="hidden" name="user" value="${escapeHtml(username)}"><input type="hidden" name="code" value="${escapeHtml(code)}">
+        <input type="text" name="username" value="${escapeHtml(username)}" autocomplete="username" hidden>
+        <div class="field-row"><label for="new-password">New password <span class="field-hint">At least 12 characters</span></label><input id="new-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></div>
+        <div class="field-row"><label for="new-password-again">New password again</label><input id="new-password-again" name="passwordAgain" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></div>
+        <button class="button button-wide" type="submit">Change password</button>
+      </form>`;
+  return layout({
+    title: "Choose a new password",
+    description: "Reset your Panelavo Cloud password.",
+    bodyClass: "auth-main",
+    navActive: "login",
+    body: `<section class="auth-wrap"><div class="auth-card"><h1>Choose a new password</h1>${body}</div></section>`,
   });
 }
 
@@ -990,7 +1048,7 @@ export function renderAccount({
       : locked
         ? ""
         : `<form method="post" action="/account/mfa" class="stack-form">${hidden("start")}${password("mfa")}<button class="button${setupFirst ? " button-quiet" : ""}" type="submit">Set up authenticator app</button></form><p class="form-note">This signs out other browsers and disconnects AI apps.</p>`;
-  const mfaCard = card("shield", "Authenticator app", account.mfaEnabled ? "On. Password sign-in asks for a code." : "Off. Turn it on to ask for a six-digit code at password sign-in.", mfaForm);
+  const mfaCard = card("shield", "Authenticator app", account.mfaEnabled ? "On. A new browser asks for a code once, after your password." : "Off. Turn it on so a new browser asks for a six-digit code after your password.", mfaForm);
   const recoveryCard = strong ? card("key", "Recovery codes", "Use one with your password if you lose your phone or passkey.", `<form method="post" action="/account/mfa" class="stack-form" data-confirm="Create new recovery codes? Your old ones stop working.">${hidden("regenerate")}${password("regenerate")}${recent ? "" : anyCode("regenerate")}<button class="button button-quiet" type="submit">Create new recovery codes</button></form>`) : "";
   const profileCard = card("user", "Profile", "", `<form method="post" action="/account/profile" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="account-display-name">Name</label><input id="account-display-name" name="displayName" autocomplete="name" maxlength="100" value="${escapeHtml(account.displayName || "")}" required></div><div class="field-row"><label for="account-username">Username</label><input id="account-username" name="username" autocomplete="username" minlength="3" maxlength="64" value="${escapeHtml(account.username || "")}" required></div><button class="button" type="submit">Save profile</button></form>`);
   const passwordCard = card("lock", "Password", "", `<form method="post" action="/account" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="current-password">Current password</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field-row"><label for="new-password">New password <span class="field-hint">12+ characters</span></label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" required></div><button class="button" type="submit">Change password</button></form><p class="form-note">Connected server passwords are unchanged.</p>`);
@@ -1020,7 +1078,7 @@ export function renderConfirm({ account = {}, csrf = "", next = "/account", erro
   const passkeys = Array.isArray(account.passkeys) && account.passkeys.length > 0;
   const codeForm = `<form method="post" action="/confirm" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="next" value="${escapeHtml(next)}"><div class="field-row"><label for="confirm-password">Your Panelavo Cloud password</label><input id="confirm-password" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field-row"><label for="confirm-code">${account.mfaEnabled ? "Authenticator or recovery code" : "Recovery code"}</label><input id="confirm-code" name="mfaCode" autocomplete="one-time-code" required></div><button class="button${passkeys ? " button-quiet" : ""}" type="submit">Confirm and continue</button></form>`;
   const passkeyBlock = `<div class="confirm-passkey" data-passkey="confirm" data-autostart data-csrf="${escapeHtml(csrf)}" data-next="${escapeHtml(next)}"><button class="button" type="button" disabled>${icon("passkey")} Use a passkey</button><p class="passkey-message" role="alert" hidden></p><p class="form-note" data-passkey-unsupported>This browser cannot use passkeys. Use your password and a code below.</p></div>`;
-  return renderHandoff("Confirm it’s you", `<h1>Confirm it’s you</h1><p>Signed in as <strong>${escapeHtml(account.username || "")}</strong>. Panelavo checks again before sensitive changes; the check lasts 10 minutes.</p>${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}${passkeys ? `${passkeyBlock}<details class="help-details"${error ? " open" : ""}><summary>${account.mfaEnabled ? "Use your password and a code instead" : "Use your password and a recovery code instead"}</summary>${codeForm}</details>` : codeForm}<p class="confirm-back"><a href="${escapeHtml(next)}">Go back</a></p>`, { script: true });
+  return renderHandoff("Confirm it’s you", `<h1>Confirm it’s you</h1><p>Signed in as <strong>${escapeHtml(account.username || "")}</strong>. Panelavo checks again before changes to how you sign in; the check lasts 10 minutes.</p>${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}${passkeys ? `${passkeyBlock}<details class="help-details"${error ? " open" : ""}><summary>${account.mfaEnabled ? "Use your password and a code instead" : "Use your password and a recovery code instead"}</summary>${codeForm}</details>` : codeForm}<p class="confirm-back"><a href="${escapeHtml(next)}">Go back</a></p>`, { script: true });
 }
 
 const renderMetadataRows = (installations = [], connections = [], csrf = "") => {

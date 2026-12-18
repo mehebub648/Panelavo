@@ -49,6 +49,11 @@ const MAX_BODY = 16 * 1024;
 const SESSION_AGE_SECONDS = 12 * 60 * 60;
 const INVITE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const RECENT_AUTH_SECONDS = 10 * 60;
+const TRUST_COOKIE = "__Host-registry_trusted";
+const TRUST_AGE_SECONDS = 90 * 24 * 60 * 60;
+const SIGNIN_COOKIE = "__Host-registry_signin";
+const SIGNIN_AGE_SECONDS = 10 * 60;
+const RESET_CODE = /^[0-9a-f]{64}$/;
 const PUBLIC_ASSETS = new Map([
   ["/styles.css", { file: "styles.css", type: "text/css; charset=utf-8", cache: 3600 }],
   ["/app.js", { file: "app.js", type: "application/javascript; charset=utf-8", cache: 3600 }],
@@ -88,9 +93,48 @@ function redirect(res, location) {
   res.end();
 }
 
-function setSessionCookie(res, value, maxAge = SESSION_AGE_SECONDS) {
-  res.setHeader("Set-Cookie", `${COOKIE_NAME}=${value ? encodeURIComponent(value) : ""}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`);
+// Several cookies can be set on one response (session, trusted browser, sign-in step).
+function addCookie(res, name, value, maxAge) {
+  const previous = res.getHeader("Set-Cookie");
+  const list = Array.isArray(previous) ? previous : previous ? [String(previous)] : [];
+  res.setHeader("Set-Cookie", [...list.filter((item) => !item.startsWith(`${name}=`)), `${name}=${value ? encodeURIComponent(value) : ""}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`]);
 }
+
+function setSessionCookie(res, value, maxAge = SESSION_AGE_SECONDS) {
+  addCookie(res, COOKIE_NAME, value, maxAge);
+}
+
+// Signed, purpose-bound cookie values: the trusted-browser mark and the
+// half-finished sign-in between the password and the second step.
+function signValue(secret, purpose, value) {
+  const payload = Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${payload}.${digest(secret, `${purpose}:${payload}`)}`;
+}
+
+function readSigned(req, name, secret, purpose, currentTime) {
+  const token = cookies(req)[name];
+  if (!token) return null;
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !signature || extra || !equal(digest(secret, `${purpose}:${payload}`), signature)) return null;
+  try {
+    const value = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return value && typeof value.accountId === "string" && Number.isInteger(value.exp) && value.exp >= currentTime ? value : null;
+  } catch { return null; }
+}
+
+// A browser that finished a second step once skips it at later password sign-ins.
+// It is bound to the account's sessionVersion, so a password change, a new or removed
+// authenticator app, or a password reset makes every browser give a code again.
+function trustBrowser(res, account, secret, currentTime) {
+  addCookie(res, TRUST_COOKIE, signValue(secret, "trusted-browser", { accountId: account.id, sessionVersion: account.sessionVersion, exp: currentTime + TRUST_AGE_SECONDS }), TRUST_AGE_SECONDS);
+}
+
+function trustedBrowser(req, account, secret, currentTime) {
+  const value = readSigned(req, TRUST_COOKIE, secret, "trusted-browser", currentTime);
+  return Boolean(value && value.accountId === account.id && value.sessionVersion === account.sessionVersion);
+}
+
+const passwordMark = (secret, account) => digest(secret, `password-mark:${account.passwordHash}`).slice(0, 32);
 
 function panelOrigin(value) {
   if (typeof value !== "string" || value.length > 500) return null;
@@ -212,6 +256,13 @@ function makeSession(account, secret, currentTime, options = {}) {
   return `${payload}.${digest(secret, payload)}`;
 }
 
+// A session that passed a second factor at sign-in (code, passkey, or a trusted
+// browser). Server and permission actions need only this; changes to how the
+// account signs in still need a recent check (hasRecentPrivilegeAuth).
+function hasStrongSession(session, account) {
+  return hasStrongAuth(account) && Number.isInteger(session?.mfaTime);
+}
+
 function hasRecentPrivilegeAuth(session, account, currentTime) {
   return hasStrongAuth(account) && Number.isInteger(session?.authTime) && Number.isInteger(session?.mfaTime) && currentTime - session.authTime <= RECENT_AUTH_SECONDS && currentTime - session.mfaTime <= RECENT_AUTH_SECONDS;
 }
@@ -225,6 +276,23 @@ function readSession(req, secret, currentTime) {
     const value = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
     return typeof value.accountId === "string" && UUID.test(value.accountId) && Number.isInteger(value.sessionVersion) && value.sessionVersion >= 0 && Number.isInteger(value.exp) && value.exp >= currentTime && typeof value.nonce === "string" && /^[0-9a-f]{36}$/.test(value.nonce) ? value : null;
   } catch { return null; }
+}
+
+// Asks the connected server itself whether its root or panel user just created this
+// one-time code (`panelavo-cloud-password-reset <username>` on the server). The
+// server is reached at the address stored on the account's connection, never one
+// taken from the link, and it deletes the code once it answers yes.
+async function redeemPanelPasswordReset(origin, username, code) {
+  const response = await fetch(`${origin}/api/cloud/password-reset`, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ username, code }),
+  });
+  if (response.status !== 200) { await response.body?.cancel().catch(() => {}); return false; }
+  const value = await response.json().catch(() => null);
+  return value?.ok === true;
 }
 
 function csrf(session, secret) { return digest(secret, `csrf:${session.nonce}`); }
@@ -449,7 +517,26 @@ export async function createRegistryServer(options = {}) {
     connectionClientId: (connection) => openCredentials(connection.encryptedCredentials, keyring.delegation).clientId,
   });
   const views = options.views ?? registryViews;
-  const privilegeAuthOkay = (session, account, currentTime) => options.requireRecentAuth === false || hasRecentPrivilegeAuth(session, account, currentTime);
+  // Server, permission and admin actions need a session that passed the second
+  // step at sign-in, not a fresh code each time.
+  const privilegeAuthOkay = (session, account) => options.requireRecentAuth === false || hasStrongSession(session, account);
+  const redeemPasswordReset = options.redeemPasswordReset ?? redeemPanelPasswordReset;
+  // Checks an authenticator or recovery code for a sign-in whose password was just
+  // checked; a recovery code is used up. Returns the account, or null.
+  const finishSecondStep = async (record, code, passwordHash) => {
+    const verification = verifyMfaCode(record, code, keyring.mfa);
+    if (!verification) return null;
+    return store.mutate((state) => {
+      const current = state.accounts.find((candidate) => candidate.id === record.id && candidate.sessionVersion === record.sessionVersion && candidate.passwordHash === passwordHash);
+      if (!current) return null;
+      if (verification.type === "recovery") {
+        const before = current.mfa.recoveryCodeHashes.length;
+        current.mfa.recoveryCodeHashes = current.mfa.recoveryCodeHashes.filter((hash) => hash !== verification.hash);
+        if (current.mfa.recoveryCodeHashes.length === before) return null;
+      }
+      return current;
+    });
+  };
   // Every sensitive action sends the visitor to one confirm page that returns them to `next`;
   // an account without a passkey or authenticator app adds one on the Account page first.
   const confirmFirst = (res, record, next) => {
@@ -475,6 +562,7 @@ export async function createRegistryServer(options = {}) {
   const nativeApprovals = options.nativeApprovals ?? createNativeBrowserApprovals({ store, accessPolicy, origin: config.origin, secret: config.sessionSecret });
   const pluginMcp = createAccountPluginMcp({ store, management: cloudManagement, oauth: pluginOAuth, origin: config.origin, accessPolicy, accountSsh, nativeApprovals });
   const permitLogin = rateLimiter({ limit: 5, windowMs: 15 * 60 * 1000 });
+  const permitSecondStep = rateLimiter({ limit: 5, windowMs: 15 * 60 * 1000 });
   const permitSignup = rateLimiter({ limit: 3, windowMs: 60 * 60 * 1000 });
   const permitApi = rateLimiter({ limit: 120, windowMs: 60 * 1000 });
   const permitPlugin = rateLimiter({ limit: 240, windowMs: 60 * 1000 });
@@ -486,7 +574,12 @@ export async function createRegistryServer(options = {}) {
     body,
     verifyPassword,
     createRecoveryCodes: () => createRecoveryCodes(keyring.mfa),
-    startSession: (res, account, nonce) => setSessionCookie(res, makeSession(account, config.sessionSecret, Math.floor(Date.now() / 1000), { mfa: true, nonce })),
+    startSession: (res, account, nonce) => {
+      const currentTime = Math.floor(Date.now() / 1000);
+      setSessionCookie(res, makeSession(account, config.sessionSecret, currentTime, { mfa: true, nonce }));
+      // A passkey sign-in (not a confirmation) also marks this browser as trusted.
+      if (!nonce) { trustBrowser(res, account, config.sessionSecret, currentTime); addCookie(res, SIGNIN_COOKIE, "", 0); }
+    },
     safeNext: (value) => safeNext(value, config.origin),
     permit: rateLimiter({ limit: 40, windowMs: 15 * 60 * 1000 }),
   });
@@ -600,7 +693,7 @@ export async function createRegistryServer(options = {}) {
         setSessionCookie(res, makeSession(created, config.sessionSecret, currentTime));
         return redirect(res, next === "/dashboard" ? "/setup" : next);
       }
-      if (req.method === "GET" && url.pathname === "/login") return account ? redirect(res, safeNext(url.searchParams.get("next"), config.origin)) : html(res, views.renderLogin({ next: safeNext(url.searchParams.get("next"), config.origin) }));
+      if (req.method === "GET" && url.pathname === "/login") return account ? redirect(res, safeNext(url.searchParams.get("next"), config.origin)) : html(res, views.renderLogin({ next: safeNext(url.searchParams.get("next"), config.origin), success: url.searchParams.get("reset") === "1" ? "Password changed. Sign in with your new password." : null, error: url.searchParams.get("expired") === "1" ? "That sign-in took too long. Enter your password again." : null }));
       if (req.method === "POST" && url.pathname === "/login") {
         if (!validFormOrigin(req, config.origin)) return html(res, views.renderLogin({ error: "This sign-in request could not be verified. Please try again from this refreshed page.", next: "/dashboard" }), 403);
         const form = await body(req, "form");
@@ -612,24 +705,74 @@ export async function createRegistryServer(options = {}) {
         if (!loginAccount || !validPassword) {
           return html(res, views.renderLogin({ error: "Invalid sign-in details.", next }), 401);
         }
-        let authenticated = loginAccount;
-        if (loginAccount.mfa?.encryptedSecret) {
-          const verification = verifyMfaCode(loginAccount, form.mfaCode, keyring.mfa);
-          if (!verification) return html(res, views.renderLogin({ error: "Invalid sign-in details or authentication code.", next }), 401);
-          authenticated = await store.mutate((state) => {
-            const current = state.accounts.find((candidate) => candidate.id === loginAccount.id && candidate.sessionVersion === loginAccount.sessionVersion && candidate.passwordHash === loginAccount.passwordHash);
-            if (!current) return null;
-            if (verification.type === "recovery") {
-              const before = current.mfa.recoveryCodeHashes.length;
-              current.mfa.recoveryCodeHashes = current.mfa.recoveryCodeHashes.filter((hash) => hash !== verification.hash);
-              if (current.mfa.recoveryCodeHashes.length === before) return null;
-            }
-            return current;
-          });
-          if (!authenticated) return html(res, views.renderLogin({ error: "This authentication code was already used. Try another code.", next }), 401);
+        if (!hasStrongAuth(loginAccount)) {
+          setSessionCookie(res, makeSession(loginAccount, config.sessionSecret, currentTime));
+          return redirect(res, next);
         }
-        setSessionCookie(res, makeSession(authenticated, config.sessionSecret, currentTime, { mfa: Boolean(loginAccount.mfa?.encryptedSecret) }));
+        // A browser that passed the second step before goes straight in.
+        if (trustedBrowser(req, loginAccount, config.sessionSecret, currentTime)) {
+          setSessionCookie(res, makeSession(loginAccount, config.sessionSecret, currentTime, { mfa: true }));
+          trustBrowser(res, loginAccount, config.sessionSecret, currentTime);
+          return redirect(res, next);
+        }
+        // Clients that still send a code with the password keep working.
+        if (typeof form.mfaCode === "string" && form.mfaCode.trim()) {
+          const authenticated = await finishSecondStep(loginAccount, form.mfaCode, loginAccount.passwordHash);
+          if (!authenticated) return html(res, views.renderLogin({ error: "Invalid sign-in details or authentication code.", next }), 401);
+          setSessionCookie(res, makeSession(authenticated, config.sessionSecret, currentTime, { mfa: true }));
+          return redirect(res, next);
+        }
+        // Otherwise the code or passkey is asked on its own page.
+        addCookie(res, SIGNIN_COOKIE, signValue(config.sessionSecret, "signin-step", { accountId: loginAccount.id, sessionVersion: loginAccount.sessionVersion, password: passwordMark(config.sessionSecret, loginAccount), exp: currentTime + SIGNIN_AGE_SECONDS }), SIGNIN_AGE_SECONDS);
+        return redirect(res, `/login/verify?next=${encodeURIComponent(next)}`);
+      }
+      if (url.pathname === "/login/verify" && ["GET", "POST"].includes(req.method)) {
+        const pending = readSigned(req, SIGNIN_COOKIE, config.sessionSecret, "signin-step", currentTime);
+        const pendingAccount = pending ? store.snapshot().accounts.find((candidate) => candidate.id === pending.accountId && candidate.sessionVersion === pending.sessionVersion && equal(passwordMark(config.sessionSecret, candidate), pending.password)) : null;
+        const form = req.method === "POST" ? await body(req, "form") : null;
+        const next = safeNext(form ? form.next : url.searchParams.get("next"), config.origin);
+        if (!pendingAccount || !hasStrongAuth(pendingAccount)) return redirect(res, `/login?next=${encodeURIComponent(next)}&expired=1`);
+        const model = { next, codes: Boolean(pendingAccount.mfa?.encryptedSecret), passkeys: Boolean(pendingAccount.passkeys?.length) };
+        const renderVerify = (values, status = 200) => html(res, (views.renderLoginVerify ?? registryViews.renderLoginVerify)({ ...model, ...values }), status);
+        if (req.method === "GET") return renderVerify({});
+        if (!validFormOrigin(req, config.origin)) return renderVerify({ error: "This sign-in request could not be verified. Try again." }, 403);
+        if (!permitSecondStep(`${pendingAccount.id}:${ip}`)) return renderVerify({ error: "Too many attempts. Try later." }, 429);
+        const authenticated = await finishSecondStep(pendingAccount, form.mfaCode, pendingAccount.passwordHash);
+        if (!authenticated) return renderVerify({ error: "That code is not correct, or it was already used." }, 401);
+        setSessionCookie(res, makeSession(authenticated, config.sessionSecret, currentTime, { mfa: true }));
+        if (form.remember === "1") trustBrowser(res, authenticated, config.sessionSecret, currentTime);
+        addCookie(res, SIGNIN_COOKIE, "", 0);
         return redirect(res, next);
+      }
+      if (req.method === "GET" && url.pathname === "/forgot-password") return html(res, (views.renderForgotPassword ?? registryViews.renderForgotPassword)({}));
+      if (url.pathname === "/reset-password" && ["GET", "POST"].includes(req.method)) {
+        const form = req.method === "POST" ? await body(req, "form") : Object.fromEntries(url.searchParams);
+        const link = { server: panelOrigin(form.server), username: normalizeUsername(form.user), code: String(form.code ?? "").toLowerCase() };
+        const renderReset = (values, status = 200) => html(res, (views.renderResetPassword ?? registryViews.renderResetPassword)({ ...link, ...values }), status);
+        if (!link.server || !isValidUsername(link.username) || !RESET_CODE.test(link.code)) return renderReset({ invalid: true }, 400);
+        // Opening the link only shows the form; the one-time code is used on submit.
+        if (req.method === "GET") return renderReset({});
+        if (!validFormOrigin(req, config.origin)) return renderReset({ error: "This request could not be verified. Open the link again." }, 403);
+        if (!permitSensitive(`reset:${ip}`)) return renderReset({ error: "Too many attempts. Try again later." }, 429);
+        if (!isValidPassword(form.password) || form.password !== form.passwordAgain) return renderReset({ error: "Enter the same new password twice, 12 to 128 characters." }, 400);
+        const state = store.snapshot();
+        const target = state.accounts.find((candidate) => candidate.username === link.username);
+        // Only a server connected to this account can vouch for it.
+        const connection = target && state.connections.find((item) => item.accountId === target.id && item.origin === link.server && !item.removedAt && item.status !== "disconnected");
+        const redeemed = connection ? await redeemPasswordReset(connection.origin, link.username, link.code).catch(() => false) : false;
+        if (!redeemed) return renderReset({ error: "This link is not valid, expired or was already used. Run the command on the server again for a new one." }, 400);
+        const nextPasswordHash = await hashPassword(form.password);
+        const changed = await store.mutate((current) => {
+          const row = current.accounts.find((candidate) => candidate.id === target.id);
+          if (!row) return null;
+          row.passwordHash = nextPasswordHash;
+          // Signs out every session and makes every browser give a code once more.
+          row.sessionVersion += 1;
+          event(current, "account.password_reset", { accountId: row.id, connectionId: connection.id });
+          return row;
+        });
+        if (!changed) return renderReset({ error: "The account changed. Run the command again." }, 409);
+        return redirect(res, "/login?reset=1");
       }
 
       if (url.pathname.startsWith("/api/v1/")) {

@@ -1338,3 +1338,73 @@ test("activity shows each server's synced website log with type, website, result
   assert.equal(ssl.querySelector('.filter-chip[aria-current="true"]').textContent, "SSL");
   assert.equal(await activity.cursor(server), 5);
 });
+
+test("sign-in asks for the code on a second page once per browser, and a server can vouch for a password reset", async (t) => {
+  const redeemed = [];
+  const registryViews = await import("./views.mjs");
+  const fixture = await start({ requireRecentAuth: true, views: registryViews, redeemPasswordReset: async (origin, username, code) => { redeemed.push({ origin, username, code }); return code === "c".repeat(64); } });
+  t.after(() => new Promise((resolve) => fixture.server.close(resolve)));
+  const password = "correct horse battery staple";
+  const cookieOf = (response, name) => response.headers.getSetCookie().map((item) => item.split(";", 1)[0]).find((item) => item.startsWith(`${name}=`));
+  let response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password }) });
+  let cookie = cookieOf(response, "__Host-registry_session");
+  const post = async (path, values) => request(fixture.base, path, { method: "POST", headers: { cookie, origin: "https://panelavo.cloud", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...values }) });
+  let csrf = (await (await request(fixture.base, "/servers", { headers: { cookie } })).text()).match(/name="csrf" value="([^"]+)"/)[1];
+  await post("/account/mfa", { operation: "start", currentPassword: password });
+  const secret = (await (await request(fixture.base, "/account?mfa=setup", { headers: { cookie } })).text()).match(/<code>([A-Z2-7]+)<\/code>/)[1];
+  response = await post("/account/mfa", { operation: "confirm", currentPassword: password, mfaCode: totp(secret) });
+  assert.equal(response.status, 200);
+
+  // The sign-in page asks only for the password; the code comes on its own page.
+  const loginPage = await (await request(fixture.base, "/login")).text();
+  assert.doesNotMatch(loginPage, /mfaCode/);
+  assert.match(loginPage, /href="\/forgot-password"/);
+  response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password, next: "/servers" }) });
+  assert.equal(response.headers.get("location"), "/login/verify?next=%2Fservers");
+  assert.equal(cookieOf(response, "__Host-registry_session"), undefined, "no session before the second step");
+  const step = cookieOf(response, "__Host-registry_signin");
+  let html = await (await request(fixture.base, "/login/verify?next=%2Fservers", { headers: { cookie: step } })).text();
+  assert.match(html, /Trust this browser/);
+  response = await request(fixture.base, "/login/verify", { method: "POST", headers: { ...form({}).headers, cookie: step }, body: new URLSearchParams({ next: "/servers", mfaCode: "000000" === totp(secret) ? "111111" : "000000", remember: "1" }) });
+  assert.equal(response.status, 401);
+  response = await request(fixture.base, "/login/verify", { method: "POST", headers: { ...form({}).headers, cookie: step }, body: new URLSearchParams({ next: "/servers", mfaCode: totp(secret), remember: "1" }) });
+  assert.equal(response.headers.get("location"), "/servers");
+  cookie = cookieOf(response, "__Host-registry_session");
+  const trusted = cookieOf(response, "__Host-registry_trusted");
+  assert.ok(trusted);
+  response = await request(fixture.base, "/login/verify", { headers: { cookie: "__Host-registry_signin=forged.value" } });
+  assert.match(response.headers.get("location"), /^\/login\?next=.*expired=1$/);
+
+  // Adding a server needs no further code in a session that passed the second step.
+  csrf = (await (await request(fixture.base, "/servers", { headers: { cookie } })).text()).match(/name="csrf" value="([^"]+)"/)[1];
+  response = await post("/servers/connect", { origin: "https://panel.example.com/" });
+  assert.doesNotMatch(String(response.headers.get("location")), /^\/(confirm|account)/);
+
+  // The trusted browser signs in with the password alone; another browser does not.
+  response = await request(fixture.base, "/login", { method: "POST", headers: { ...form({}).headers, cookie: trusted }, body: new URLSearchParams({ username: "owner", password, next: "/servers" }) });
+  assert.equal(response.headers.get("location"), "/servers");
+  assert.ok(cookieOf(response, "__Host-registry_session"));
+  response = await request(fixture.base, "/login", { method: "POST", ...form({ username: "owner", password }) });
+  assert.match(response.headers.get("location"), /^\/login\/verify/);
+
+  // Password reset: the link is checked only by a server connected to that account.
+  const owner = fixture.store.snapshot().accounts[0];
+  await fixture.store.mutate((state) => { state.connections.push({ id: "723e4567-e89b-42d3-a456-426614174000", accountId: owner.id, origin: "https://panel.example.net", status: "active", installationId: "823e4567-e89b-42d3-a456-426614174000" }); });
+  const link = `server=${encodeURIComponent("https://panel.example.net")}&user=owner&code=${"c".repeat(64)}`;
+  html = await (await request(fixture.base, `/reset-password?${link}`)).text();
+  assert.match(html, /panel\.example\.net/);
+  assert.equal(redeemed.length, 0, "opening the link uses nothing");
+  const reset = (values) => request(fixture.base, "/reset-password", { method: "POST", ...form({ server: "https://panel.example.net", user: "owner", code: "c".repeat(64), password: "a brand new password", passwordAgain: "a brand new password", ...values }) });
+  response = await reset({ server: "https://elsewhere.example" });
+  assert.equal(response.status, 400);
+  assert.equal(redeemed.length, 0, "a server not connected to the account is never asked");
+  response = await reset({ code: "d".repeat(64) });
+  assert.equal(response.status, 400);
+  response = await reset({});
+  assert.equal(response.headers.get("location"), "/login?reset=1");
+  assert.deepEqual(redeemed.at(-1), { origin: "https://panel.example.net", username: "owner", code: "c".repeat(64) });
+  response = await request(fixture.base, "/servers", { headers: { cookie } });
+  assert.notEqual(response.status, 200, "old sessions end");
+  response = await request(fixture.base, "/login", { method: "POST", headers: { ...form({}).headers, cookie: trusted }, body: new URLSearchParams({ username: "owner", password: "a brand new password" }) });
+  assert.match(response.headers.get("location"), /^\/login\/verify/, "after a reset every browser gives a code once more");
+});
