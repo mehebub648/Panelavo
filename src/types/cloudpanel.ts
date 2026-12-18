@@ -394,6 +394,10 @@ export interface ResourceHistoryPoint {
   steal?: number;
   /** Hourly points only: the highest one-minute steal in the hour (v0.1.340+). */
   stealMax?: number;
+  /** Load averages from /proc/loadavg; missing on points sampled before v0.1.380. */
+  load1?: number;
+  load5?: number;
+  load15?: number;
 }
 
 export type UpdateProfileInput =

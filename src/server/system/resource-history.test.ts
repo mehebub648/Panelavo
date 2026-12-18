@@ -7,6 +7,7 @@ import {
   ensureResourceSampler,
   getResourceHistory,
   parseCpuLine,
+  parseLoadavg,
   rollUpHours,
 } from "./resource-history";
 
@@ -18,6 +19,11 @@ describe("CPU steal", () => {
   it("reads steal from the aggregate line", () => {
     expect(parseCpuLine(stat(8000, 400))).toEqual({ total: 10000, idle: 8100, steal: 400 });
     expect(parseCpuLine("intr 1\n")).toBeNull();
+  });
+
+  it("reads the load averages", () => {
+    expect(parseLoadavg("0.08 0.24 0.31 1/250 12345\n")).toEqual({ load1: 0.08, load5: 0.24, load15: 0.31 });
+    expect(parseLoadavg("")).toBeNull();
   });
 
   it("turns two readings into busy and steal percentages", () => {
@@ -89,6 +95,11 @@ describe("hourly resource history", () => {
   it("averages steal over the points that have it", () => {
     const points = [{ ...minute(0, 1, 10) }, { ...minute(0, 2, 10), steal: 4 }, { ...minute(0, 3, 10), steal: 8 }];
     expect(rollUpHours(points, [], START + HOUR)).toEqual([{ t: START, cpu: 10, mem: 50, disk: 40, steal: 6, stealMax: 8 }]);
+  });
+
+  it("averages load over the points that have it", () => {
+    const points = [{ ...minute(0, 1, 10) }, { ...minute(0, 2, 10), load1: 1, load5: 0.5, load15: 0.25 }, { ...minute(0, 3, 10), load1: 2, load5: 1, load15: 0.5 }];
+    expect(rollUpHours(points, [], START + HOUR)).toEqual([{ t: START, cpu: 10, mem: 50, disk: 40, load1: 1.5, load5: 0.75, load15: 0.38 }]);
   });
 
   it("keeps 30 days of hours", () => {

@@ -144,20 +144,40 @@ function siteNote(entry: ResourceWebsite, rest: string) {
 
 // Lightweight SVG area chart over the sampled history (values are 0–100%).
 // `overlay` draws a second, dashed series (CPU steal) over the points that have it.
+// With `onSelect` the chart is interactive: hovering or the arrow keys show the
+// value under the cursor, and a click or Enter picks that point.
 function HistoryChart({
   points,
   accessor,
   overlay,
   height = 120,
   showAxis = true,
+  valueLabel = "Usage",
+  overlayLabel = "Steal",
+  hourly = false,
+  selected,
+  onSelect,
 }: {
   points: ResourceHistoryPoint[];
   accessor: (point: ResourceHistoryPoint) => number;
   overlay?: (point: ResourceHistoryPoint) => number | undefined;
   height?: number;
   showAxis?: boolean;
+  valueLabel?: string;
+  overlayLabel?: string;
+  /** Points are hourly averages: label times as hours. */
+  hourly?: boolean;
+  /** Time of the picked point, marked on the chart. */
+  selected?: number;
+  onSelect?: (point: ResourceHistoryPoint) => void;
 }) {
-  if (points.length < 2)
+  const [cursor, setCursor] = useState<number | null>(null);
+  const plot = useRef<HTMLDivElement>(null);
+  const count = points.length;
+  useEffect(() => {
+    setCursor((index) => (index === null ? null : Math.min(index, count - 1)));
+  }, [count]);
+  if (count < 2)
     return (
       <div className="grid h-24 place-items-center rounded-xl border border-dashed border-slate-200 text-xs text-slate-400">
         Collecting history — check back later.
@@ -165,13 +185,12 @@ function HistoryChart({
     );
   const width = 600;
   const first = points[0].t;
-  const span = Math.max(1, points[points.length - 1].t - first);
+  const span = Math.max(1, points[count - 1].t - first);
   // Hourly history spans days: label it by date.
   const byDate = span > 36 * 3_600_000;
-  const coords = points.map((point) => ({
-    x: ((point.t - first) / span) * width,
-    y: height - (Math.max(0, Math.min(100, accessor(point))) / 100) * height,
-  }));
+  const xOf = (t: number) => ((t - first) / span) * width;
+  const yOf = (value: number) => height - (Math.max(0, Math.min(100, value)) / 100) * height;
+  const coords = points.map((point) => ({ x: xOf(point.t), y: yOf(accessor(point)) }));
   const line = coords
     .map((c, i) => `${i ? "L" : "M"}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
     .join(" ");
@@ -181,9 +200,7 @@ function HistoryChart({
         .flatMap((point) => {
           const value = overlay(point);
           if (value === undefined) return [];
-          const x = ((point.t - first) / span) * width;
-          const y = height - (Math.max(0, Math.min(100, value)) / 100) * height;
-          return [`${x.toFixed(1)},${y.toFixed(1)}`];
+          return [`${xOf(point.t).toFixed(1)},${yOf(value).toFixed(1)}`];
         })
         .map((c, i) => `${i ? "L" : "M"}${c}`)
         .join(" ")
@@ -198,57 +215,220 @@ function HistoryChart({
           hour: "2-digit",
           minute: "2-digit",
         });
-  return (
-    <div>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="h-28 w-full sm:h-32"
-        preserveAspectRatio="none"
-        role="img"
-        aria-label="Usage history chart"
-      >
-        {[25, 50, 75].map((percent) => (
-          <line
-            key={percent}
-            x1="0"
-            x2={width}
-            y1={height - (percent / 100) * height}
-            y2={height - (percent / 100) * height}
-            stroke="#e2e8f0"
-            strokeWidth="1"
-            strokeDasharray="4 4"
-          />
-        ))}
-        <path d={area} fill="currentColor" className="text-panel-500/15" />
+  const interactive = Boolean(onSelect);
+  const selectedIndex =
+    selected === undefined ? -1 : points.findIndex((point) => point.t === selected);
+  // The point nearest to a horizontal position (0–1) in the plot.
+  const nearest = (ratio: number) => {
+    const t = first + Math.max(0, Math.min(1, ratio)) * span;
+    let low = 0;
+    let high = count - 1;
+    while (high - low > 1) {
+      const middle = (low + high) >> 1;
+      if (points[middle].t < t) low = middle;
+      else high = middle;
+    }
+    return t - points[low].t <= points[high].t - t ? low : high;
+  };
+  const fromPointer = (clientX: number) => {
+    const box = plot.current?.getBoundingClientRect();
+    if (!box || box.width <= 0) return null;
+    return nearest((clientX - box.left) / box.width);
+  };
+  const active = cursor === null ? null : points[cursor];
+  const describe = (point: ResourceHistoryPoint) => {
+    const steal = overlay?.(point);
+    return [
+      historyTime(point.t, hourly),
+      `${valueLabel} ${accessor(point)}%`,
+      steal === undefined ? "" : `${overlayLabel} ${steal}%`,
+    ]
+      .filter(Boolean)
+      .join(", ");
+  };
+  const marker = (index: number, tone: "cursor" | "selected") => {
+    const point = points[index];
+    const left = `${(xOf(point.t) / width) * 100}%`;
+    return (
+      <React.Fragment key={tone}>
+        <span
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute inset-y-0 w-px -translate-x-1/2",
+            tone === "cursor" ? "bg-slate-400/70" : "bg-panel-600",
+          )}
+          style={{ left }}
+        />
+        <span
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow",
+            tone === "cursor" ? "bg-slate-700" : "bg-panel-600",
+          )}
+          style={{ left, top: `${(yOf(accessor(point)) / height) * 100}%` }}
+        />
+      </React.Fragment>
+    );
+  };
+  const tooltipSide = active
+    ? xOf(active.t) / width < 0.25
+      ? "left"
+      : xOf(active.t) / width > 0.75
+        ? "right"
+        : "center"
+    : "center";
+  const svg = (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="block h-28 w-full sm:h-32"
+      preserveAspectRatio="none"
+      role={interactive ? undefined : "img"}
+      aria-label={interactive ? undefined : "Usage history chart"}
+      aria-hidden={interactive || undefined}
+    >
+      {[25, 50, 75].map((percent) => (
+        <line
+          key={percent}
+          x1="0"
+          x2={width}
+          y1={height - (percent / 100) * height}
+          y2={height - (percent / 100) * height}
+          stroke="#e2e8f0"
+          strokeWidth="1"
+          strokeDasharray="4 4"
+        />
+      ))}
+      <path d={area} fill="currentColor" className="text-panel-500/15" />
+      <path
+        d={line}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        vectorEffect="non-scaling-stroke"
+        className="text-panel-600"
+      />
+      {overlayLine && (
         <path
-          d={line}
+          d={overlayLine}
           fill="none"
           stroke="currentColor"
-          strokeWidth="2"
-          className="text-panel-600"
-        />
-        {overlayLine && (
-          <path
-            d={overlayLine}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeDasharray="5 3"
-            className="text-amber-500"
-          >
-            <title>CPU steal</title>
-          </path>
-        )}
-      </svg>
+          strokeWidth="1.5"
+          strokeDasharray="5 3"
+          vectorEffect="non-scaling-stroke"
+          className="text-amber-500"
+        >
+          <title>CPU steal</title>
+        </path>
+      )}
+    </svg>
+  );
+  return (
+    <div>
+      {interactive ? (
+        <div
+          ref={plot}
+          role="slider"
+          tabIndex={0}
+          aria-label="History chart: arrow keys move through time, Enter opens a snapshot"
+          aria-valuemin={0}
+          aria-valuemax={count - 1}
+          aria-valuenow={cursor ?? (selectedIndex >= 0 ? selectedIndex : count - 1)}
+          aria-valuetext={describe(
+            points[cursor ?? (selectedIndex >= 0 ? selectedIndex : count - 1)],
+          )}
+          className="relative cursor-crosshair touch-pan-y rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel-500 focus-visible:ring-offset-2"
+          onPointerMove={(event) => setCursor(fromPointer(event.clientX))}
+          onPointerLeave={(event) => {
+            if (event.pointerType === "mouse") setCursor(null);
+          }}
+          onClick={(event) => {
+            const index = fromPointer(event.clientX);
+            if (index === null) return;
+            setCursor(index);
+            onSelect?.(points[index]);
+          }}
+          onFocus={() =>
+            setCursor((index) => index ?? (selectedIndex >= 0 ? selectedIndex : count - 1))
+          }
+          onBlur={() => setCursor(null)}
+          onKeyDown={(event) => {
+            const current = cursor ?? (selectedIndex >= 0 ? selectedIndex : count - 1);
+            const step = event.shiftKey || event.key.startsWith("Page") ? 10 : 1;
+            const moves: Record<string, number> = {
+              ArrowLeft: current - step,
+              ArrowDown: current - step,
+              PageDown: current - step,
+              ArrowRight: current + step,
+              ArrowUp: current + step,
+              PageUp: current + step,
+              Home: 0,
+              End: count - 1,
+            };
+            if (event.key in moves) {
+              event.preventDefault();
+              setCursor(Math.max(0, Math.min(count - 1, moves[event.key])));
+            } else if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              setCursor(current);
+              onSelect?.(points[current]);
+            }
+          }}
+        >
+          {svg}
+          {selectedIndex >= 0 && marker(selectedIndex, "selected")}
+          {cursor !== null && cursor !== selectedIndex && marker(cursor, "cursor")}
+          {active && (
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute bottom-full z-10 mb-2 whitespace-nowrap rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] leading-4 text-white shadow-lg"
+              style={{
+                left: `${(xOf(active.t) / width) * 100}%`,
+                transform: {
+                  left: "translateX(-8px)",
+                  center: "translateX(-50%)",
+                  right: "translateX(calc(-100% + 8px))",
+                }[tooltipSide],
+              }}
+            >
+              <p className="font-semibold">{historyTime(active.t, hourly)}</p>
+              <p>
+                {valueLabel} {accessor(active)}%
+                {overlay?.(active) !== undefined && (
+                  <span className="text-amber-300">
+                    {" "}
+                    · {overlayLabel} {overlay(active)}%
+                  </span>
+                )}
+              </p>
+            </div>
+          )}
+        </div>
+      ) : (
+        svg
+      )}
       {showAxis && (
         <div className="mt-1 flex justify-between text-[10px] text-slate-400">
           <span>{label(points[0].t)}</span>
-          <span>{label(points[Math.floor(points.length / 2)].t)}</span>
-          <span>{label(points[points.length - 1].t)}</span>
+          <span>{label(points[Math.floor(count / 2)].t)}</span>
+          <span>{label(points[count - 1].t)}</span>
         </div>
       )}
     </div>
   );
+}
+
+/** A history point's time; hourly points name their hour. */
+function historyTime(t: number, hourly: boolean) {
+  const date = new Date(t);
+  const time = date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return hourly
+    ? `${time}–${new Date(t + 3_600_000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
+    : time;
 }
 
 function StatCard({
@@ -317,6 +497,132 @@ const POLL_MS = 60_000;
 const MAX_MINUTE_POINTS = 1_440;
 const MAX_HOURLY_POINTS = 720;
 
+// History ranges: the minute samples cover 24 hours, the hourly averages 30
+// days (`resource-history.ts`), so no range reaches past what is stored.
+type Timeframe = "1h" | "6h" | "24h" | "7d" | "30d";
+const TIMEFRAMES: {
+  value: Timeframe;
+  button: string;
+  heading: string;
+  history: string;
+  ms: number;
+  hourly: boolean;
+}[] = [
+  { value: "1h", button: "1 hour", heading: "Last hour", history: "1 hour", ms: 3_600_000, hourly: false },
+  { value: "6h", button: "6 hours", heading: "Last 6 hours", history: "6 hours", ms: 6 * 3_600_000, hourly: false },
+  { value: "24h", button: "24 hours", heading: "Last 24 hours", history: "24 hours", ms: 24 * 3_600_000, hourly: false },
+  { value: "7d", button: "7 days", heading: "Last 7 days", history: "7 days, hourly averages", ms: 7 * 86_400_000, hourly: true },
+  { value: "30d", button: "30 days", heading: "Last 30 days", history: "30 days, hourly averages", ms: 30 * 86_400_000, hourly: true },
+];
+
+function TimeframePicker({
+  value,
+  onChange,
+}: {
+  value: Timeframe;
+  onChange: (value: Timeframe) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="History range"
+      className="flex flex-wrap rounded-lg bg-slate-100 p-0.5 text-xs font-semibold"
+    >
+      {TIMEFRAMES.map((entry) => (
+        <button
+          key={entry.value}
+          type="button"
+          aria-pressed={value === entry.value}
+          onClick={() => onChange(entry.value)}
+          className={
+            value === entry.value
+              ? "rounded-md bg-white px-2 py-1 text-ink shadow-sm sm:px-2.5"
+              : "rounded-md px-2 py-1 text-slate-500 hover:text-ink sm:px-2.5"
+          }
+        >
+          {entry.button}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The values the history kept for one moment, for the chart's snapshot. */
+function HistorySnapshot({
+  point,
+  hourly,
+  onClose,
+}: {
+  point: ResourceHistoryPoint;
+  hourly: boolean;
+  onClose: () => void;
+}) {
+  const facts = [
+    { label: "CPU", value: `${point.cpu}%` },
+    ...(point.steal !== undefined
+      ? [{ label: "Steal", value: `${point.steal}%` }]
+      : []),
+    ...(point.stealMax !== undefined
+      ? [{ label: "Worst minute steal", value: `${point.stealMax}%` }]
+      : []),
+    ...(point.load1 !== undefined
+      ? [
+          { label: "Load 1m", value: String(point.load1) },
+          { label: "Load 5m", value: String(point.load5 ?? "–") },
+          { label: "Load 15m", value: String(point.load15 ?? "–") },
+        ]
+      : []),
+    { label: "Memory", value: `${point.mem}%` },
+    { label: "Disk", value: `${point.disk}%` },
+  ];
+  return (
+    <section
+      aria-label="Snapshot"
+      className="rounded-xl border border-panel-200 bg-panel-50/40 p-4"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h4 className="text-sm font-bold text-slate-700">
+            Snapshot · {historyTime(point.t, hourly)}
+          </h4>
+          <p className="mt-0.5 text-xs text-slate-500">
+            {hourly
+              ? "Averages over this hour, as the history kept them."
+              : "The one-minute sample the history kept for this moment."}
+          </p>
+        </div>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onClose}
+          aria-label="Close snapshot"
+        >
+          <X className="h-4 w-4" />
+        </Button>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {facts.map((fact) => (
+          <div
+            key={fact.label}
+            className="rounded-lg border border-slate-200/70 bg-white/70 p-2.5"
+          >
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+              {fact.label}
+            </p>
+            <p className="mt-0.5 text-sm font-bold text-ink">{fact.value}</p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-3 text-xs text-slate-500">
+        {point.load1 === undefined &&
+          "Load averages were not recorded for this moment; samples keep them from v0.1.380 on. "}
+        Top consumers are measured live and are not kept in the history, so
+        they cannot be shown for this moment.
+      </p>
+    </section>
+  );
+}
+
 function mergePoints(
   points: ResourceHistoryPoint[],
   next: ResourceHistoryPoint[],
@@ -342,8 +648,26 @@ export function ResourcesView({
   const [data, setData] = useState(initialData ?? EMPTY_RESOURCES);
   const [history, setHistory] = useState(initialHistory);
   const [hourly, setHourly] = useState(initialHourly);
-  const [range, setRange] = useState<"day" | "month">("day");
-  const chartPoints = range === "day" ? history : hourly;
+  const [timeframe, setTimeframeState] = useState<Timeframe>("24h");
+  const frame = TIMEFRAMES.find((entry) => entry.value === timeframe)!;
+  const range = frame.hourly ? "month" : "day";
+  const chartPoints = useMemo(() => {
+    const source = frame.hourly ? hourly : history;
+    const newestT = source.at(-1)?.t ?? 0;
+    return source.filter((point) => point.t > newestT - frame.ms);
+  }, [frame, history, hourly]);
+  // When the panel has sampled for less than the range, say from when.
+  const coverageStart =
+    chartPoints.length > 1 &&
+    chartPoints[0].t - (chartPoints.at(-1)!.t - frame.ms) >
+      (frame.hourly ? 2 * 3_600_000 : 5 * 60_000)
+      ? chartPoints[0].t
+      : null;
+  const [snapshot, setSnapshot] = useState<ResourceHistoryPoint | null>(null);
+  const setTimeframe = (value: Timeframe) => {
+    setTimeframeState(value);
+    setSnapshot(null);
+  };
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(initialData !== null);
   const [loadError, setLoadError] = useState("");
@@ -682,6 +1006,8 @@ export function ResourcesView({
   );
 
   const active = detail ? metricConfig[detail] : null;
+  // A snapshot belongs to the dialog it was picked in.
+  useEffect(() => setSnapshot(null), [detail]);
   const latestSample = history.at(-1);
 
   return (
@@ -782,35 +1108,8 @@ export function ResourcesView({
       <section className="rounded-2xl border border-white/60 bg-white/70 p-5 shadow-card backdrop-blur-md sm:p-6">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-3">
-            <h3 className="font-bold">
-              {range === "day" ? "Last 24 hours" : "Last 30 days"}
-            </h3>
-            <div
-              role="group"
-              aria-label="History range"
-              className="flex rounded-lg bg-slate-100 p-0.5 text-xs font-semibold"
-            >
-              {(
-                [
-                  ["day", "24 hours"],
-                  ["month", "30 days"],
-                ] as const
-              ).map(([value, text]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={range === value}
-                  onClick={() => setRange(value)}
-                  className={
-                    range === value
-                      ? "rounded-md bg-white px-2.5 py-1 text-ink shadow-sm"
-                      : "rounded-md px-2.5 py-1 text-slate-500 hover:text-ink"
-                  }
-                >
-                  {text}
-                </button>
-              ))}
-            </div>
+            <h3 className="font-bold">{frame.heading}</h3>
+            <TimeframePicker value={timeframe} onChange={setTimeframe} />
           </div>
           <div className="flex gap-4 text-xs text-slate-500">
             <span>CPU {data.cpu.usedPercent}%</span>
@@ -1157,14 +1456,31 @@ export function ResourcesView({
                   ))}
                 </div>
                 <div>
-                  <h4 className="mb-2 text-sm font-bold text-slate-700">
-                    History ({range === "day" ? "24 hours" : "30 days, hourly averages"})
-                  </h4>
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-sm font-bold text-slate-700">
+                      History ({frame.history})
+                    </h4>
+                    <TimeframePicker value={timeframe} onChange={setTimeframe} />
+                  </div>
                   <HistoryChart
                     points={chartPoints}
                     accessor={active.accessor}
                     overlay={active.overlay}
+                    valueLabel={
+                      detail === "cpu" ? "CPU" : detail === "memory" ? "Memory" : "Disk"
+                    }
+                    hourly={frame.hourly}
+                    selected={snapshot?.t}
+                    onSelect={setSnapshot}
                   />
+                  {chartPoints.length > 1 && (
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Hover or use the arrow keys to read a value; click or
+                      press Enter for a snapshot of that moment.
+                      {coverageStart !== null &&
+                        ` History starts ${historyTime(coverageStart, frame.hourly)}: the panel has not sampled for the whole range yet.`}
+                    </p>
+                  )}
                   {active.overlay && (
                     <p className="mt-1 text-[11px] text-slate-400">
                       <span className="text-amber-600">Dashed line</span>: CPU
@@ -1174,6 +1490,13 @@ export function ResourcesView({
                     </p>
                   )}
                 </div>
+                {snapshot && (
+                  <HistorySnapshot
+                    point={snapshot}
+                    hourly={frame.hourly}
+                    onClose={() => setSnapshot(null)}
+                  />
+                )}
                 {detail === "cpu" && (
                   <div className="rounded-xl border border-slate-200/70 bg-slate-50/60 p-4">
                     <h4 className="text-sm font-bold text-slate-700">

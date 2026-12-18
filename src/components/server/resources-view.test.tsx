@@ -89,6 +89,38 @@ describe("ResourcesView", () => {
     expect(screen.getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("narrows the history to the chosen timeframe and opens a snapshot of a point", () => {
+    const now = 10 * 3_600_000;
+    const minutes = Array.from({ length: 300 }, (_, index) => ({
+      t: now - (299 - index) * 60_000,
+      cpu: index,
+      mem: 40,
+      disk: 30,
+      steal: 1,
+      ...(index === 298 ? { load1: 0.5, load5: 0.4, load15: 0.3 } : {}),
+    }));
+    render(<ResourcesView initialData={resources()} initialHistory={minutes} />);
+    fireEvent.click(screen.getByRole("button", { name: "1 hour" }));
+    expect(screen.getByRole("heading", { name: "Last hour" })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByText("CPU")[0].closest("button")!);
+    const chart = screen.getByRole("slider");
+    // Only the last hour (60 samples) is on the chart.
+    expect(chart).toHaveAttribute("aria-valuemax", "59");
+    fireEvent.focus(chart);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("CPU 299%");
+    fireEvent.keyDown(chart, { key: "ArrowLeft" });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("CPU 298%");
+    fireEvent.keyDown(chart, { key: "Enter" });
+    const snapshot = screen.getByRole("region", { name: "Snapshot" });
+    expect(within(snapshot).getByText("Load 5m").nextSibling).toHaveTextContent("0.4");
+    expect(within(snapshot).getByText(/Top consumers are measured live/)).toBeInTheDocument();
+    fireEvent.keyDown(chart, { key: "End" });
+    fireEvent.keyDown(chart, { key: " " });
+    expect(within(screen.getByRole("region", { name: "Snapshot" })).getByText(/Load averages were not recorded/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close snapshot" }));
+    expect(screen.queryByRole("region", { name: "Snapshot" })).not.toBeInTheDocument();
+  });
+
   it("names websites by added domain and label, and accounts for all CPU", () => {
     const data = resources();
     data.websites[11] = { ...data.websites[11], displayDomain: "shop.example.com", label: "Main shop" };

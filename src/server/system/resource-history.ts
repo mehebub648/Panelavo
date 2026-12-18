@@ -6,7 +6,7 @@ import { evaluateResourceAlerts } from "@/server/monitoring/resource-alerts";
 
 // In-process resource sampler: one point per minute (CPU / memory / disk
 // percentages, plus CPU steal: time the hypervisor gave this VM's vCPUs to
-// other guests), kept for 24 hours and mirrored to disk so history survives
+// other guests, and the load averages), kept for 24 hours and mirrored to disk so history survives
 // panel restarts. Each complete hour is also kept as an average for 30 days,
 // in its own file. Reading /proc and statfs needs no privileges, so this runs
 // inside the Next.js server rather than the root bridge.
@@ -62,12 +62,16 @@ export function rollUpHours(
     const average = (values: number[]) =>
       Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 10) / 10;
     const steal = inHour.flatMap((point) => (point.steal === undefined ? [] : [point.steal]));
+    const loads = inHour.filter((point) => point.load1 !== undefined);
+    const load = (key: "load1" | "load5" | "load15") =>
+      Math.round((loads.reduce((sum, point) => sum + (point[key] ?? 0), 0) / loads.length) * 100) / 100;
     next.push({
       t: hour,
       cpu: average(inHour.map((point) => point.cpu)),
       mem: average(inHour.map((point) => point.mem)),
       disk: average(inHour.map((point) => point.disk)),
       ...(steal.length ? { steal: average(steal), stealMax: Math.max(...steal) } : {}),
+      ...(loads.length ? { load1: load("load1"), load5: load("load5"), load15: load("load15") } : {}),
     });
   }
   return next.length > MAX_HOURLY ? next.slice(-MAX_HOURLY) : next;
@@ -146,6 +150,13 @@ export function cpuPercentages(
   };
 }
 
+/** The 1, 5 and 15 minute load averages from `/proc/loadavg`, or null. */
+export function parseLoadavg(text: string): { load1: number; load5: number; load15: number } | null {
+  const [load1, load5, load15] = text.trim().split(/\s+/).slice(0, 3).map(Number);
+  if (![load1, load5, load15].every((value) => Number.isFinite(value) && value >= 0)) return null;
+  return { load1, load5, load15 };
+}
+
 async function readCpu() {
   try {
     return parseCpuLine(await readFile("/proc/stat", "utf8"));
@@ -164,6 +175,10 @@ async function sample() {
       if (usage.steal !== undefined) point.steal = usage.steal;
     }
     if (cpu) state.lastCpu = cpu;
+    try {
+      const load = parseLoadavg(await readFile("/proc/loadavg", "utf8"));
+      if (load) Object.assign(point, load);
+    } catch {}
     try {
       const meminfo = await readFile("/proc/meminfo", "utf8");
       const total = Number(/^MemTotal:\s+(\d+)/m.exec(meminfo)?.[1] ?? 0);
