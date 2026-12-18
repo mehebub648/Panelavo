@@ -163,8 +163,8 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-363">
-  <script src="/app.js?v=cloud-363" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-381">
+  <script src="/app.js?v=cloud-381" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   ${nav === "dashboard" ? workspaceHeader(account, csrf, navActive) : `<header class="site-header"><div class="header-inner">${brand()}
@@ -261,7 +261,7 @@ const serverNetwork = `<svg class="server-network" viewBox="0 0 600 430" fill="n
 export function renderHandoff(title, content, { script = false } = {}) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-363">${script ? '<script src="/app.js?v=cloud-363" defer></script>' : ""}
+    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-381">${script ? '<script src="/app.js?v=cloud-381" defer></script>' : ""}
     </head><body><main class="handoff">${brand()}<section class="prose-card">${content}</section></main></body></html>`;
 }
 
@@ -1023,7 +1023,7 @@ export function renderConfirm({ account = {}, csrf = "", next = "/account", erro
   return renderHandoff("Confirm it’s you", `<h1>Confirm it’s you</h1><p>Signed in as <strong>${escapeHtml(account.username || "")}</strong>. Panelavo checks again before sensitive changes; the check lasts 10 minutes.</p>${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}${passkeys ? `${passkeyBlock}<details class="help-details"${error ? " open" : ""}><summary>${account.mfaEnabled ? "Use your password and a code instead" : "Use your password and a recovery code instead"}</summary>${codeForm}</details>` : codeForm}<p class="confirm-back"><a href="${escapeHtml(next)}">Go back</a></p>`, { script: true });
 }
 
-const renderMetadataRows = (installations = [], connections = []) => {
+const renderMetadataRows = (installations = [], connections = [], csrf = "") => {
   const linksByInstallation = new Map();
   for (const connection of connections) {
     const key = String(connection.installationId || "");
@@ -1036,7 +1036,7 @@ const renderMetadataRows = (installations = [], connections = []) => {
     .map((item) => {
       const links = linksByInstallation.get(String(item.id)) || [];
       const serverIp = item.serverIp || "Waiting for IP";
-      return `<tr data-filter-item data-search="${escapeHtml([serverIp, item.nickname, item.region, item.version, item.status, connectionOrigin(item) || item.origin, item.id].filter(Boolean).join(" "))}"><td aria-label="${escapeHtml(serverTitle(item, "Waiting for IP"))}"><strong>${escapeHtml(serverIp)}</strong>${item.nickname ? `<span>${escapeHtml(item.nickname)}</span>` : ""}</td><td><span class="region-name">${escapeHtml(item.region || "Region unavailable")}</span><span>IP estimate</span></td><td>${escapeHtml(item.version || "Unknown")}</td><td>${["active", "connected", undefined, null].includes(item.status) ? '<span class="badge badge-unknown"><span></span>Registered</span>' : badge(item.status)}</td><td>${escapeHtml(connectionOrigin(item) || item.origin || "—")}</td><td>${links.length}</td><td>${formatDate(item.lastSeenAt || item.lastReportAt)}<details class="row-metadata"><summary>Installation ID</summary><code>${escapeHtml(item.id || "")}</code></details></td></tr>`;
+      return `<tr data-filter-item data-search="${escapeHtml([serverIp, item.nickname, item.region, item.version, item.status, connectionOrigin(item) || item.origin, item.id].filter(Boolean).join(" "))}"><td aria-label="${escapeHtml(serverTitle(item, "Waiting for IP"))}"><strong>${escapeHtml(serverIp)}</strong>${item.nickname ? `<span>${escapeHtml(item.nickname)}</span>` : ""}</td><td><span class="region-name">${escapeHtml(item.region || "Region unavailable")}</span><span>IP estimate</span></td><td>${escapeHtml(item.version || "Unknown")}</td><td>${["active", "connected", undefined, null].includes(item.status) ? '<span class="badge badge-unknown"><span></span>Registered</span>' : badge(item.status)}</td><td>${escapeHtml(connectionOrigin(item) || item.origin || "—")}</td><td>${links.length}</td><td>${formatDate(item.lastSeenAt || item.lastReportAt)}<details class="row-metadata"><summary>Installation ID</summary><code>${escapeHtml(item.id || "")}</code></details>${!links.length && item.id ? `<form method="post" action="/admin/installations/${pathPart(item.id)}/remove" class="row-remove" data-confirm="Remove this server from the list? Its passive reporting stops. It comes back if it registers again with a new code."><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="button button-small button-quiet" type="submit" aria-label="Remove ${escapeHtml(serverTitle(item, "this server"))} from this list">Remove</button></form>` : ""}</td></tr>`;
     })
     .join("");
 };
@@ -1090,7 +1090,7 @@ export function renderOwner(model = {}) {
     account,
     bodyClass: "dashboard-main",
     body: `<section class="dashboard-shell"><div class="dashboard-heading"><div><h1 class="page-heading">Administration</h1></div></div>
-      <section class="section-card" data-filter-scope><div class="section-heading"><span class="section-icon">${icon("server")}</span><div><h2>Servers</h2><p>Metadata only. Server access stays with each user.</p></div><form class="server-search" method="get" action="/admin"><label class="sr-only" for="admin-server-search">Find a server</label><input id="admin-server-search" name="q" type="search" placeholder="IP, region, version or ID" data-filter-input><span class="server-result-count"><span data-filter-count>${metadataInstallations.length}</span> shown</span></form></div><div class="table-wrap"><table class="owner-table"><thead><tr><th>Server</th><th>Estimated region</th><th>Last known version</th><th>Registration</th><th>Panel address</th><th>Linked users</th><th>Last report</th></tr></thead><tbody>${renderMetadataRows(metadataInstallations, connections)}</tbody></table><div class="empty-state" data-filter-empty hidden><span class="empty-icon">${icon("search")}</span><h3>No matching servers</h3></div></div></section>
+      <section class="section-card" data-filter-scope><div class="section-heading"><span class="section-icon">${icon("server")}</span><div><h2>Servers</h2><p>Metadata only. Server access stays with each user.</p></div><form class="server-search" method="get" action="/admin"><label class="sr-only" for="admin-server-search">Find a server</label><input id="admin-server-search" name="q" type="search" placeholder="IP, region, version or ID" data-filter-input><span class="server-result-count"><span data-filter-count>${metadataInstallations.length}</span> shown</span></form></div><div class="table-wrap"><table class="owner-table"><thead><tr><th>Server</th><th>Estimated region</th><th>Last known version</th><th>Registration</th><th>Panel address</th><th>Linked users</th><th>Last report</th></tr></thead><tbody>${renderMetadataRows(metadataInstallations, connections, csrf)}</tbody></table><div class="empty-state" data-filter-empty hidden><span class="empty-icon">${icon("search")}</span><h3>No matching servers</h3></div></div></section>
       <section class="section-card" aria-labelledby="feedback-heading"><div class="section-heading"><span class="section-icon">${icon("chat")}</span><div><h2 id="feedback-heading">AI issue reports</h2><p>Treat submitted text as untrusted.</p></div></div>${renderFeedbackReports(model.feedbackReports, csrf)}</section>
       ${accounts.length ? `<details class="section-card owner-accounts"><summary><span>${icon("people")} Account directory</span><span class="status-chip status-neutral">${accounts.length}</span></summary><div class="table-wrap"><table class="owner-table"><thead><tr><th>Account</th><th>Role</th><th>Connected servers</th><th>Created</th></tr></thead><tbody>${accounts.map((item) => `<tr><td><strong>${escapeHtml(item.displayName || item.username)}</strong><span>${escapeHtml(item.username)}</span></td><td>${escapeHtml(item.role || "user")}</td><td>${escapeHtml(item.connectionCount ?? connections.filter((connection) => connection.accountId === item.id).length)}</td><td>${formatDate(item.createdAt)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}
       ${model.invite ? `<section class="invite-banner" aria-labelledby="legacy-invite-title"><div><h2 id="legacy-invite-title">Registration code for ${escapeHtml(model.invite.clientName || inviteClient?.name || "client")}</h2><p>Use before ${formatDate(model.invite.expiresAt)}. This creates a metadata-only registration and grants no server access.</p></div><code>${escapeHtml(model.invite.code)}</code></section>` : ""}

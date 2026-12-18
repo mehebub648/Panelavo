@@ -315,8 +315,9 @@ function clientView(state) {
 }
 
 function ownerViewModel(state, account, csrfToken, invite = null) {
-  const connections = state.connections.map(sanitizeConnection).map((connection) => connection.accountId === account.id ? connection : { ...connection, nickname: null });
-  const installations = state.installations.map(sanitizeInstallation);
+  // Servers every account removed, and registrations the owner removed, leave the list.
+  const connections = state.connections.filter((connection) => !connection.removedAt).map(sanitizeConnection).map((connection) => connection.accountId === account.id ? connection : { ...connection, nickname: null });
+  const installations = state.installations.filter((installation) => !installation.removedAt).map(sanitizeInstallation);
   const byInstallationId = new Map(installations.map((installation) => [installation.id, installation]));
   for (const connection of connections) {
     if (!connection.installationId) continue;
@@ -984,6 +985,23 @@ function html(res, content, status = 200) {
 }
 
 async function handleAdmin({ res, url, form, store, secret, views, csrfToken, account }) {
+  // Remove a server no account uses any more from the owner's list. Its passive
+  // registration stops (the server's report token no longer works); events stay.
+  const installationMatch = url.pathname.match(/^\/admin\/installations\/([0-9a-f-]+)\/remove$/i);
+  if (installationMatch && UUID.test(installationMatch[1])) {
+    const id = installationMatch[1].toLowerCase();
+    const result = await store.mutate((state) => {
+      if (state.connections.some((item) => item.installationId === id && !item.removedAt)) return "in_use";
+      const installation = state.installations.find((item) => item.id === id && !item.removedAt);
+      if (!installation) return "not_found";
+      const at = nowIso();
+      Object.assign(installation, { status: "disconnected", tokenHash: null, disconnectedAt: installation.disconnectedAt ?? at, removedAt: at, updatedAt: at });
+      event(state, "installation.removed", { clientId: installation.clientId, installationId: id, byOwner: true });
+      return "ok";
+    });
+    if (result === "ok") return redirect(res, "/admin");
+    return json(res, result === "in_use" ? 409 : 404, { error: result });
+  }
   const reportMatch = url.pathname.match(/^\/admin\/reports\/([0-9a-f-]+)$/i);
   if (reportMatch && UUID.test(reportMatch[1])) {
     if (!["received", "resolved"].includes(form.status)) return json(res, 400, { error: "invalid_request" });
@@ -1085,7 +1103,9 @@ async function handlePublicApi({ req, res, url, store, secret, lookupRegion, req
         return "ok";
       }
       if (new Date(invite.expiresAt).getTime() < Date.now()) return "invalid";
-      if (state.installations.some((item) => item.id === id)) return "conflict";
+      if (state.installations.some((item) => item.id === id && !item.removedAt)) return "conflict";
+      // A registration the owner removed comes back with a new code.
+      state.installations = state.installations.filter((item) => item.id !== id);
       const at = nowIso();
       const metadata = publicServerMetadata(data.serverIp, requestIp, lookupRegion);
       state.installations.push({ id, clientId: invite.clientId, version: data.version, tokenHash: reportHash, status: "active", registeredAt: at, lastReportAt: at, disconnectedAt: null, updatedAt: at, serverIp: metadata?.serverIp ?? null, region: metadata?.region ?? null });

@@ -2757,6 +2757,10 @@ html:has(#mobile-menu[open]) { overflow: hidden; }
   flex-wrap: wrap;
 }
 
+.row-remove {
+  margin-top: 8px;
+}
+
 .privacy-card {
   margin-top: 24px;
 }

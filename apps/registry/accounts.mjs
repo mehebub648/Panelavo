@@ -81,5 +81,6 @@ export function sanitizeInstallation(installation) {
     registeredAt: installation.registeredAt,
     lastSeenAt: installation.lastReportAt ?? null,
     disconnectedAt: installation.disconnectedAt ?? null,
+    removedAt: installation.removedAt ?? null,
   };
 }

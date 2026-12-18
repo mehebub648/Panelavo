@@ -117,6 +117,43 @@ test("native feedback requires an active installation token and is visible only 
   assert.equal((await send({ ...report, title: "A new report" })).status, 409);
 });
 
+test("the owner's server list hides removed servers and removes a gone registration", async (t) => {
+  const fx = await start();
+  t.after(() => new Promise((resolve) => fx.server.close(resolve)));
+  const gone = "323e4567-e89b-42d3-a456-426614174000", used = "423e4567-e89b-42d3-a456-426614174000", onlyRemoved = "523e4567-e89b-42d3-a456-426614174000";
+  const member = "623e4567-e89b-42d3-a456-426614174000", token = "c".repeat(64);
+  const tokenHash = createHmac("sha256", "a-test-secret-that-is-at-least-32-characters").update(`report:${token}`).digest("hex");
+  await fx.store.mutate((state) => {
+    state.accounts.push({ id: member, username: "member", passwordHash: fx.passwordHash, role: "member", sessionVersion: 0 });
+    state.installations.push({ id: gone, tokenHash, status: "active", serverIp: "8.8.8.8", disconnectedAt: null });
+    state.installations.push({ id: used, tokenHash: null, status: "active", serverIp: "1.1.1.1", disconnectedAt: null });
+    state.connections.push({ id: "723e4567-e89b-42d3-a456-426614174000", accountId: member, installationId: gone, origin: "https://panel.gone.example", status: "disconnected", removedAt: "2026-12-18T00:00:00.000Z" });
+    state.connections.push({ id: "823e4567-e89b-42d3-a456-426614174000", accountId: member, installationId: used, origin: "https://panel.used.example", status: "active" });
+    state.connections.push({ id: "923e4567-e89b-42d3-a456-426614174000", accountId: member, installationId: onlyRemoved, origin: "https://panel.old.example", serverIp: "9.9.9.9", status: "disconnected", removedAt: "2026-12-18T00:00:00.000Z" });
+  });
+  let response = await request(fx.base, "/login", { method: "POST", ...form({ username: "owner", password: "correct horse battery staple" }) });
+  const cookie = response.headers.get("set-cookie").split(";", 1)[0];
+  const load = async () => (await request(fx.base, "/admin", { headers: { cookie } })).json();
+  let model = await load();
+  assert.deepEqual(model.installations.map((item) => item.id).sort(), [gone, used], "a server only removed connections point to is gone");
+  assert.equal(model.connections.length, 1);
+  const html = renderOwner(model);
+  assert.match(html, new RegExp(`action="/admin/installations/${gone}/remove"`));
+  assert.doesNotMatch(html, new RegExp(`/admin/installations/${used}/remove`), "no Remove while an account uses it");
+  const remove = (id, csrf = model.csrf) => { const options = form({ csrf }); return request(fx.base, `/admin/installations/${id}/remove`, { method: "POST", ...options, headers: { ...options.headers, cookie } }); };
+  assert.equal((await remove(gone, "x".repeat(64))).status, 403);
+  assert.equal((await remove(used)).status, 409);
+  assert.equal((await remove(gone)).status, 303);
+  const record = fx.store.snapshot().installations.find((item) => item.id === gone);
+  assert.ok(record.removedAt);
+  assert.equal(record.tokenHash, null, "its passive reporting stops");
+  model = await load();
+  assert.deepEqual(model.installations.map((item) => item.id), [used]);
+  assert.equal((await remove(gone)).status, 404);
+  const report = await request(fx.base, `/api/v1/installations/${gone}/feedback`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ category: "bug", title: "t", description: "d", version: "0.1.0" }) });
+  assert.equal(report.status, 401);
+});
+
 test("browser form policy preserves same-origin sign-in while opaque and foreign requests stay blocked", async (t) => {
   const fixture = await start({ views: { ...views, renderLogin } });
   t.after(() => new Promise((resolve) => fixture.server.close(resolve)));
