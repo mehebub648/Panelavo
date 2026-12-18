@@ -123,8 +123,8 @@ function workspaceHeader(account, csrf, active) {
     <div class="workspace-brand">${brand()}<button type="button" class="menu-toggle" aria-controls="mobile-menu" aria-expanded="false" hidden>${icon("logs")} Menu</button></div>
     <nav class="workspace-nav" aria-label="Main navigation">
       ${links.map(([key, label, glyph]) => `<a class="nav-link" href="/${key}"${active === key ? ' aria-current="page"' : ""}>${icon(glyph)}${label}</a>`).join("")}
-      <div class="nav-account"><span class="avatar">${escapeHtml(name.slice(0, 1))}</span><div><strong>${escapeHtml(name)}</strong><small>${account?.role === "owner" ? "Cloud owner" : "Member"}</small></div></div>
-      <form method="post" action="/logout"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="link-button" type="submit">${icon("logout")} Sign out</button></form>
+      <div class="workspace-user"><div class="nav-account"><span class="avatar">${escapeHtml(name.slice(0, 1))}</span><div><strong>${escapeHtml(name)}</strong><small>${account?.role === "owner" ? "Cloud owner" : "Member"}</small></div></div>
+      <form method="post" action="/logout"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="link-button" type="submit">${icon("logout")} Sign out</button></form></div>
     </nav>
   </header>
   <dialog id="mobile-menu" aria-label="Navigation"><form method="dialog"><button class="menu-toggle" autofocus>${icon("close")} Close menu</button></form></dialog>`;
@@ -146,7 +146,7 @@ const layout = ({
   <title>${escapeHtml(title)} · Panelavo Cloud</title>
   <meta name="description" content="${escapeHtml(description)}">
   <meta name="application-name" content="Panelavo Cloud">
-  <meta name="theme-color" content="${nav === "dashboard" ? "#17689f" : "#fafaf7"}">
+  <meta name="theme-color" content="#fafaf7">
   ${nav === "dashboard" || ["Sign in", "Create account", "Review server access", "Approve app access"].includes(title) ? '<meta name="robots" content="noindex,nofollow">' : ""}
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Panelavo Cloud">
@@ -164,8 +164,8 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-387">
-  <script src="/app.js?v=cloud-387" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-388">
+  <script src="/app.js?v=cloud-388" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   ${nav === "dashboard" ? workspaceHeader(account, csrf, navActive) : `<header class="site-header"><div class="header-inner">${brand()}
@@ -202,8 +202,8 @@ const homeFaq = [
 export function renderHandoff(title, content, { script = false } = {}) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-387">${script ? '<script src="/app.js?v=cloud-387" defer></script>' : ""}
-    </head><body><main class="handoff">${brand()}<section class="prose-card">${content}</section></main></body></html>`;
+    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-388">${script ? '<script src="/app.js?v=cloud-388" defer></script>' : ""}
+    </head><body class="handoff-page"><main class="handoff">${brand()}<section class="prose-card">${content}</section></main></body></html>`;
 }
 
 const apps = () => connectApps(`${cloudOrigin}/mcp`).map(({ id, name }) =>
@@ -892,13 +892,37 @@ const renderConnectionCard = (connection, csrf) => {
   const reconnectRequired = connection.status === "reauthorize";
   const serverIp = connection.serverIp || "Waiting for server IP";
   const searchText = [serverIp, connection.nickname, connection.region, origin, connection.version, remoteUser.username, remoteUser.panelRole].filter(Boolean).join(" ");
-  const primaryAction = disconnected || reconnectRequired
-    ? renderReconnect(connection, csrf)
-    : `${manager ? `<a class="button button-small" href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open in panel ${icon("external")}</a>` : ""}<a class="button button-small button-quiet" href="/servers/${id}">Overview</a>`;
-  return `<article class="server-card" data-filter-item data-search="${escapeHtml(searchText)}"><div class="server-card-head"><div class="server-identity" aria-label="${escapeHtml(serverTitle(connection, "Waiting for server IP"))}"><div><div class="server-name-row"><h2><a href="/servers/${id}" aria-label="Overview of ${escapeHtml(serverTitle(connection))}">${escapeHtml(serverTitle(connection, serverIp))}</a></h2>${connection.nickname ? `<span class="server-label">${escapeHtml(serverIp)}</span>` : ""}${connectionBadge(connection)}</div>
-    <dl class="server-summary"><div><dt>Region</dt><dd title="Estimated from the server IP">${escapeHtml(connection.region || "Region unavailable")}</dd></div><div><dt>Version</dt><dd>${versionText(connection)}</dd></div><div><dt>Uptime, 30 days</dt><dd>${uptimeText(connection)}</dd></div><div><dt>Local account</dt><dd>${escapeHtml(remoteUser.username || "Unknown")}${remoteUser.panelRole ? ` (${escapeHtml(remoteUser.panelRole)})` : ""}</dd></div></dl></div></div><div class="server-actions">${primaryAction}</div></div>
-    ${serverDown(connection) ? `<p class="disconnected-note">Last contact: ${formatDate(connection.lastCheckedAt)}.</p>` : ""}
-    <details class="disconnect-details"><summary>Details and access ${icon("chevron")}</summary><dl class="server-facts server-facts-secondary"><div><dt>Panel address</dt><dd>${escapeHtml(origin || "Unavailable")}</dd></div><div><dt>Last checked</dt><dd>${formatDate(connection.stateCheckedAt || connection.lastCheckedAt)}</dd></div><div><dt>Installation ID</dt><dd><code>${escapeHtml(connection.installationId || "Unavailable")}</code></dd></div></dl><div class="server-actions">${connection.serverIp ? `<button class="button button-small button-quiet" type="button" data-copy="${escapeHtml(serverIp)}" aria-label="Copy server IP"><span data-copy-label>Copy IP</span> ${icon("copy")}</button>` : ""}${!disconnected ? `<a class="button button-small button-quiet" href="/servers/${id}">Cloud SSH &amp; history</a>` : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in ${icon("external")}</a>` : ""}</div>${!disconnected ? `<form method="post" action="/servers/${id}/disconnect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><p>Disconnects this server from your account, asks it to revoke access and removes it from your lists. Its history stays, and connecting it again brings it back. Other people’s connections are unaffected.</p><button class="button button-danger button-small" type="submit">Remove server</button></form>` : `<form method="post" action="/servers/${id}/delete"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><p>Removes this server from your lists. Its history stays, and connecting it again brings it back.</p><button class="button button-danger button-small" type="submit">Remove server</button></form>`}</details>
+  const title = serverTitle(connection, serverIp);
+  const panelLink = manager && !disconnected && !reconnectRequired
+    ? `<a class="button button-small button-quiet" href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open in panel ${icon("external")}</a>` : "";
+  const copyIp = connection.serverIp ? `<button type="button" class="copy-ip" data-copy="${escapeHtml(serverIp)}" aria-label="Copy server IP" title="Copy server IP">${icon("copy")}${connection.nickname ? "" : " Copy IP"}</button>
+    <span class="copy-result" data-copy-status role="status"></span>` : "";
+  return `<article class="server-card connection" data-filter-item data-search="${escapeHtml(searchText)}">
+    <div class="server-card-head">
+      <div class="server-identity">
+        <svg class="rack" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 13 24 3l21 10v22L24 45 3 35Z" fill="white"/>
+          <path d="M24 23 45 13v22L24 45Z" fill="var(--panel-100)"/>
+          <path d="m3 13 21 10 21-10M3 24l21 10 21-10M24 23v22M8 21l8 4M8 32l8 4"/>
+          <path d="M31 23v4m4-6v4m4-6v4m-8 11v4m4-6v4m4-6v4"/>
+        </svg>
+        <div><div class="server-name-row"><h2><a href="/servers/${id}" aria-label="Overview of ${escapeHtml(title)}">${escapeHtml(title)}</a></h2></div>
+          <div class="ip-line" data-copy-root>${connection.nickname ? `<span class="server-label">${escapeHtml(serverIp)}</span>` : ""}${copyIp}</div>
+        </div>
+        ${connectionBadge(connection)}
+      </div>
+      <dl class="server-summary">
+        <div><dt>Region</dt><dd title="Estimated from the server IP">${escapeHtml(connection.region || "Region unavailable")}</dd></div>
+        <div><dt>Uptime, 30 days</dt><dd>${uptimeText(connection)}</dd></div>
+        <div><dt>Panelavo version</dt><dd>${versionText(connection)}</dd></div>
+        <div><dt>Local account</dt><dd>${escapeHtml(remoteUser.username || "Unknown")}${remoteUser.panelRole ? ` (${escapeHtml(remoteUser.panelRole)})` : ""}</dd></div>
+      </dl>
+      ${serverDown(connection) ? `<p class="disconnected-note">Last contact: ${formatDate(connection.lastCheckedAt)}.</p>` : ""}
+      <div class="server-actions">
+        ${disconnected || reconnectRequired ? renderReconnect(connection, csrf) : `<a class="button button-small" href="/servers/${id}">Overview</a>${panelLink}`}
+      </div>
+    </div>
+    <details class="disconnect-details"><summary>Details and access ${icon("chevron")}</summary><dl class="server-facts server-facts-secondary"><div><dt>Panel address</dt><dd>${escapeHtml(origin || "Unavailable")}</dd></div><div><dt>Last checked</dt><dd>${formatDate(connection.stateCheckedAt || connection.lastCheckedAt)}</dd></div><div><dt>Installation ID</dt><dd><code>${escapeHtml(connection.installationId || "Unavailable")}</code></dd></div></dl><div class="server-actions">${!disconnected ? `<a class="button button-small button-quiet" href="/servers/${id}">Cloud SSH &amp; history</a>` : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in ${icon("external")}</a>` : ""}</div>${!disconnected ? `<form method="post" action="/servers/${id}/disconnect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><p>Disconnects this server from your account, asks it to revoke access and removes it from your lists. Its history stays, and connecting it again brings it back. Other people’s connections are unaffected.</p><button class="button button-danger button-small" type="submit">Remove server</button></form>` : `<form method="post" action="/servers/${id}/delete"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><p>Removes this server from your lists. Its history stays, and connecting it again brings it back.</p><button class="button button-danger button-small" type="submit">Remove server</button></form>`}</details>
   </article>`;
 };
 
@@ -920,7 +944,7 @@ export function renderDashboard(model = {}) {
     bodyClass: "dashboard-main",
     body: `<section class="dashboard-shell"><div class="dashboard-heading"><div><h1 class="page-heading">Your servers</h1></div>${firstRun ? "" : `<details class="connect-server"${model.pendingOrigin || model.add ? " open" : ""}><summary class="button">${icon("plus")} Add server</summary>${connectForm(true)}</details>`}</div>
       ${flash ? `<div class="alert ${flash.type === "error" ? "alert-error" : "alert-success"}" role="status">${escapeHtml(flash.message || flash)}</div>` : ""}
-      ${firstRun ? `<section class="first-server"><h2>Add your first server</h2>${connectForm()}<a href="/setup">Resume setup</a></section>` : `<section data-filter-scope>${connections.length > 3 || model.query ? `<form class="server-search" method="get" action="/servers"><label class="sr-only" for="server-search">Find a server</label><div><input id="server-search" name="q" type="search" value="${escapeHtml(model.query || "")}" placeholder="Find by nickname, IP, region or address" data-filter-input><button class="button button-small button-quiet" type="submit">${icon("search")} Search</button></div><span class="server-result-count"><span data-filter-count>${connections.length}</span> shown</span></form>` : ""}
+      ${firstRun ? `<section class="first-server"><h2>Add your first server</h2><p>Enter the HTTPS address you use to sign in to Panelavo. You’ll approve the connection on that server.</p>${connectForm()}<a href="/setup">Resume setup</a></section>` : `<section data-filter-scope>${connections.length > 3 || model.query ? `<form class="server-search" method="get" action="/servers"><label class="sr-only" for="server-search">Find a server</label><div><input id="server-search" name="q" type="search" value="${escapeHtml(model.query || "")}" placeholder="Find by nickname, IP, region or address" data-filter-input><button class="button button-small button-quiet" type="submit">${icon("search")} Search</button></div><span class="server-result-count"><span data-filter-count>${connections.length}</span> shown</span></form>` : ""}
       <section class="server-grid" aria-live="polite">${connections.map((item) => renderConnectionCard(item, csrf)).join("")}<div class="empty-state" data-filter-empty${connections.length ? " hidden" : ""}><h2>No matching servers</h2><p>Try another nickname, IP, region or panel address.</p>${model.query ? '<a class="button button-small button-quiet" href="/servers">Show all servers</a>' : ""}</div></section></section>`}
     </section>`,
   });
@@ -1021,7 +1045,7 @@ export function renderAccount({
     csrf,
     account,
     bodyClass: "dashboard-main",
-    body: `<section class="page-shell account-page"><div class="dashboard-heading"><div><h1 class="page-heading">Account</h1></div><form method="post" action="/logout"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="button button-quiet" type="submit">${icon("logout")} Sign out</button></form></div>
+    body: `<section class="dashboard-shell account-page"><div class="dashboard-heading"><div><h1 class="page-heading">Account</h1></div></div>
       ${error ? `<div class="alert alert-error" role="alert">${escapeHtml(error)}</div>` : ""}${success ? `<div class="alert alert-success" role="status">${escapeHtml(success)}</div>` : ""}
       ${recoveryCodes.length ? `<section class="section-card"><h2>Save your recovery codes</h2><p>Each code works once. Store them offline; they cannot be shown again.</p><pre>${recoveryCodes.map(escapeHtml).join("\n")}</pre>${next ? `<p><a class="button" href="${escapeHtml(next)}">I saved them, continue</a></p>` : ""}</section>` : ""}
       <section class="section-card" data-recovery hidden><h2>Save your recovery codes</h2><p>Each code works once with your password, if you lose your passkey. They cannot be shown again.</p><pre></pre><p><a class="button" href="${escapeHtml(next || "/account?passkey=added")}">I saved them, continue</a></p></section>

@@ -368,6 +368,7 @@ test("the servers page leads to each overview and starts a new account with the 
 
   const listed = page({ connections: [server] });
   assert.equal(listed.querySelector(`.server-card-head .server-actions a[href="/servers/${id}"]`)?.textContent, "Overview");
+  assert.equal(listed.querySelector(".server-identity [data-copy]").dataset.copy, server.serverIp);
   assert.equal(listed.querySelector("#server-search"), null, "a short list needs no search");
   assert.ok(listed.querySelector('.connect-server input[name="origin"]'));
   assert.ok(page({ connections: [{ ...server, status: "reauthorize" }] }).querySelector(`.server-card-head form[action="/servers/${id}/reconnect"]`));
