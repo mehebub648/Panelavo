@@ -456,6 +456,21 @@ test("branding assets are public, typed, cacheable, and support HEAD", async (t)
   assert.equal((await head.arrayBuffer()).byteLength, 0);
 });
 
+test("public setup and security pages work without signing in and retain assistant links", async (t) => {
+  const fx = await start();
+  t.after(() => new Promise((resolve) => fx.server.close(resolve)));
+  for (const [path, selector] of [
+    ["/docs", 'a[href="/integrations#claude"]'],
+    ["/security", 'a[href="/permissions"]'],
+    ["/integrations", "details#claude"],
+    ["/chatgpt", "details#claude"],
+  ]) {
+    const response = await request(fx.base, path);
+    assert.equal(response.status, 200, path);
+    assert.ok(new JSDOM(await response.text()).window.document.querySelector(selector), path);
+  }
+});
+
 test("shared metadata uses generic previews and keeps private pages out of search", () => {
   const csrf = "a".repeat(64);
   const account = { id: "account", username: "private-user", displayName: "Private User", role: "member" };
@@ -471,7 +486,7 @@ test("shared metadata uses generic previews and keeps private pages out of searc
   assert.equal(publicDocument.querySelector('link[rel="manifest"]')?.getAttribute("href"), "/site.webmanifest?v=343");
   assert.equal(publicDocument.querySelector('meta[property="og:image"]')?.getAttribute("content"), "https://panelavo.cloud/branding/social-preview.png?v=343");
   assert.equal(publicDocument.querySelector('meta[name="twitter:card"]')?.getAttribute("content"), "summary_large_image");
-  assert.equal(publicDocument.querySelector('meta[name="theme-color"]')?.getAttribute("content"), "#080917");
+  assert.equal(publicDocument.querySelector('meta[name="theme-color"]')?.getAttribute("content"), "#fafaf7");
   assert.equal(publicDocument.querySelector('meta[name="robots"]'), null);
   assert.equal(privateDocument.querySelector('meta[name="robots"]')?.getAttribute("content"), "noindex,nofollow");
   assert.equal(privateDocument.querySelector('meta[property="og:title"]')?.getAttribute("content"), "Panelavo Cloud · Your servers. One clear view.");

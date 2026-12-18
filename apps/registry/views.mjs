@@ -101,11 +101,12 @@ const brand = () => `<a class="brand" href="/" aria-label="Panelavo Cloud home">
 
 const publicNav = (active, next) => {
   const query = next ? `?next=${encodeURIComponent(next)}` : "";
-  return `${active === "home" ? '<a class="home-link" href="#how">How it works</a>' : ""}
-    <a href="/chatgpt"${active === "chatgpt" ? ' aria-current="page"' : ""}>AI assistants</a>
-    ${active === "home" ? '<a href="#faq">FAQ</a>' : '<a href="/privacy">Privacy</a>'}
+  return `<a href="/#product">Product</a>
+    <a href="/integrations"${active === "chatgpt" ? ' aria-current="page"' : ""}>Integrations</a>
+    <a href="/security"${active === "security" ? ' aria-current="page"' : ""}>Security</a>
+    <a href="/docs"${active === "docs" ? ' aria-current="page"' : ""}>Docs</a>
     ${active === "login" ? "" : `<a class="nav-keep" href="/login${query}">Sign in</a>`}
-    ${active === "signup" ? "" : `<a class="button button-small${active === "login" ? " nav-keep" : ""}" href="/signup${query}">Create account</a>`}`;
+    ${active === "signup" ? "" : `<a class="button button-small${active === "login" ? " nav-keep" : ""}" href="/signup${query}">Get started</a>`}`;
 };
 
 const destinations = [
@@ -145,7 +146,7 @@ const layout = ({
   <title>${escapeHtml(title)} · Panelavo Cloud</title>
   <meta name="description" content="${escapeHtml(description)}">
   <meta name="application-name" content="Panelavo Cloud">
-  <meta name="theme-color" content="${nav === "dashboard" ? "#17689f" : "#080917"}">
+  <meta name="theme-color" content="${nav === "dashboard" ? "#17689f" : "#fafaf7"}">
   ${nav === "dashboard" || ["Sign in", "Create account", "Review server access", "Approve app access"].includes(title) ? '<meta name="robots" content="noindex,nofollow">' : ""}
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Panelavo Cloud">
@@ -163,26 +164,26 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-386">
-  <script src="/app.js?v=cloud-386" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-387">
+  <script src="/app.js?v=cloud-387" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   ${nav === "dashboard" ? workspaceHeader(account, csrf, navActive) : `<header class="site-header"><div class="header-inner">${brand()}
     <nav class="public-nav" aria-label="Main navigation">${publicNav(navActive, next)}</nav>
   </div></header>`}
   <main id="main" class="${escapeHtml(bodyClass)}">${body}</main>
-  <footer><div class="footer-inner"><span>Panelavo Cloud</span><nav aria-label="Footer"><a href="/chatgpt">AI assistants</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support</a><a href="https://db-ip.com" rel="noreferrer">IP data: DB-IP</a></nav></div></footer>
+  <footer><div class="footer-inner"><span>Panelavo Cloud</span><nav aria-label="Footer"><a href="/integrations">Integrations</a><a href="/docs">Docs</a><a href="/security">Security</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support</a><a href="https://db-ip.com" rel="noreferrer">IP data: DB-IP</a></nav></div></footer>
 </body></html>`;
 
 // One request for each rule, so a visitor sees what Permitted, Ask and Blocked do.
 const homeDemo = [
-  { mode: "allow", rule: "Permitted", request: "Deploy the latest release of shop.example.com.", task: "Deploy a release", glyph: "boxes",
-    reply: "Deployed on Production. The website is healthy.",
-    steps: [["check", "Backup created"], ["check", "New release started"], ["check", "App, proxy and HTTPS respond"]] },
-  { mode: "ask", rule: "Ask", request: "Restore last night’s backup of blog.example.com.", task: "Restore a backup", glyph: "history",
+  { mode: "allow", rule: "Permitted", request: "Deploy the latest release of shop.example.com.", task: "Deploy", glyph: "boxes",
+    reply: "The release is live on Production.",
+    steps: [["check", "Created a backup"], ["check", "Started the new release"], ["check", "Verified the site over HTTPS"]] },
+  { mode: "ask", rule: "Ask", request: "Restore last night’s backup of blog.example.com.", task: "Restore", glyph: "history",
     reply: "This will overwrite matching files and import the saved database. Restore the 02:00 backup?",
     steps: [["info", "Waiting for your approval."]] },
-  { mode: "block", rule: "Blocked", request: "Open an SSH session on Production.", task: "Start SSH", glyph: "terminal",
+  { mode: "block", rule: "Blocked", request: "Open an SSH session on Production.", task: "SSH", glyph: "terminal",
     reply: "Your rules block SSH access on Production.",
     steps: [["lock", "No session opened."]] },
 ];
@@ -196,106 +197,110 @@ const homeFaq = [
   ["How do I stop access?", "Disconnect an AI app or a server from your account at any time. App connections also expire after 30 days, and changing your Cloud password ends them."],
 ];
 
-// A dotted horizon and routes between servers. The SVG scales without client-side animation.
-const network = `<svg class="network" viewBox="0 0 1440 400" preserveAspectRatio="none" aria-hidden="true" fill="none">
-  <defs>
-    <radialGradient id="sky">
-      <stop stop-color="#9366ff"/><stop offset=".56" stop-color="#502bdd" stop-opacity=".62"/><stop offset="1" stop-color="#2f17ae" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="surface" x2="0" y2="1">
-      <stop stop-color="#dddaff"/><stop offset=".025" stop-color="#9782ff"/><stop offset=".11" stop-color="#5138ce"/><stop offset=".48" stop-color="#20175d"/><stop offset="1" stop-color="#080917"/>
-    </linearGradient>
-    <linearGradient id="route">
-      <stop stop-color="#a994ff" stop-opacity=".18"/><stop offset=".5" stop-color="#c7bfff"/><stop offset="1" stop-color="#928aff" stop-opacity=".25"/>
-    </linearGradient>
-    <g id="point">
-      <circle r="31" fill="url(#sky)"/><circle r="10" stroke="#ebeaff" opacity=".45"/><circle r="4.5" fill="white"/>
-    </g>
-  </defs>
-  <ellipse cx="720" cy="239" rx="785" ry="214" fill="url(#sky)"/>
-  <path d="M-20 350Q720 -19 1460 350V400H-20Z" fill="url(#surface)" stroke="#dfdcff" stroke-width="2"/>
-  <g stroke="#e4dfff" stroke-linecap="round">
-    ${Array.from({length: 42}, (_, i) => {
-      const y = 350 + i * 3 + i * i / 9;
-      return `<path d="M-20 ${y} q740 -369 1480 0" stroke-dasharray=".1 ${4 + i / 5}" stroke-width="${1 + i / 26}" opacity="${.55 - i / 85}"/>`;
-    }).join("")}
-  </g>
-  <g stroke="url(#route)" stroke-width="1.4">
-    <path d="M-60 148Q89 124 236 276Q482 44 705 220Q993 -75 1216 278Q1352 149 1490 173"/>
-    <path d="M-40 358Q238 38 501 240Q879 38 1050 255Q1244 39 1480 80"/>
-    <path d="M236 276Q665 -113 1050 255Q1263 127 1460 349" opacity=".45"/>
-  </g>
-  ${[[236,276],[501,240],[705,220],[1050,255],[1216,278]].map(([x,y]) => `<use href="#point" x="${x}" y="${y}"/>`).join("")}
-</svg>`;
-
 // Consent and single sign-on run outside the workspace, sometimes before sign-in.
 // `script` loads app.js, for pages with a passkey button.
 export function renderHandoff(title, content, { script = false } = {}) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-386">${script ? '<script src="/app.js?v=cloud-386" defer></script>' : ""}
+    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-387">${script ? '<script src="/app.js?v=cloud-387" defer></script>' : ""}
     </head><body><main class="handoff">${brand()}<section class="prose-card">${content}</section></main></body></html>`;
 }
 
+const apps = () => connectApps(`${cloudOrigin}/mcp`).map(({ id, name }) =>
+  `<a class="assistant-card" href="/integrations#${id}">${escapeHtml(name)}${icon("arrow")}</a>`).join("");
+
 export function renderHome() {
   return layout({
-    title: "Manage servers with ChatGPT or Claude",
-    description:
-      "Manage your Panelavo servers and websites from ChatGPT or Claude, with the permissions you choose.",
+    title: "Manage your servers from chat",
+    description: "Connect ChatGPT, Claude and other assistants to your Panelavo servers. Deploy sites, restore backups and control access.",
     navActive: "home",
     bodyClass: "home",
-    body: `<section class="home-hero">
-      <div class="home-hero-copy">
-        <h1>Run your servers with <span>ChatGPT or Claude.</span></h1>
-        <p class="lede">Deploy updates, back up sites and diagnose outages from chat. You decide what your assistant can do.</p>
-        <div class="hero-actions">
-          <a class="button" href="/signup">Get started free ${icon("arrow")}</a>
-          <a class="button button-quiet" href="#demo">See demo</a>
-        </div>
-        <p class="home-requirement">${icon("server")} Requires Panelavo on your CloudPanel server.</p>
+    body: `<section class="intro spread">
+      <div>
+        <h1>Manage servers<br><em>in plain English.</em></h1>
+        <p>Deploy a site, restore a backup or investigate an outage from ChatGPT or Claude. You decide which actions need your approval.</p>
+        <div class="intro-links"><a class="button" href="/signup">Get started ${icon("arrow")}</a><a href="/docs">Read the docs</a></div>
+        <small>Requires Panelavo on your CloudPanel server.</small>
       </div>
-      ${network}
-    </section>
-
-    <section class="demo" aria-labelledby="demo">
-      <div class="home-section">
-        <div>
-          <h2 id="demo">See your rules in action</h2>
-          <fieldset class="demo-requests">
-            <legend>Choose a request to preview the response.</legend>
-            ${homeDemo.map((item, index) => `<label class="demo-request demo-${item.mode}">
-              <input type="radio" name="demo" value="${item.mode}"${index ? "" : " checked"}>
-              <span>${icon(item.glyph)}${item.task}<b>${item.rule}</b>${icon("chevron")}</span>
-            </label>`).join("")}
-          </fieldset>
-        </div>
+      <section class="demo" aria-label="Interactive permissions example">
+        <fieldset>
+          <legend class="sr-only">Choose an example request</legend>
+          ${homeDemo.map((item, index) => `<label class="demo-request">
+            <input type="radio" name="demo" value="${item.mode}"${index ? "" : " checked"}>
+            <span>${icon(item.glyph)}${item.task}</span>
+          </label>`).join("")}
+        </fieldset>
         <div class="demo-stage" aria-live="polite" aria-atomic="true">
-          ${homeDemo.map((item) => `<div class="demo-answer demo-${item.mode}" data-demo="${item.mode}">
+          ${homeDemo.map(item => `<div class="demo-answer demo-${item.mode}">
             <p class="demo-user">${escapeHtml(item.request)}</p>
             <div class="demo-reply">
               <strong>${icon("boxes")} Panelavo</strong>
               <p>${escapeHtml(item.reply)}</p>
               <ul>${item.steps.map(([glyph, text]) => `<li>${icon(glyph)}${escapeHtml(text)}</li>`).join("")}</ul>
             </div>
+            <div class="demo-status">Example request <b>${icon("shield")} ${item.rule}</b></div>
           </div>`).join("")}
         </div>
+      </section>
+    </section>
+    <section class="connections" aria-label="Choose an integration">${apps()}</section>
+    <section class="spread walkthrough" id="product">
+      <div><h2>From chat to server</h2>
+        <p>One Panelavo Cloud account connects your assistants to the servers you manage. Your websites keep running on your own infrastructure.</p>
+        <a href="/security">How permissions work ${icon("arrow")}</a>
       </div>
-    </section>
-
-    <section class="home-section" aria-labelledby="how"><h2 id="how">How it works</h2>
       <ol class="step-grid">
-        <li><h3>Add your servers</h3><p>Approve each connection in your server’s panel.</p></li>
-        <li><h3>Connect your AI app</h3><p>Select your assistant below and sign in with Panelavo.</p></li>
-        <li><h3>Make a request</h3><p>Try “Back up shop.example.com now.”</p></li>
+        <li><h3>Connect a server</h3><p>Enter its Panelavo address and approve the connection in the server’s own panel.</p></li>
+        <li><h3>Choose who can do what</h3><p>Choose which servers apps can reach. Set actions to Permitted, Ask or Blocked.</p></li>
+        <li><h3>Link your assistant</h3><p>Follow the <a href="/integrations">instructions for your app</a>, then try “Which sites are running on Production?”</p></li>
       </ol>
-      <div class="assistant-grid">${connectApps(`${cloudOrigin}/mcp`).map((app) => `<a class="assistant-card" href="/chatgpt#${app.id}"><strong>${escapeHtml(app.name)}</strong>${icon("chevron")}</a>`).join("")}</div>
     </section>
+    <section class="spread questions" aria-labelledby="faq"><h2 id="faq">Common questions</h2>
+      <div>${homeFaq.map(([q, a]) => `<details class="faq-item"><summary>${escapeHtml(q)}${icon("plus")}</summary><p>${escapeHtml(a)}</p></details>`).join("")}</div>
+    </section>`,
+  });
+}
 
-    <section class="home-section home-split" aria-labelledby="faq"><div><h2 id="faq">Frequently asked questions</h2></div>
-      <div class="faq-list">${homeFaq.map(([q, a]) => `<details class="faq-item"><summary>${escapeHtml(q)}${icon("plus")}</summary><p>${escapeHtml(a)}</p></details>`).join("")}</div>
-    </section>
+export function renderDocs() {
+  return layout({
+    title: "Documentation", navActive: "docs", bodyClass: "guide",
+    description: "Set up Panelavo Cloud, connect your first server and test access from your assistant.",
+    body: `<h1>Connect your first server</h1>
+      <p>You’ll need a server running Panelavo on CloudPanel, its HTTPS panel address and a local account on that server.</p>
+      <details><summary>Installing Panelavo on a new server</summary>
+        <p>Start with a fresh Debian 11–13 or Ubuntu 22.04, 24.04 or 26.04 server. From the root of your Panelavo source checkout, run <code>sudo bash setup.sh</code>. The installer can install CloudPanel and configures system services. Keep the panel address and sign-in details it provides.</p>
+      </details>
+      <h2>1. Secure your Cloud account</h2>
+      <p><a href="/signup">Create an account</a> or <a href="/login?next=%2Fsetup">resume setup</a>. Add a passkey or authenticator app before you connect a server.</p>
+      <h2>2. Approve the connection</h2>
+      <p>In <a href="/servers?add=1">Servers</a>, enter the panel address, for example <code>https://panel.example.com</code>. Continue to your server, sign in there and approve access. Repeat for each server.</p>
+      <h2>3. Review access</h2>
+      <p>Open <a href="/permissions">Permissions</a>. Apps can reach current and future servers by default. Disable any servers you want to exclude and review the <a href="/security">action rules</a>.</p>
+      <h2>4. Connect an assistant</h2>
+      <p>Choose your app for setup instructions. The shared MCP address is <code>${cloudOrigin}/mcp</code>.</p>
+      <div class="connections">${apps()}</div>
+      <h2>5. Check the connection</h2>
+      <p>Ask “List my servers and websites.” If a site is missing, check the server connection, your app permissions and the local account’s site assignments. <a href="/support">Get help</a></p>`,
+  });
+}
 
-    <section class="home-section home-end"><h2>Add your first server</h2><a class="button" href="/signup">Get started free ${icon("arrow")}</a></section>`,
+export function renderSecurity() {
+  return layout({
+    title: "Security", navActive: "security", bodyClass: "guide",
+    description: "How Panelavo Cloud checks server access and applies action rules.",
+    body: `<h1>Who can access your servers?</h1>
+      <p>You approve each connection on the server itself. Your assistant acts through that local account. Each server checks the account’s current permissions when a request arrives.</p>
+      <h2>Limit access before you connect an app</h2>
+      <p>Apps can reach current and future servers unless you turn them off in <a href="/permissions">Permissions</a>. Use a local account with access only to the sites you intend to manage.</p>
+      <h2>Set a rule for each action</h2>
+      <dl>
+        <dt>Permitted</dt><dd>The assistant can proceed within your server permissions.</dd>
+        <dt>Ask</dt><dd>Panelavo instructs the assistant to ask you in the conversation before calling the tool. Use Blocked if you need the server to refuse an action.</dd>
+        <dt>Blocked</dt><dd>The server rejects the action.</dd>
+      </dl>
+      <h2>Check activity and revoke access</h2>
+      <p>Review recorded changes in <a href="/activity">Activity</a>. Disconnect an <a href="/integrations">assistant</a> or a <a href="/servers">server</a> when you no longer need it.</p>
+      <p>Cloud stores an encrypted grant. Apps never receive your server password, MFA codes or SSH private keys. <a href="/privacy">Read the privacy details</a></p>`,
   });
 }
 

@@ -330,13 +330,13 @@ test("rendered ChatGPT settings progressively enhance without changing or submit
 test("home page and AI assistants page cover ChatGPT, Claude and Claude Code", async () => {
   const { renderHome } = await import("./views.mjs");
   const home = new JSDOM(renderHome()).window.document;
-  assert.match(home.querySelector("h1").textContent, /ChatGPT or Claude/);
+  assert.match(home.querySelector(".intro").textContent, /ChatGPT or Claude/);
   assert.deepEqual([...home.querySelectorAll(".demo-request input")].map((item) => item.value), ["allow", "ask", "block"], "the demo shows each rule");
   for (const mode of ["allow", "ask", "block"]) assert.ok(home.querySelector(`.demo-answer.demo-${mode} .demo-reply`), mode);
   assert.equal(home.querySelectorAll(".demo-request input:checked").length, 1);
   assert.equal(home.querySelectorAll(".step-grid li").length, 3);
   assert.ok(home.querySelectorAll(".faq-item").length >= 5);
-  for (const id of ["chatgpt", "claude", "claude-code", "codex", "cursor", "vscode", "gemini", "other"]) assert.ok(home.querySelector(`a.assistant-card[href="/chatgpt#${id}"]`), id);
+  for (const id of ["chatgpt", "claude", "claude-code", "codex", "cursor", "vscode", "gemini", "other"]) assert.ok(home.querySelector(`a.assistant-card[href="/integrations#${id}"]`), id);
 
   for (const page of [renderChatgpt({}), renderChatgpt({ account: { id: "a", username: "member" }, csrf: "c" })]) {
     const document = new JSDOM(page).window.document;
@@ -350,7 +350,7 @@ test("home page and AI assistants page cover ChatGPT, Claude and Claude Code", a
     assert.equal(link.hostname, "claude.ai");
     assert.equal(link.searchParams.get("connectorUrl"), "https://panelavo.cloud/mcp");
     assert.match(document.getElementById("connect").textContent, /submits a short report/);
-    assert.ok(document.querySelector('nav a[href="/chatgpt"]').textContent.includes("AI assistants"));
+    assert.ok(document.querySelector('nav a[aria-current="page"]').textContent.match(/AI assistants|Integrations/));
   }
 });
 
