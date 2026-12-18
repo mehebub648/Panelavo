@@ -1042,7 +1042,9 @@ fi
 if [ -n "${RESET_APP_ROOT}" ]; then
   RESET_COMMAND_TMP="$(mktemp)"
   sed "s|@PANELAVO_APP_ROOT@|${RESET_APP_ROOT}|" "${SRC_DIR}/scripts/panelavo-cloud-password-reset" > "${RESET_COMMAND_TMP}"
-  install -o root -g root -m 0755 "${RESET_COMMAND_TMP}" /usr/local/sbin/panelavo-cloud-password-reset
+  install -o root -g root -m 0755 "${RESET_COMMAND_TMP}" /usr/local/bin/panelavo-cloud-password-reset
+  # Earlier v0.1.382 installs put it where the panel user's PATH does not reach.
+  rm -f /usr/local/sbin/panelavo-cloud-password-reset
   rm -f "${RESET_COMMAND_TMP}"
 else
   warn "The panel folder was not found; panelavo-cloud-password-reset was not installed."
