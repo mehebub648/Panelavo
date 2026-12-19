@@ -1474,9 +1474,6 @@ footer {
   color: var(--muted);
   font-size: 12px;
 }
-.account-card {
-  max-width: 620px;
-}
 .table-wrap {
   margin-top: 22px;
   overflow-x: auto;
@@ -1996,66 +1993,44 @@ h1.page-heading { display: block; margin: 3px 0 7px; font-size: clamp(30px, 3.3v
 .nav-account > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 
 .app-body { min-height: 100dvh; }
-.app-header {
-  position: relative;
-  background: var(--page);
-  border-bottom: 1px solid var(--line);
-}
-.workspace-brand, .app-header .workspace-nav {
-  width: min(1120px, 90%);
-  margin: auto;
-}
+.app-header { background: var(--page); }
 .workspace-brand {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 72px;
+  min-height: 62px;
+  padding-inline: 14px;
 }
-.workspace-user { display: flex; align-items: center; gap: 24px; }
-.workspace-user .nav-account { padding: 0; margin: 0; border: 0; }
+.workspace-user {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.workspace-user .nav-account { padding: 12px; margin: 0; border: 0; }
 .workspace-user .avatar { border-radius: 50%; font-size: 15px; font-weight: 600; }
 .workspace-user .nav-account strong { font-size: 14px; font-weight: 600; }
-.workspace-user .link-button { font-weight: 500; color: var(--muted); }
-.app-body .workspace-nav .nav-link { color: var(--muted); font-weight: 500; }
+.app-body .workspace-nav .nav-link { color: var(--muted); font-weight: 500; border-radius: 6px; }
 .app-body .workspace-nav .nav-link:is(:hover,[aria-current]) { color: var(--panel-600); }
 @media (min-width: 981px) {
-  .app-body .app-header .workspace-nav { flex-direction: row; gap: clamp(18px, 2.3vw, 36px); }
-  .app-header .workspace-nav .nav-link {
-    width: auto;
-    border-radius: 0;
-    padding: 10px 0 15px;
-    gap: 7px;
-    font-size: 15px;
-  }
-  .app-header .workspace-nav .nav-link .icon { width: 16px; height: 16px; }
-  .app-header .workspace-nav .nav-link:is(:hover,[aria-current]) {
-    background: transparent;
-    box-shadow: none;
-    border-bottom: 2px solid var(--panel-600);
-    padding-bottom: 13px;
-  }
-  .app-header .workspace-user {
-    position: absolute;
-    right: max(5%, (100% - 1120px) / 2);
-    top: 0;
-    height: 72px;
-  }
-  .workspace-user .nav-account { max-width: 300px; }
-  .workspace-user form { border-left: 1px solid var(--line); padding-left: 12px; }
-}
-@media (max-width: 980px) {
-  .workspace-brand { min-height: 62px; width: calc(100% - 28px); }
-  .app-header .workspace-nav { padding-bottom: 12px; }
-  .workspace-user {
-    margin-top: auto;
-    padding: 20px 10px 0;
-    border-top: 1px solid var(--line);
+  .app-body { padding-left: 240px; }
+  .app-body > .app-header {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: 240px;
+    display: flex;
     flex-direction: column;
-    gap: 8px;
-    align-items: stretch;
+    padding: 8px 14px 18px;
+    border-right: 1px solid var(--line);
+    background: white;
+    overflow-y: auto;
   }
-  .workspace-user .link-button { padding-left: 0; }
+  .workspace-brand { padding-inline: 10px; margin-bottom: 18px; }
+  .app-body .app-header .workspace-nav { font-size: 15px; }
+  .app-body > main { min-height: calc(100dvh - 80px); }
 }
 .menu-toggle {
   display: inline-flex;
@@ -2186,7 +2161,7 @@ html:has(#mobile-menu[open]) { overflow: hidden; }
 }
 
 .app-body .dashboard-main {
-  min-height: calc(100dvh - 184px);
+  min-height: calc(100dvh - 80px);
   background: transparent;
 }
 
@@ -2763,10 +2738,30 @@ html:has(#mobile-menu[open]) { overflow: hidden; }
 }
 
 .account-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
+.account-grid > * + * { border-top: 1px solid var(--line); }
+.account-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 20px;
+  list-style: none;
+}
+.account-row small { display: block; margin-top: 4px; font-size: 14px; color: var(--muted); }
+.account-row strong { font-weight: 600; }
+.account-row .icon { color: var(--muted); width: 18px; }
+summary.account-row { cursor: pointer; }
+summary.account-row::-webkit-details-marker { display: none; }
+summary.account-row:hover, .account-card[open] summary.account-row { color: var(--panel-600); }
+.account-card[open] .account-row > .icon:last-child { transform: rotate(90deg); }
+.setting-content { max-width: 600px; padding: 0 22px 24px clamp(18px, 5vw, 56px); }
+.setting-content .stack-form { margin-top: 6px; }
+.app-body .dashboard-shell.account-page { max-width: 820px; }
+
 
 .field-hint,
 .row-metadata,
@@ -2927,8 +2922,7 @@ html:has(#mobile-menu[open]) { overflow: hidden; }
 
   .metric-strip,
   .access-grid,
-  .field-grid,
-  .account-grid {
+  .field-grid {
     grid-template-columns: 1fr;
   }
   .metric-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -3551,9 +3545,6 @@ main.guide { max-width: 740px; padding-block: 68px; font-size: 18px; }
 .dashboard-heading {
   margin-bottom: 26px;
 }
-.account-grid {
-  align-items: start;
-}
 .account-card .form-note {
   text-align: left;
 }
@@ -4119,7 +4110,7 @@ body .section-heading p, body .form-note, body .help-details { font-size: 14px; 
 body .section-heading p, body .form-note { line-height: 1.55; }
 body .section-heading { margin-bottom: 22px; }
 .full-panel-toolbar .back-link { display: inline-block; margin-bottom: 12px; }
-main.full-panel-main { min-height: calc(100dvh - 184px); }
+main.full-panel-main { min-height: calc(100dvh - 80px); }
 body .workspace-sections { gap: 22px; }
 body .first-server { max-width: 720px; }
 .first-server > a, .handoff .back-link { color: var(--panel-600); text-underline-offset: 4px; }
@@ -4135,9 +4126,9 @@ body .authorization-card { width: min(620px, 100%); }
 .handoff .prose-card { margin-top: 0; }
 .handoff .brand { width: fit-content; }
 @media (min-width: 981px) {
-  .app-body .full-panel-shell { width: min(1120px, 90vw); padding-top: 26px; }
+  .app-body .full-panel-shell { width: min(1120px, 100%); padding-top: 26px; }
   .app-body .account-page { padding-top: 44px; }
-  .app-body .auth-wrap { min-height: calc(100dvh - 184px); }
+  .app-body .auth-wrap { min-height: calc(100dvh - 80px); }
   .app-body .server-card { padding: 24px 26px; }
   .app-body .server-identity h2 { font-size: 23px; letter-spacing: -.035em; }
   .app-body .section-card { padding: 26px; }

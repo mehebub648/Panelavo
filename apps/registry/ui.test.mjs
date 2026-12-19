@@ -134,6 +134,16 @@ test("the sidebar links directly to each workspace and keeps administration owne
   }
 });
 
+test("account settings start closed and reveal the active form for setup or errors", async () => {
+  const { renderAccount } = await import("./views.mjs");
+  const page = (options) => new JSDOM(renderAccount(options)).window.document;
+  const settings = page({ account: { username: "sam", mfaEnabled: true }, recent: true });
+  assert.equal(settings.querySelectorAll('details[name="setting"]').length, 5);
+  assert.equal(settings.querySelector(".account-card[open]"), null);
+  assert.ok(page({ mfaSetup: { secret: "sample" } }).querySelector(".account-card[open] #mfa-code"));
+  assert.ok(page({ error: "Invalid username", openSetting: "user" }).querySelector(".account-card[open] #account-username"));
+});
+
 test("filter searches rendered text and data-search and updates its empty state", () => {
   const dom = render(`<section data-filter-scope>
     <form method="get"><input data-filter-input name="query"></form>

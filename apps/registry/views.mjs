@@ -113,17 +113,18 @@ const destinations = [
   ["servers", "Servers", "server"],
   ["chatgpt", "AI assistants", "chat"], ["permissions", "Permissions", "shield"],
   ["ssh", "SSH access", "terminal"], ["activity", "Activity", "history"],
-  ["account", "Account", "user"], ["admin", "Administration", "settings"],
+  ["account", "Account", "user"],
 ];
 
 function workspaceHeader(account, csrf, active) {
   const name = account?.displayName || account?.username || "Account";
-  const links = destinations.filter(([key]) => key !== "admin" || account?.role === "owner");
   return `<header class="app-header">
     <div class="workspace-brand">${brand()}<button type="button" class="menu-toggle" aria-controls="mobile-menu" aria-expanded="false" hidden>${icon("logs")} Menu</button></div>
     <nav class="workspace-nav" aria-label="Main navigation">
-      ${links.map(([key, label, glyph]) => `<a class="nav-link" href="/${key}"${active === key ? ' aria-current="page"' : ""}>${icon(glyph)}${label}</a>`).join("")}
-      <div class="workspace-user"><div class="nav-account"><span class="avatar">${escapeHtml(name.slice(0, 1))}</span><div><strong>${escapeHtml(name)}</strong><small>${account?.role === "owner" ? "Cloud owner" : "Member"}</small></div></div>
+      ${destinations.map(([key, label, glyph]) => `<a class="nav-link" href="/${key}"${active === key ? ' aria-current="page"' : ""}>${icon(glyph)}${label}</a>`).join("")}
+      <div class="workspace-user">
+        ${account?.role === "owner" ? `<a class="nav-link" href="/admin"${active === "admin" ? ' aria-current="page"' : ""}>${icon("settings")}Administration</a>` : ""}
+        <div class="nav-account"><span class="avatar">${escapeHtml(name.slice(0, 1))}</span><div><strong>${escapeHtml(name)}</strong><small>${account?.role === "owner" ? "Cloud owner" : "Member"}</small></div></div>
       <form method="post" action="/logout"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="link-button" type="submit">${icon("logout")} Sign out</button></form></div>
     </nav>
   </header>
@@ -164,8 +165,8 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-388">
-  <script src="/app.js?v=cloud-388" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-389">
+  <script src="/app.js?v=cloud-389" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   ${nav === "dashboard" ? workspaceHeader(account, csrf, navActive) : `<header class="site-header"><div class="header-inner">${brand()}
@@ -202,7 +203,7 @@ const homeFaq = [
 export function renderHandoff(title, content, { script = false } = {}) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-388">${script ? '<script src="/app.js?v=cloud-388" defer></script>' : ""}
+    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-389">${script ? '<script src="/app.js?v=cloud-389" defer></script>' : ""}
     </head><body class="handoff-page"><main class="handoff">${brand()}<section class="prose-card">${content}</section></main></body></html>`;
 }
 
@@ -1005,6 +1006,7 @@ export function renderAccount({
   error,
   success,
   mfaSetup,
+  openSetting = "",
   recoveryCodes = [],
   recent = false,
   next = null,
@@ -1018,25 +1020,33 @@ export function renderAccount({
   const hidden = (operation) => `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">${operation ? `<input type="hidden" name="operation" value="${operation}">` : ""}${nextInput}`;
   const password = (prefix) => `<div class="field-row"><label for="${prefix}-password">Your Panelavo Cloud password</label><input id="${prefix}-password" name="currentPassword" type="password" autocomplete="current-password" required></div>`;
   const anyCode = (prefix) => `<div class="field-row"><label for="${prefix}-code">Authenticator or recovery code</label><input id="${prefix}-code" name="mfaCode" autocomplete="one-time-code" required></div>`;
-  const card = (name, title, text, content) => `<section class="section-card account-card"><div class="section-heading"><span class="section-icon">${icon(name)}</span><div><h2>${escapeHtml(title)}</h2>${text ? `<p>${escapeHtml(text)}</p>` : ""}</div></div>${content}</section>`;
+  const card = (name, title, text, content) => {
+    const heading = `${icon(name)}<span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(text)}</small></span>`;
+    if (!content) return `<div class="account-row">${heading}${icon("lock")}</div>`;
+    const expanded = name === (openSetting || (mfaSetup ? "shield" : ""));
+    return `<details class="account-card" name="setting"${expanded ? " open" : ""}>
+      <summary class="account-row">${heading}${icon("chevron")}</summary>
+      <div class="setting-content">${content}</div>
+    </details>`;
+  };
   const passkeyNotes = '<p class="passkey-message" role="alert" hidden></p><p class="form-note" data-passkey-unsupported>This browser cannot use passkeys. Open this page in a current browser over HTTPS.</p>';
   const passkeyList = passkeys.length ? `<ul class="passkey-list">${passkeys.map((item) => `<li><div><strong>${escapeHtml(item.name)}</strong><span>Added ${formatDate(item.createdAt).split(",")[0]}. ${item.lastUsedAt ? `Last used ${formatDate(item.lastUsedAt).split(",")[0]}.` : "Not used yet."}</span></div>${locked ? "" : `<form method="post" action="/account/passkeys/remove" data-confirm="Remove the passkey ${escapeHtml(item.name)}? It can no longer sign in.${passkeys.length === 1 && !account.mfaEnabled ? " It is your only strong sign-in, so you will need a new one to add servers." : ""}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="passkeyId" value="${escapeHtml(item.id)}"><button class="button button-small button-quiet" type="submit" aria-label="Remove ${escapeHtml(item.name)}">Remove</button></form>`}</li>`).join("")}</ul>` : "";
-  const passkeyCard = card("passkey", "Passkeys", "Sign in with your fingerprint, face or device PIN.", `${passkeyList}${locked ? "" : `<form class="stack-form" data-passkey="add" data-csrf="${escapeHtml(csrf)}" data-next="${escapeHtml(next || "")}"><div class="field-row"><label for="passkey-name">Name <span class="field-hint">So you recognise it later</span></label><input id="passkey-name" name="name" maxlength="60" placeholder="For example: my phone" autocomplete="off"></div>${strong ? "" : password("passkey")}<button class="button" type="submit" disabled>${icon("plus")} ${passkeys.length ? "Add another passkey" : "Add a passkey"}</button>${passkeyNotes}</form>`}`);
+  const passkeyCard = card("passkey", "Passkeys", passkeys.length ? passkeys.map(item => item.name).join(", ") : "No passkeys added", `${passkeyList}${locked ? "" : `<form class="stack-form" data-passkey="add" data-csrf="${escapeHtml(csrf)}" data-next="${escapeHtml(next || "")}"><div class="field-row"><label for="passkey-name">Name <span class="field-hint">So you recognise it later</span></label><input id="passkey-name" name="name" maxlength="60" placeholder="For example: my phone" autocomplete="off"></div>${strong ? "" : password("passkey")}<button class="button" type="submit" disabled>${icon("plus")} ${passkeys.length ? "Add another passkey" : "Add a passkey"}</button>${passkeyNotes}</form>`}`);
   const mfaForm = mfaSetup
     ? `<ol class="mfa-steps"><li>Open Google Authenticator, Microsoft Authenticator or a similar app.</li><li>Scan this code:${mfaSetup.qr ? `<div class="mfa-qr" role="img" aria-label="QR code for your authenticator app">${mfaSetup.qr}</div>` : ""}<details><summary>Cannot scan it?</summary><p>Enter this key in the app:</p><code>${escapeHtml(mfaSetup.secret)}</code><p>On this phone? <a href="${escapeHtml(mfaSetup.uri)}">Open your authenticator app</a></p></details></li><li>Enter the six-digit code the app shows.</li></ol><form method="post" action="/account/mfa" class="stack-form">${hidden("confirm")}<div class="field-row"><label for="mfa-code">Six-digit code</label><input id="mfa-code" name="mfaCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></div>${password("mfa")}<button class="button" type="submit">Turn on authenticator app</button></form>`
     : account.mfaEnabled
-      ? `<details class="help-details"><summary>Turn off the authenticator app</summary><form method="post" action="/account/mfa" class="stack-form">${hidden("disable")}${password("disable")}${anyCode("disable")}<button class="button button-danger" type="submit">Turn off</button></form></details>`
+      ? `<form method="post" action="/account/mfa" class="stack-form">${hidden("disable")}${password("disable")}${anyCode("disable")}<button class="button button-danger" type="submit">Turn off authenticator app</button></form>`
       : locked
         ? ""
         : `<form method="post" action="/account/mfa" class="stack-form">${hidden("start")}${password("mfa")}<button class="button${setupFirst ? " button-quiet" : ""}" type="submit">Set up authenticator app</button></form><p class="form-note">This signs out other browsers and disconnects AI apps.</p>`;
-  const mfaCard = card("shield", "Authenticator app", account.mfaEnabled ? "On. A new browser asks for a code once, after your password." : "Off. Turn it on so a new browser asks for a six-digit code after your password.", mfaForm);
+  const mfaCard = card("shield", "Authenticator app", mfaSetup ? "Finish setup" : account.mfaEnabled ? "On" : "Off", mfaForm);
   const recoveryCard = strong ? card("key", "Recovery codes", "Use one with your password if you lose your phone or passkey.", `<form method="post" action="/account/mfa" class="stack-form" data-confirm="Create new recovery codes? Your old ones stop working.">${hidden("regenerate")}${password("regenerate")}${recent ? "" : anyCode("regenerate")}<button class="button button-quiet" type="submit">Create new recovery codes</button></form>`) : "";
-  const profileCard = card("user", "Profile", "", `<form method="post" action="/account/profile" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="account-display-name">Name</label><input id="account-display-name" name="displayName" autocomplete="name" maxlength="100" value="${escapeHtml(account.displayName || "")}" required></div><div class="field-row"><label for="account-username">Username</label><input id="account-username" name="username" autocomplete="username" minlength="3" maxlength="64" value="${escapeHtml(account.username || "")}" required></div><button class="button" type="submit">Save profile</button></form>`);
-  const passwordCard = card("lock", "Password", "", `<form method="post" action="/account" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="current-password">Current password</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field-row"><label for="new-password">New password <span class="field-hint">12+ characters</span></label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" required></div><button class="button" type="submit">Change password</button></form><p class="form-note">Connected server passwords are unchanged.</p>`);
+  const profileCard = card("user", "Profile", [account.displayName, account.username].filter(Boolean).join(" · "), `<form method="post" action="/account/profile" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="account-display-name">Name</label><input id="account-display-name" name="displayName" autocomplete="name" maxlength="100" value="${escapeHtml(account.displayName || "")}" required></div><div class="field-row"><label for="account-username">Username</label><input id="account-username" name="username" autocomplete="username" minlength="3" maxlength="64" value="${escapeHtml(account.username || "")}" required></div><button class="button" type="submit">Save profile</button></form>`);
+  const passwordCard = card("lock", "Password", "Change your Panelavo Cloud password.", `<form method="post" action="/account" class="stack-form"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field-row"><label for="current-password">Current password</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div><div class="field-row"><label for="new-password">New password <span class="field-hint">12+ characters</span></label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" required></div><button class="button" type="submit">Change password</button></form><p class="form-note">Connected server passwords are unchanged.</p>`);
   // One notice for every locked sign-in change, instead of a link in each card.
   const lockNotice = locked ? `<div class="account-lock"><p>${icon("lock")} To change passkeys or the authenticator app, confirm it’s you first.</p><a class="button button-quiet" href="/confirm?next=%2Faccount">Confirm it’s you</a></div>` : "";
-  const securitySection = `<section class="account-section"><div class="account-section-head">${setupFirst ? "<h2>Protect your account to continue</h2><p>Add a passkey or an authenticator app. You return to where you were right after.</p>" : `<h2>Sign-in and security</h2><p>${strong ? "Passkeys and the authenticator app protect sign-in and sensitive changes." : "Add a passkey or an authenticator app before you connect servers or AI apps."}</p>`}</div>${lockNotice}<div class="field-grid account-grid">${(mfaSetup ? [mfaCard, passkeyCard] : [passkeyCard, mfaCard]).join("\n")}${recoveryCard}</div></section>`;
-  const profileSection = `<section class="account-section"><div class="account-section-head"><h2>Profile and password</h2></div><div class="field-grid account-grid">${profileCard}${passwordCard}</div></section>`;
+  const securitySection = `<section class="account-section"><div class="account-section-head">${setupFirst ? "<h2>Protect your account to continue</h2><p>Add a passkey or an authenticator app. You return to where you were right after.</p>" : `<h2>Sign-in and security</h2><p>${strong ? "Manage how you sign in and recover access." : "Add a passkey or an authenticator app before you connect servers or AI apps."}</p>`}</div>${lockNotice}<div class="account-grid">${(mfaSetup ? [mfaCard, passkeyCard] : [passkeyCard, mfaCard]).join("\n")}${recoveryCard}</div></section>`;
+  const profileSection = `<section class="account-section"><div class="account-section-head"><h2>Profile and password</h2></div><div class="account-grid">${profileCard}${passwordCard}</div></section>`;
   return layout({
     title: "Account",
     description: "Manage your Panelavo Cloud account.",

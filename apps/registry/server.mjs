@@ -861,7 +861,7 @@ export async function createRegistryServer(options = {}) {
         if (url.pathname === "/account/profile") {
           const username = normalizeUsername(form.username);
           const displayName = text(form.displayName, 100);
-          if (!isValidUsername(username) || !displayName) return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "Use a valid username and display name." }), 400);
+          if (!isValidUsername(username) || !displayName) return html(res, views.renderAccount({ account, csrf: sessionCsrf, openSetting: "user", error: "Use a valid username and display name." }), 400);
           const changed = await store.mutate((state) => {
             const current = state.accounts.find((candidate) => candidate.id === account.id);
             if (!current || current.sessionVersion !== session.sessionVersion) return null;
@@ -870,14 +870,14 @@ export async function createRegistryServer(options = {}) {
             current.displayName = displayName;
             return current;
           });
-          if (changed === false) return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "That username is already in use." }), 409);
+          if (changed === false) return html(res, views.renderAccount({ account, csrf: sessionCsrf, openSetting: "user", error: "That username is already in use." }), 409);
           if (!changed) return json(res, 409, { error: "account_changed" });
           return redirect(res, "/account?profile=1");
         }
         if (url.pathname === "/account") {
-          if (typeof form.currentPassword !== "string" || !isValidPassword(form.newPassword)) return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "The new password must be between 12 and 128 characters." }), 400);
+          if (typeof form.currentPassword !== "string" || !isValidPassword(form.newPassword)) return html(res, views.renderAccount({ account, csrf: sessionCsrf, openSetting: "lock", error: "The new password must be between 12 and 128 characters." }), 400);
           const before = store.snapshot().accounts.find((candidate) => candidate.id === account.id);
-          if (!before || !(await verifyPassword(form.currentPassword, before.passwordHash))) return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "The current password is incorrect." }), 401);
+          if (!before || !(await verifyPassword(form.currentPassword, before.passwordHash))) return html(res, views.renderAccount({ account, csrf: sessionCsrf, openSetting: "lock", error: "The current password is incorrect." }), 401);
           const nextPasswordHash = await hashPassword(form.newPassword);
           const changed = await store.mutate((state) => {
             const current = state.accounts.find((candidate) => candidate.id === account.id);
@@ -928,7 +928,7 @@ export async function createRegistryServer(options = {}) {
         if (url.pathname === "/account/mfa") {
           const next = accountNext(form, config.origin);
           // A mistyped code keeps the setup and the visitor's next step on the page.
-          const model = { account, csrf: sessionCsrf, mfaSetup: await pendingMfaSetup(accountRecord), next };
+          const model = { account, csrf: sessionCsrf, mfaSetup: await pendingMfaSetup(accountRecord), next, openSetting: form.operation === "regenerate" ? "key" : "shield" };
           if (!permitSensitive(`${account.id}:${ip}`)) return html(res, views.renderAccount({ ...model, error: "Too many verification attempts. Try again later." }), 429);
           const operation = String(form.operation ?? "");
           if (!(await verifyPassword(form.currentPassword, accountRecord.passwordHash))) return html(res, views.renderAccount({ ...model, error: "The current password is incorrect." }), 401);
@@ -968,7 +968,7 @@ export async function createRegistryServer(options = {}) {
           if (operation === "disable") {
             if (!accountRecord.mfa?.encryptedSecret) return redirect(res, "/account");
             const verification = verifyMfaCode(accountRecord, form.mfaCode, keyring.mfa);
-            if (!verification) return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "The authentication code is not valid." }), 401);
+            if (!verification) return html(res, views.renderAccount({ account, csrf: sessionCsrf, openSetting: "shield", error: "The authentication code is not valid." }), 401);
             const disabled = await store.mutate((state) => {
               const current = state.accounts.find((candidate) => candidate.id === account.id && candidate.sessionVersion === session.sessionVersion);
               if (!current) return null;
@@ -985,7 +985,7 @@ export async function createRegistryServer(options = {}) {
           if (operation === "regenerate") {
             if (!accountRecord.mfa) return redirect(res, "/account");
             const verification = recentlyConfirmed ? { type: "recent" } : verifyMfaCode(accountRecord, form.mfaCode, keyring.mfa);
-            if (!verification) return html(res, views.renderAccount({ account, csrf: sessionCsrf, error: "The authentication code is not valid." }), 401);
+            if (!verification) return html(res, views.renderAccount({ account, csrf: sessionCsrf, openSetting: "key", error: "The authentication code is not valid." }), 401);
             const recovery = createRecoveryCodes(keyring.mfa);
             const regenerated = await store.mutate((state) => {
               const current = state.accounts.find((candidate) => candidate.id === account.id && candidate.sessionVersion === session.sessionVersion && candidate.mfa?.encryptedSecret === accountRecord.mfa.encryptedSecret);
