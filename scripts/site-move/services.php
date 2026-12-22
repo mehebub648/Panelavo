@@ -16,7 +16,8 @@ const PANELAVO_MOVE_CLOSE = 'for d in /proc/$$/fd/*; do n=${d##*/}; if [ "$n" -g
 /**
  * Runs a command as a website account, without PAM (the account may be expired).
  * With the option 'stays' it gets a systemd scope of its own: what it leaves
- * running must not end together with the service or SSH session that began it.
+ * running must not end together with the service or SSH session that began it,
+ * nor keep the priority and the private file mode of the program that did.
  */
 function moveUserRun(array $account, array $command, int $timeout = 120, array $options = []): array
 {
@@ -32,9 +33,9 @@ function moveUserRun(array $account, array $command, int $timeout = 120, array $
         'DBUS_SESSION_BUS_ADDRESS' => 'unix:path=' . $runtime . '/bus',
         'DOCKER_HOST' => 'unix://' . $runtime . '/docker.sock',
     ];
-    $scope = !empty($options['stays']) ? ['/usr/bin/systemd-run', '--quiet', '--collect', '--scope', '--unit=panelavo-site-' . $account['uid'] . '-' . bin2hex(random_bytes(4)), '--'] : [];
+    $scope = !empty($options['stays']) ? ['/usr/bin/systemd-run', '--quiet', '--collect', '--scope', '--nice=0', '--unit=panelavo-site-' . $account['uid'] . '-' . bin2hex(random_bytes(4)), '--'] : [];
     return moveRun(
-        array_merge($scope, ['/bin/bash', '-c', PANELAVO_MOVE_CLOSE, 'bash', '/usr/bin/setpriv', '--reuid=' . $account['uid'], '--regid=' . $account['gid'], '--init-groups', '--'], $command),
+        array_merge($scope, ['/bin/bash', '-c', ($scope ? 'umask 022; ' : '') . PANELAVO_MOVE_CLOSE, 'bash', '/usr/bin/setpriv', '--reuid=' . $account['uid'], '--regid=' . $account['gid'], '--init-groups', '--'], $command),
         $timeout,
         ['env' => $environment, 'cwd' => '/'] + $options,
     );
@@ -43,13 +44,14 @@ function moveUserRun(array $account, array $command, int $timeout = 120, array $
 // --- Processes ------------------------------------------------------------------------
 
 /**
- * Every process: pid => ppid, uid, name, argv, cgroup, tty. Without the
+ * Every process: pid => ppid, uid, name, argv, cgroup, tty, start. Without the
  * helpers that read the website for the new server: they wear its number, and
  * stopping them would end the copy.
  */
 function moveProcesses(): array
 {
     $mover = function_exists('posix_getpwnam') ? posix_getpwnam(PANELAVO_MOVE_USER)['uid'] ?? null : null;
+    $boot = microtime(true) - (float) @file_get_contents('/proc/uptime');
     $processes = [];
     foreach (glob('/proc/[0-9]*') ?: [] as $folder) {
         $status = (string) @file_get_contents($folder . '/status');
@@ -66,6 +68,8 @@ function moveProcesses(): array
             'argv' => $command === '' ? [] : explode("\0", $command),
             'cgroup' => trim((string) preg_replace('/^.*:/', '', trim((string) @file_get_contents($folder . '/cgroup')))),
             'tty' => (int) ($fields[4] ?? 0) !== 0,
+            // Counted in hundredths of a second since the server started.
+            'start' => $boot + (int) ($fields[19] ?? 0) / 100,
         ];
     }
     return $mover === null ? $processes : moveWithoutHelpers($processes, $mover);
@@ -82,6 +86,46 @@ function moveWithoutHelpers(array $processes, int $mover): array
         }
         return true;
     });
+}
+
+/** When the request of the panel that runs this process began, null for any other process. */
+function movePanelRequest(int $pid, array $processes): ?float
+{
+    for ($depth = 0; $depth < 64 && isset($processes[$pid]); $depth++, $pid = $processes[$pid]['ppid']) {
+        ['uid' => $uid, 'argv' => $argv, 'start' => $start] = $processes[$pid];
+        if ($uid !== 0 || !str_starts_with(basename($argv[0] ?? ''), 'php')) continue;
+        if (basename($argv[1] ?? '') === 'cloudpanel-bridge.php') return str_starts_with($argv[2] ?? '', '--site-move-') ? null : $start;
+    }
+    return null;
+}
+
+/**
+ * What runs of a website, with the start of the panel's request behind it as
+ * 'request'. From the moment $marked that a website is marked as being moved,
+ * the panel refuses every change, so requests that began later only read for a
+ * page and are left out. PHP-FPM keeps idle workers that get no requests while
+ * Nginx answers 503.
+ */
+function moveWebsitePrograms(array $ids, float $marked = INF, bool $php = false): array
+{
+    $processes = moveProcesses();
+    $programs = [];
+    foreach ($processes as $pid => $process) {
+        if (!moveOwnUid($ids, $process['uid']) || !$php && str_starts_with($process['name'], 'php-fpm')) continue;
+        $request = movePanelRequest($pid, $processes);
+        // The start is only known to a hundredth of a second.
+        if ($request === null || $request <= $marked + 0.05) $programs[$pid] = ['request' => $request] + $process;
+    }
+    return $programs;
+}
+
+/** The service of the server that keeps this program running, '' for none. */
+function moveKeptBy(int $pid, array $processes): string
+{
+    if (preg_match('#^/system\.slice/(?:system-[^/]+\.slice/)?([^/]+\.service)(?:/|$)#', $processes[$pid]['cgroup'], $match) !== 1) return '';
+    $main = (int) moveRun(['/usr/bin/systemctl', 'show', '--property=MainPID', '--value', '--', $match[1]], 20)['stdout'];
+    for ($depth = 0; $main > 1 && $depth < 64 && isset($processes[$pid]); $depth++, $pid = $processes[$pid]['ppid']) if ($pid === $main) return $match[1];
+    return '';
 }
 
 /**
@@ -548,7 +592,10 @@ function moveRuntimeSnapshot(array $account, array $ids): array
     // Editors connected over SSH leave their own server running, and a browser
     // its crash reporter. A call of PM2 (the panel asks for its list) ends by itself.
     $useful = static fn(int $pid): bool => preg_match('#/\.[a-z-]+-server/|^\S*crashpad_handler(?: |$)|^(?:\S*node(?:js)? )?\S*/pm2(?: |$)#', implode(' ', $processes[$pid]['argv'])) !== 1;
-    foreach (array_filter([...moveTopProcesses($sorted['manual'], $processes), ...moveSessionPrograms($sorted['session'], $processes)], $useful) as $pid) $snapshot['manual'][] = moveManualCommand($pid, $processes[$pid], $home);
+    // Commands that the panel runs for a page or a terminal end by themselves too.
+    $manual = array_filter(moveTopProcesses($sorted['manual'], $processes), static fn(int $pid): bool => movePanelRequest($pid, $processes) === null);
+    foreach (array_filter($manual, $useful) as $pid) $snapshot['manual'][] = ['keptBy' => moveKeptBy($pid, $processes)] + moveManualCommand($pid, $processes[$pid], $home);
+    foreach (array_filter(moveSessionPrograms($sorted['session'], $processes), $useful) as $pid) $snapshot['manual'][] = moveManualCommand($pid, $processes[$pid], $home);
     $reboot = $sorted['cron'] ? moveRebootCommands($account['name']) : [];
     foreach (moveTopProcesses($sorted['cron'], $processes) as $pid) if (moveFromReboot($processes[$pid]['argv'], $reboot)) $snapshot['manual'][] = ['reboot' => true] + moveManualCommand($pid, $processes[$pid], $home);
     return $snapshot;
@@ -615,8 +662,8 @@ function moveStartsPm2(array $service): bool
     return false;
 }
 
-/** Stops everything of $snapshot so that it stays stopped after a reboot. */
-function moveRuntimeStop(array $account, array $ids, array $snapshot): void
+/** Stops everything of $snapshot so that it stays stopped after a reboot. For $marked see moveWebsitePrograms(). */
+function moveRuntimeStop(array $account, array $ids, array $snapshot, float $marked = INF): void
 {
     // The list as it runs now, which the other server starts from. It is saved
     // before any service stops: the one of PM2 ends its programs.
@@ -634,34 +681,110 @@ function moveRuntimeStop(array $account, array $ids, array $snapshot): void
     }
     if ($snapshot['docker'] && pathIsSocket('/run/user/' . $account['uid'] . '/docker.sock')) {
         $running = array_column(array_filter($snapshot['docker']['containers'], static fn(array $container): bool => $container['running']), 'id');
-        if ($running) moveUserMust($account, array_merge(['docker', 'stop', '--time', '90'], $running), 'The containers could not be stopped.', 400);
+        if ($running) moveContainersStop($account, $ids, $running);
         moveUserRun($account, ['systemctl', '--user', 'stop', 'docker.service', 'docker.socket'], 120);
     }
     moveRun(['/usr/bin/loginctl', 'disable-linger', $account['name']], 30);
     moveRun(['/usr/bin/systemctl', 'stop', 'user@' . $account['uid'] . '.service'], 150);
-    moveKillProcesses($ids);
+    moveKillProcesses($ids, $marked);
 }
 
-/** Ends every process of the website and fails when any comes back. */
-function moveKillProcesses(array $ids): void
+/** The number of a container's stop signal, 0 for one that is not known. */
+function moveSignal(string $name): int
 {
-    $own = static fn(int $uid): bool => moveOwnUid($ids, $uid);
+    if ($name === '') return 15;
+    if (ctype_digit($name)) return (int) $name;
+    if (preg_match('/^SIGRTMIN\+(\d{1,2})$/D', $name, $match) === 1) return 34 + (int) $match[1];
+    $name = str_starts_with($name, 'SIG') ? $name : 'SIG' . $name;
+    return ['SIGHUP' => 1, 'SIGINT' => 2, 'SIGQUIT' => 3, 'SIGKILL' => 9, 'SIGUSR1' => 10, 'SIGUSR2' => 12, 'SIGTERM' => 15, 'SIGWINCH' => 28][$name] ?? 0;
+}
+
+/**
+ * Whether the main program of a container reacts to a signal, from its
+ * /proc/<pid>/status and /proc/<pid>/syscall. Linux drops one that the first
+ * process of a container neither handles nor waits for.
+ */
+function moveHeedsSignal(string $status, int $signal, string $call): bool
+{
+    if ($signal < 1 || $signal > 64 || preg_match('/^NSpid:.*\t1$/m', $status) !== 1) return true;
+    foreach (['SigBlk', 'SigCgt'] as $mask) {
+        if (preg_match('/^' . $mask . ':\s*([0-9a-f]{16})$/m', $status, $match) !== 1) return true;
+        if ((hexdec($match[1][15 - intdiv($signal - 1, 4)]) >> (($signal - 1) % 4)) & 1) return true;
+    }
+    // While a program such as tini sleeps in sigtimedwait() (128, on ARM 137,
+    // 32 bit 177 and 421), Linux shows the signals it waits for as not blocked.
+    // One that is not asleep, or cannot be looked at, gets the benefit of the doubt.
+    return preg_match('/^-?\d+ /', $call) !== 1 || preg_match('/^(?:128|137|177|421) /', $call) === 1;
+}
+
+function moveReacts(int $pid, int $signal): bool
+{
+    return moveHeedsSignal((string) @file_get_contents('/proc/' . $pid . '/status'), $signal, (string) @file_get_contents('/proc/' . $pid . '/syscall'));
+}
+
+/**
+ * How many seconds a container may take to stop. $before and $now: whether its
+ * main program reacted to the signal before the request, and still does.
+ */
+function moveStopPatience(bool $before, bool $now, string $asked): int
+{
+    if ($now) return 90;
+    // It never will: Docker would end it the same way, only later.
+    if (!$before) return 3;
+    // It took the signal once and may be finishing its work, or it is a Node.js
+    // program without a handler, which looks the same: as long as Docker waits.
+    return (int) $asked < 0 ? 90 : min(90, max(10, (int) $asked));
+}
+
+/** Stops containers without waiting for a program that ignores the request. */
+function moveContainersStop(array $account, array $ids, array $containers): void
+{
+    $rows = moveUserMust($account, array_merge(['docker', 'inspect', '--type', 'container', '--format', '{{.State.Pid}} {{json .Config.StopTimeout}} {{.Config.StopSignal}}'], $containers), 'The containers could not be read.', 60);
+    $main = [];
+    foreach (preg_split('/\R/', trim($rows)) ?: [] as $row) {
+        [$pid, $asked, $signal] = array_pad(explode(' ', trim($row), 3), 3, '');
+        if ((int) $pid > 1) $main[(int) $pid] = [moveSignal($signal), $asked, moveReacts((int) $pid, moveSignal($signal))];
+    }
+    $began = microtime(true);
+    $watch = static function () use (&$main, $ids, $began): void {
+        $seconds = microtime(true) - $began;
+        if ($seconds < 3) return;
+        foreach ($main as $pid => [$signal, $asked, $reacted]) {
+            if ($seconds < moveStopPatience($reacted, moveReacts($pid, $signal), $asked)) continue;
+            // The number comes from the website's own Docker, so it must be a process of the website.
+            if (preg_match('/^Uid:\s*(\d+)/m', (string) @file_get_contents('/proc/' . $pid . '/status'), $uid) === 1 && moveOwnUid($ids, (int) $uid[1])) posix_kill($pid, SIGKILL);
+            unset($main[$pid]);
+        }
+    };
+    moveUserMust($account, array_merge(['docker', 'stop', '--time', '90'], $containers), 'The containers could not be stopped.', 400, ['tick' => $watch]);
+}
+
+/** Ends every process of the website and fails when any comes back. For $marked see moveWebsitePrograms(). */
+function moveKillProcesses(array $ids, float $marked = INF): void
+{
     for ($round = 0; $round < 40; $round++) {
-        $processes = array_filter(moveProcesses(), static fn(array $process): bool => $own($process['uid']));
-        // PHP-FPM keeps idle workers; they get no requests while Nginx answers 503.
-        if (!array_filter($processes, static fn(array $process): bool => $round < 2 || !str_starts_with($process['name'], 'php-fpm'))) break;
-        $left = array_keys($processes);
-        foreach ($left as $pid) @posix_kill($pid, $round < 12 ? SIGTERM : SIGKILL);
+        $programs = moveWebsitePrograms($ids, $marked, true);
+        if (!array_filter($programs, static fn(array $process): bool => $round < 2 || !str_starts_with($process['name'], 'php-fpm'))) break;
+        foreach (array_keys($programs) as $pid) @posix_kill($pid, $round < 12 ? SIGTERM : SIGKILL);
         usleep(250000);
     }
-    // Something outside the website may start its programs again.
-    for ($check = 0; $check < 10; $check++) {
+    // Most programs that start themselves again do it at once. For the others
+    // the old server looks again until it hands the website over.
+    $deadline = microtime(true) + 20;
+    for ($quiet = 0; $quiet < 3; $quiet++) {
         usleep(400000);
-        foreach (moveProcesses() as $pid => $process) {
-            if (!$own($process['uid']) || str_starts_with($process['name'], 'php-fpm')) continue;
-            throw new MoveProblem('A program of the website started again by itself: ' . moveCommandLabel($process['argv'] ?: [$process['name']]));
+        foreach (moveWebsitePrograms($ids, $marked) as $pid => $process) {
+            // A request of the panel that began earlier goes on with its next command.
+            if ($process['request'] === null || microtime(true) > $deadline) throw moveStartedAgain($process);
+            @posix_kill($pid, SIGKILL);
+            $quiet = -1;
         }
     }
+}
+
+function moveStartedAgain(array $process): MoveProblem
+{
+    return new MoveProblem('A program of the website started again by itself: ' . moveCommandLabel($process['argv'] ?: [$process['name']]) . '.');
 }
 
 /**

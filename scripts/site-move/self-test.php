@@ -229,6 +229,30 @@ function moveSelfTest(): never
     }
     moveExpect('the waiting page is well formed', 1, count(moveNginxParse(moveWaitingVhost('shop.example.com', $member['servers']))));
 
+    // Containers: Python as the first process ignores SIGTERM, MySQL handles it, systemd keeps it blocked and tini sleeps until it comes.
+    $process = static fn(string $blocked, string $caught, string $inside = "\t1"): string => "Uid:\t100000\nNSpid:\t4711" . $inside . "\nSigBlk:\t" . $blocked . "\nSigCgt:\t" . $caught . "\n";
+    [$none, $term, $every, $poll] = ['0000000000000000', '0000000000004000', 'fffffffe7fc1feff', "7 0x7ffd 0x1 0xffffffff 0x0 0x8 0x0 0x7ffc 0x7f1c\n"];
+    moveExpect('which programs react to a stop signal', [false, false, true, true, true, true, true, false, true, true, true], [
+        moveHeedsSignal($process($none, '0000000000000002'), 15, $poll), moveHeedsSignal($process($none, $none), 15, $poll), moveHeedsSignal($process($none, $term), 15, $poll), moveHeedsSignal($process($term, $none), 15, $poll),
+        moveHeedsSignal($process($none, $every), 64, $poll), moveHeedsSignal($process($none, $none, ''), 15, $poll), moveHeedsSignal($process($none, $none), 0, $poll), moveHeedsSignal($process($none, $term), 3, $poll),
+        moveHeedsSignal($process($none, $none), 15, "128 0x7ffd 0x7ffc 0x7ffb 0x8 0x0 0x0 0x7ffc 0x7f1c\n"), moveHeedsSignal($process($none, $none), 15, "running\n"), moveHeedsSignal($process($none, $none), 15, ''),
+    ]);
+    moveExpect('how long a container may take to stop', [90, 90, 3, 10, 10, 60, 90, 90], [
+        moveStopPatience(true, true, 'null'), moveStopPatience(false, true, '5'), moveStopPatience(false, false, '60'), moveStopPatience(true, false, 'null'),
+        moveStopPatience(true, false, '1'), moveStopPatience(true, false, '60'), moveStopPatience(true, false, '-1'), moveStopPatience(true, false, '600'),
+    ]);
+
+    // Commands that the panel runs for a page are no programs of the website.
+    $line = static fn(int $parent, int $uid, string $command, float $start): array => ['ppid' => $parent, 'uid' => $uid, 'argv' => explode(' ', $command), 'start' => $start];
+    $running = [
+        10 => $line(1, 0, '/usr/bin/php /x/cloudpanel-bridge.php --daemon', 5.0), 11 => $line(10, 0, '/usr/bin/php /x/cloudpanel-bridge.php --daemon', 50.5),
+        12 => $line(11, 0, '/usr/bin/sudo -n -u shop -- git status', 51.0), 13 => $line(12, 1000, 'git status', 51.0),
+        20 => $line(1, 0, '/usr/bin/php /x/cloudpanel-bridge.php --site-move-run id switch', 40.0), 21 => $line(20, 1000, 'node app.js', 52.0),
+        30 => $line(1, 1000, '/usr/bin/php /x/cloudpanel-bridge.php', 53.0), 40 => $line(1, 0, 'sudo -u shop /x/cloudpanel-bridge.php', 53.0), 41 => $line(40, 1000, 'node worker.js', 53.0),
+    ];
+    moveExpect('which commands a page of the panel runs', [50.5, null, null, null], [movePanelRequest(13, $running), movePanelRequest(21, $running), movePanelRequest(30, $running), movePanelRequest(41, $running)]);
+    moveExpect('names of stop signals', [15, 3, 15, 2, 37, 0], array_map('moveSignal', ['', 'SIGQUIT', 'TERM', '2', 'SIGRTMIN+3', 'SIGFOO']));
+
     // Services: only settings that cannot reach root.
     $record = moveUnitRecord('shop.service', "[Unit]\nRequires=x.service\n[Service]\nUser=shop\nExecStart=/usr/bin/node \\\n  app.js\nEnvironment=\"A=b c\"\nWorkingDirectory=/home/shop/app\n[Install]\nWantedBy=multi-user.target\n", 'shop', '/home/shop');
     moveExpect('a usual service', [[], []], [$record['unit'], $record['problems']]);

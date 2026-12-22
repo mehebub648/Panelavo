@@ -156,6 +156,16 @@ printf 'PATH=/usr/local/bin:/usr/bin:/bin\\n@reboot pm2 resurrect\\n' | crontab 
   await deploy(servers.old, site.domain, "node");
   return site;
 }
+// Needs five seconds to save when it is stopped, and remembers when it was not given them.
+const KEEPER = `import os, signal, sys, time
+path = '/data/' + sys.argv[1]
+if os.path.exists(path) and open(path).read() == 'running': open(path + '.killed', 'a').write('x')
+open(path, 'w').write('running')
+def stop(*_):
+    time.sleep(5); open(path, 'w').write('saved'); sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+while True: signal.pause()
+`;
 async function createDocker() {
   const site = await createSite({ type: "docker" }, `box${tag}.move.test`);
   const compose = `services:
@@ -167,6 +177,22 @@ async function createDocker() {
     ports: ["127.0.0.1:${site.port}:8000"]
     volumes: ["./app.py:/app.py:ro", "data:/data"]
     depends_on: { prepare: { condition: service_completed_successfully } }
+  # Two usual ways to pass a stop signal on: a small init, and a shell that listens once.
+  keeper:
+    image: public.ecr.aws/docker/library/python:3.13-alpine
+    init: true
+    user: "1234:1234"
+    command: python /keeper.py keeper
+    restart: unless-stopped
+    volumes: ["./keeper.py:/keeper.py:ro", "data:/data"]
+    depends_on: { prepare: { condition: service_completed_successfully } }
+  wrapped:
+    image: public.ecr.aws/docker/library/python:3.13-alpine
+    user: "1234:1234"
+    command: ["sh", "-c", "trap 'kill -TERM $$PID' TERM; python /keeper.py wrapped & PID=$$!; wait $$PID; trap - TERM; wait $$PID"]
+    restart: unless-stopped
+    volumes: ["./keeper.py:/keeper.py:ro", "data:/data"]
+    depends_on: { prepare: { condition: service_completed_successfully } }
   prepare:
     image: public.ecr.aws/docker/library/python:3.13-alpine
     command: chown 1234:1234 /data
@@ -175,7 +201,7 @@ volumes:
   data:
 `;
   // The account in the container is another one than the website's.
-  shell(servers.old, `${put(site.user, `${site.root}/compose.yaml`, compose)}\n${put(site.user, `${site.root}/app.py`, PYTHON)}\nchmod o+r ${site.root}/app.py`);
+  shell(servers.old, `${put(site.user, `${site.root}/compose.yaml`, compose)}\n${put(site.user, `${site.root}/app.py`, PYTHON)}\n${put(site.user, `${site.root}/keeper.py`, KEEPER)}\nchmod o+r ${site.root}/*.py`);
   await act(servers.old, site.domain, { action: "fix", fix: "initialize-rootless-runtime" });
   await deploy(servers.old, site.domain, "compose");
   return site;
@@ -273,10 +299,26 @@ async function connect(site) {
   say(`   ready, about ${ready.estimate} seconds offline`);
   return id;
 }
+/** Somebody keeps looking at the website in the old panel; these pages run commands as its account. */
+function onlooker(site) {
+  let [pages, stopped] = [0, false];
+  const loop = (async () => {
+    while (!stopped) {
+      for (const name of ["git", "logs", "actions"]) await section(servers.old, site.domain, name).then(() => pages++, () => sleep(500));
+    }
+  })();
+  return async () => {
+    stopped = true;
+    await loop;
+    return pages;
+  };
+}
 async function switchOver(id, site, visits) {
   visits.resetGap();
+  const looked = onlooker(site);
   await step(id, { action: "switch", acceptLongDowntime: true });
-  const move = await until(id, ["moved"]);
+  const move = await until(id, ["moved"]).finally(looked);
+  say(`   ${await looked()} pages of the website were opened in the old panel meanwhile`);
   await sleep(3_000);
   say(`   offline for ${visits.gapSeconds()} seconds as visitors saw it, ${move.offline} by the server`);
   check("visitors waited less than two minutes", visits.gapSeconds() < 120);
@@ -418,6 +460,8 @@ const moveDocker = async () => moveSite(await createDocker(), {
     await deploy(servers.new, domain, "compose");
     const volumes = shell(servers.new, `uid=$(id -u ${user}); sudo -u ${user} docker -H "unix:///run/user/$uid/docker.sock" volume ls -q`).split("\n");
     check("Docker kept its one volume", volumes.length === 1, volumes.join(", "));
+    const kept = shell(servers.new, `cd /home/${user}/.local/share/docker/volumes/${volumes[0]}/_data && ls`).split("\n");
+    check("containers were given the time to save", kept.includes("keeper") && kept.includes("wrapped") && !kept.some((name) => name.endsWith(".killed")), kept.join(", "));
     await complete(site, visits, servers.new);
   },
 });
