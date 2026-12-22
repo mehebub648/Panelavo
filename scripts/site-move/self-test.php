@@ -314,7 +314,7 @@ function moveSelfTest(): never
     moveExpect('ids of a move', [true, false, false], array_map('moveIsId', ['7f0a2f1e-0a3b-4c5d-8e6f-001122334455', '../7f0a2f1e-0a3b-4c5d-8e6f-00112233', null]));
     if (function_exists('posix_getpwnam')) {
         $ids = moveIds([['name' => 'a', 'uid' => 1005, 'gid' => 1006], ['name' => 'b', 'uid' => 1007, 'gid' => 1006]], ['start' => 231072], null);
-        moveExpect('ids of a website', [[0, 1005, 1], [1, 231072, 65536], [65538, 1007, 1]], array_slice($ids['uids'], 0, 3));
+        moveExpect('ids of a website', [[0, 1005, 1], [1, 231072, 65536], [65537, 1007, 1]], array_slice($ids['uids'], 0, 3));
         moveExpect('a shared group appears once', [0, 1006, 1], $ids['gids'][0]);
         moveExpect('own processes', [true, true, true, false, false], array_map(static fn(int $uid): bool => moveOwnUid($ids, $uid), [1005, 1007, 231072, 33, 0]));
     }

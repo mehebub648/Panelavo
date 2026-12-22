@@ -1,0 +1,30 @@
+# Test branch only: the parts that need Linux, side by side.
+name: Website move, quick checks
+on:
+  push:
+    branches: [site-move-test]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: self-test
+            run: php scripts/cloudpanel-bridge.php --self-test-site-move
+          - name: file copy
+            run: sudo timeout 900 php scripts/test-site-move.php
+          - name: shell
+            run: |
+              for file in scripts/verify-self-update.sh scripts/test-self-update-recovery.sh scripts/site-move-e2e/servers.sh; do bash -n "$file"; done
+              shellcheck --severity=warning setup.sh scripts/panelavo-move-ssh scripts/panelavo-move-serve scripts/panelavo-move-pipe scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-broker-contract.sh
+              bash scripts/verify-broker-contract.sh
+          - name: updater
+            run: bash scripts/verify-self-update.sh
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: ${{ matrix.run }}
