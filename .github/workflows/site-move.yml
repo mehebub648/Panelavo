@@ -4,6 +4,8 @@ name: Website move between two servers
 # between them. Takes about an hour, so it is started by hand:
 # gh workflow run site-move.yml --ref <branch>
 on:
+  push:
+    branches: [site-move-test]
   workflow_dispatch:
 
 permissions:
