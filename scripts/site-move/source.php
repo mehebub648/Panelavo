@@ -1155,6 +1155,8 @@ function moveForward(string $id, array $input): array
     $header = (string) ($input['header'] ?? '');
     if (!movePublicAddress($address) || preg_match('/^[0-9a-f]{32}$/', $header) !== 1) throw new MoveProblem('The address of the new server is not valid.');
     $snapshot = moveRead($directory . '/snapshot.json') ?? throw new MoveProblem('The saved state of the website is missing.');
+    // What such a program wrote after the last copy would be lost.
+    foreach ($snapshot['members'] as $member) moveNothingRuns($member['ids']);
     $trust = moveForwardTrust($id, $snapshot, []);
     $expected = is_array($input['answers'] ?? null) ? $input['answers'] : [];
     foreach ($snapshot['members'] as $index => $member) {

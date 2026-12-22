@@ -709,13 +709,20 @@ function moveKillProcesses(array $ids): void
         foreach ($left as $pid) @posix_kill($pid, $round < 12 ? SIGTERM : SIGKILL);
         usleep(250000);
     }
-    // Something outside the website may start its programs again.
-    for ($check = 0; $check < 10; $check++) {
+    // Most programs that start themselves again do it at once. For the others
+    // the old server looks a second time before it hands the website over.
+    for ($check = 0; $check < 3; $check++) {
         usleep(400000);
-        foreach (moveProcesses() as $pid => $process) {
-            if (!$own($process['uid']) || str_starts_with($process['name'], 'php-fpm')) continue;
-            throw new MoveProblem('A program of the website started again by itself: ' . moveCommandLabel($process['argv'] ?: [$process['name']]));
-        }
+        moveNothingRuns($ids);
+    }
+}
+
+/** Something outside the website may have started its programs again. */
+function moveNothingRuns(array $ids): void
+{
+    foreach (moveProcesses() as $process) {
+        if (!moveOwnUid($ids, $process['uid']) || str_starts_with($process['name'], 'php-fpm')) continue;
+        throw new MoveProblem('A program of the website started again by itself: ' . moveCommandLabel($process['argv'] ?: [$process['name']]));
     }
 }
 

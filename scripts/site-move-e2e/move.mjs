@@ -134,7 +134,9 @@ async function createPhp() {
   await section(servers.old, site.domain, "cron-jobs", { action: "add", schedule: "* * * * *", command: `echo run >> /home/${site.user}/cron.log` });
   shell(
     servers.old,
+    // The move may begin before the first full minute of the cron job.
     `sudo -u ${site.user} mkdir -p ${site.root}/uploads
+${put(site.user, `/home/${site.user}/cron.log`, "created\n")}
 ${put(site.user, `/home/${site.user}/db-password`, secret)}
 ${put(site.user, `${site.root}/index.php`, PHP)}
 sudo -u ${site.user} ln -sfn uploads ${site.root}/latest
