@@ -2719,8 +2719,8 @@ function mutateAccountSshKey(User $actor, array $operation): array
 function configuredSiteRootDirectory(Site $site, ?string $directory = null): string
 {
     global $input;
-    $configured = $directory ?? (array_key_exists('applicationRootDirectory', $input)
-        && is_string($input['applicationRootDirectory'])
+    // The programs of a website move have no request, so no input either.
+    $configured = $directory ?? (is_string($input['applicationRootDirectory'] ?? null)
         ? $input['applicationRootDirectory']
         : (string) $site->getRootDirectory());
     $relative = trim(str_replace('\\', '/', $configured), '/');

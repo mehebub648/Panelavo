@@ -300,13 +300,27 @@ async function takenOver(id, site) {
   check("it kept its type and category", listed.type === site.type && listed.category === site.category, `${listed.type} ${listed.category}`);
 }
 
-async function moveSite(site, { before, after } = {}) {
+/** A cancelled move leaves nothing on the new server and the website where it was. */
+async function cancelled(id, site, visits) {
+  const { domain, user } = (await moveOf(id)).websites[0];
+  await step(id, { action: "cancel" });
+  await until(id, ["cancelled"]);
+  check("the copy is gone after cancelling", shell(servers.new, `id ${user} 2>/dev/null || true; ls -d /home/${user} /etc/nginx/sites-enabled/${domain}.conf 2>/dev/null || true`) === "");
+  check("the new panel does not list it", !(await panel(servers.new, "/api/sites")).sites.some((item) => item.domain === domain));
+  await complete(site, visits, servers.old);
+}
+
+async function moveSite(site, { cancelFirst = false, before, after } = {}) {
   say(`=== ${site.type}: ${site.alias} (${site.domain}) ===`);
   const visits = visitors(site);
   try {
     await sleep(5_000);
     await stored(servers.old, site.alias);
-    const id = await connect(site);
+    let id = await connect(site);
+    if (cancelFirst) {
+      await cancelled(id, site, visits);
+      id = await connect(site);
+    }
     await before?.(id, site, visits);
     const move = await switchOver(id, site, visits);
     await takenOver(id, site);
@@ -391,6 +405,7 @@ const moveNode = async () => moveSite(await createNode(), {
   },
 });
 const moveDocker = async () => moveSite(await createDocker(), {
+  cancelFirst: true,
   before: async (id, site, visits) => {
     await switchOver(id, site, visits);
     await goBack(id, site, visits);
