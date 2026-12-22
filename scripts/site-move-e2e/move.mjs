@@ -3,6 +3,7 @@
 // address. Fails when an answered write is missing afterwards.
 //
 // Usage: node move.mjs <work folder> [php|node|docker ...], all three by default
+// MOVE_TAG=-2 gives the websites other names for another run on the same servers.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -11,6 +12,7 @@ import { join } from "node:path";
 
 const work = process.argv[2];
 const wanted = process.argv.length > 3 ? process.argv.slice(3) : ["php", "node", "docker"];
+const tag = process.env.MOVE_TAG ?? "";
 const password = readFileSync(join(work, "password"), "utf8").trim();
 const ca = readFileSync(join(work, "ca.pem"));
 const servers = {
@@ -73,7 +75,7 @@ const section = (server, domain, name, body) =>
 // --- Three small applications. Each keeps every number it was sent. ----------------------
 
 const PHP = `<?php
-$db = new PDO('mysql:host=127.0.0.1;dbname=shop-db', 'shop-user', trim(file_get_contents(__DIR__ . '/../../db-password')), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$db = new PDO('mysql:host=127.0.0.1;dbname=shop-db${tag}', 'shop-user${tag}', trim(file_get_contents(__DIR__ . '/../../db-password')), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 $db->exec('CREATE TABLE IF NOT EXISTS numbers (n INT PRIMARY KEY) ENGINE=InnoDB');
 if (isset($_GET['add'])) { $s = $db->prepare('INSERT IGNORE INTO numbers VALUES (?)'); $s->execute([(int) $_GET['add']]); file_put_contents(__DIR__ . '/uploads/' . (int) $_GET['add'], 'x'); echo 'saved'; exit; }
 $rows = $db->query('SELECT n FROM numbers')->fetchAll(PDO::FETCH_COLUMN);
@@ -125,10 +127,10 @@ async function createPhp() {
   const options = await panel(servers.old, "/api/sites/options").catch(() => null);
   const site = await createSite(
     { type: "php", phpVersion: options?.phpVersions?.at(-1) ?? "8.3", vhostTemplate: "Generic" },
-    "shop.move.test",
+    `shop${tag}.move.test`,
   );
   const secret = `${password}-Db1`;
-  await section(servers.old, site.domain, "databases", { action: "add", name: "shop-db", username: "shop-user", password: secret });
+  await section(servers.old, site.domain, "databases", { action: "add", name: `shop-db${tag}`, username: `shop-user${tag}`, password: secret });
   await section(servers.old, site.domain, "cron-jobs", { action: "add", schedule: "* * * * *", command: `echo run >> /home/${site.user}/cron.log` });
   shell(
     servers.old,
@@ -141,7 +143,7 @@ sudo -u ${site.user} dd if=/dev/urandom of=${site.root}/large.bin bs=1M count=20
   return site;
 }
 async function createNode() {
-  const site = await createSite({ type: "nodejs", nodeVersion: "22" }, "app.move.test");
+  const site = await createSite({ type: "nodejs", nodeVersion: "22" }, `app${tag}.move.test`);
   const manifest = JSON.stringify({ name: "app", version: "1.0.0", private: true, scripts: { start: "node server.js" } });
   shell(
     servers.old,
@@ -153,7 +155,7 @@ printf 'PATH=/usr/local/bin:/usr/bin:/bin\\n@reboot pm2 resurrect\\n' | crontab 
   return site;
 }
 async function createDocker() {
-  const site = await createSite({ type: "docker" }, "box.move.test");
+  const site = await createSite({ type: "docker" }, `box${tag}.move.test`);
   const compose = `services:
   web:
     image: python:3.13-alpine
@@ -232,12 +234,12 @@ async function complete(site, visits, where) {
 // --- The move ----------------------------------------------------------------------------
 
 const moveOf = async (id) => (await panel(servers.new, `/api/site-moves/${id}`)).move;
-async function until(id, states, minutes = 15) {
+async function until(id, states, { minutes = 15, interrupted = false } = {}) {
   let label = "";
   for (const end = Date.now() + minutes * 60_000; Date.now() < end; await sleep(1_500)) {
     const move = await moveOf(id);
     if (move?.progress?.label && move.progress.label !== label) say(`   ${(label = move.progress.label)}`);
-    if (move && states.includes(move.state) && !move.busy) return move;
+    if (move && states.includes(move.state) && !move.busy && (!move.error || interrupted)) return move;
     if (move?.error && !move.busy) throw new Error(`The move stopped in ${move.state}: ${move.error}`);
   }
   throw new Error(`The move did not reach ${states}.`);
@@ -330,7 +332,7 @@ async function interrupted(id, site, visits) {
   check("the old server stopped the website for the switch", ["frozen", "freezing"].includes(state), state);
   shell(servers.new, `systemctl kill --signal=KILL panelavo-move-${id}.service`);
   say("   stopped the worker during the switch");
-  const move = await until(id, ["ready", "moved"]);
+  const move = await until(id, ["ready", "moved"], { interrupted: true });
   await sleep(3_000);
   say(`   it ended as ${move.state}, offline for ${visits.gapSeconds()} seconds`);
   await complete(site, visits, servers.old);

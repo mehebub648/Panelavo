@@ -1,0 +1,178 @@
+# Test branch only: the servers stay installed after a failure and repeat the
+# move with every push. The log of each round is an artifact.
+name: Website move, rounds
+on:
+  push:
+    branches: [site-move-test]
+permissions:
+  contents: read
+jobs:
+  move:
+    if: contains(github.event.head_commit.message, '[rounds]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        website: [php, node, docker]
+    name: ${{ matrix.website }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.1
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils libvirt-daemon-system virtinst cloud-image-utils >/dev/null
+          sudo systemctl start libvirtd
+      - name: Install
+        run: |
+          mkdir -m 0700 "${RUNNER_TEMP}/move"
+          sudo bash scripts/site-move-e2e/servers.sh "${RUNNER_TEMP}/move" "${GITHUB_WORKSPACE}"
+      - id: r1
+        if: success()
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 1 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r1.outcome == 'success' || steps.r1.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-1-${{ steps.r1.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r2
+        if: steps.r1.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 2 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r2.outcome == 'success' || steps.r2.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-2-${{ steps.r2.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r3
+        if: steps.r2.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 3 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r3.outcome == 'success' || steps.r3.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-3-${{ steps.r3.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r4
+        if: steps.r3.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 4 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r4.outcome == 'success' || steps.r4.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-4-${{ steps.r4.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r5
+        if: steps.r4.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 5 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r5.outcome == 'success' || steps.r5.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-5-${{ steps.r5.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r6
+        if: steps.r5.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 6 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r6.outcome == 'success' || steps.r6.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-6-${{ steps.r6.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r7
+        if: steps.r6.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 7 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r7.outcome == 'success' || steps.r7.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-7-${{ steps.r7.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r8
+        if: steps.r7.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 8 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r8.outcome == 'success' || steps.r8.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-8-${{ steps.r8.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r9
+        if: steps.r8.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 9 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r9.outcome == 'success' || steps.r9.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-9-${{ steps.r9.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r10
+        if: steps.r9.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 10 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r10.outcome == 'success' || steps.r10.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-10-${{ steps.r10.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r11
+        if: steps.r10.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 11 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r11.outcome == 'success' || steps.r11.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-11-${{ steps.r11.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r12
+        if: steps.r11.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 12 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r12.outcome == 'success' || steps.r12.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-12-${{ steps.r12.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r13
+        if: steps.r12.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 13 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r13.outcome == 'success' || steps.r13.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-13-${{ steps.r13.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r14
+        if: steps.r13.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 14 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r14.outcome == 'success' || steps.r14.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-14-${{ steps.r14.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r15
+        if: steps.r14.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 15 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r15.outcome == 'success' || steps.r15.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-15-${{ steps.r15.outcome }}
+          path: ${{ runner.temp }}/round.log
+      - id: r16
+        if: steps.r15.outcome == 'failure'
+        continue-on-error: true
+        run: set -o pipefail; bash scripts/site-move-e2e/round.sh "${RUNNER_TEMP}/move" ${{ matrix.website }} 16 2>&1 | tee "${RUNNER_TEMP}/round.log"
+      - if: steps.r16.outcome == 'success' || steps.r16.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.website }}-16-${{ steps.r16.outcome }}
+          path: ${{ runner.temp }}/round.log

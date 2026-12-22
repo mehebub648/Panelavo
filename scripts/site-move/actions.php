@@ -371,6 +371,9 @@ function moveTendMain(): never
 /** Runs one of the bridge's command-line modes for moves. */
 function moveMain(array $arguments): never
 {
+    // Only requests of the broker find the classes of CloudPanel loaded already.
+    $classes = CLOUDPANEL_ROOT . '/vendor/autoload.php';
+    if (in_array($arguments[1], ['--site-move-serve', '--site-move-run', '--site-move-tend'], true) && is_file($classes)) require_once $classes;
     match ($arguments[1]) {
         '--site-move-serve' => count($arguments) === 4 ? moveServe((string) $arguments[2], (string) $arguments[3]) : exit(64),
         '--site-move-run' => count($arguments) === 4 ? moveWorkerMain((string) $arguments[2], (string) $arguments[3]) : exit(64),
