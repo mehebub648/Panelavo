@@ -54,7 +54,8 @@ foreach (['subordinateRange', 'cloudSshPublicKey'] as $name) {
 foreach (['common', 'services', 'databases', 'source', 'manifest', 'target', 'actions'] as $part) require $installed . '/site-move/' . $part . '.php';
 
 // --- An old website with everything that is awkward to copy ---
-sh('useradd -m -s /bin/bash site-91001; useradd -m -s /bin/bash site-91002; chmod 0770 /home/site-91001 /home/site-91002');
+// The machines of GitHub let everything in /home inherit a rule for their own account.
+sh('command -v setfacl >/dev/null || apt-get install -y acl >/dev/null; useradd -m -s /bin/bash site-91001; useradd -m -s /bin/bash site-91002; setfacl -R -b -k /home/site-91001 /home/site-91002; chmod 0770 /home/site-91001 /home/site-91002');
 foreach (['/etc/subuid', '/etc/subgid'] as $file) {
     $lines = preg_grep('/^site-9100/', file($file, FILE_IGNORE_NEW_LINES) ?: [], PREG_GREP_INVERT);
     file_put_contents($file, implode("\n", [...$lines, 'site-91001:3000000:65536', 'site-91002:4000000:65536']) . "\n");
@@ -69,7 +70,7 @@ $as('setfattr -n user.note -v hello htdocs/app/one 2>/dev/null || true; echo "lo
 sh('mkdir -p /home/site-91001/db/private; echo secret > /home/site-91001/db/private/data; echo open > /home/site-91001/db/open; chown -R 3000099:3000100 /home/site-91001/db; chmod 0700 /home/site-91001/db/private; chmod 4755 /home/site-91001/db/open');
 sh('mkdir /home/site-91001/htdocs/app/root-only; echo r > /home/site-91001/htdocs/app/root-only/file; chmod -R go-rwx /home/site-91001/htdocs/app/root-only; echo shared > /home/site-91001/htdocs/app/root-file; echo w > /home/site-91001/htdocs/app/www; chown www-data:www-data /home/site-91001/htdocs/app/www');
 sh('useradd -M other-customer; echo o > /home/site-91001/htdocs/app/of-other; chown other-customer: /home/site-91001/htdocs/app/of-other');
-sh('command -v setfacl >/dev/null || apt-get install -y acl >/dev/null; setfacl -R -m u:site-91001:rwX /home/site-91001/db; setfacl -m d:u:site-91001:rwx /home/site-91001/db');
+sh('setfacl -R -m u:site-91001:rwX /home/site-91001/db; setfacl -m d:u:site-91001:rwx /home/site-91001/db');
 $sqlite = "import sqlite3; c = sqlite3.connect('/home/site-91001/htdocs/app/app.sqlite'); c.execute('create table t(a)'); c.execute(\"insert into t values('/home/site-91001/htdocs/x')\"); c.commit()";
 sh('runuser -u site-91001 -- python3 -c ' . escapeshellarg($sqlite));
 
@@ -111,6 +112,15 @@ $call('files', false);
 check('a large file arrived', hash_file('sha256', '/home/site-91001/htdocs/app/large.bin'), hash_file('sha256', '/home/site-91002/htdocs/app/large.bin'));
 check('many files arrived', 20002, count(scandir('/home/site-91002/htdocs/app/many')));
 $as('rm -r htdocs/app/many htdocs/app/large.bin');
+// A rule for an account that does not move has no meaning on the new server.
+$as('setfacl -m u:other-customer:r htdocs/app/one');
+try {
+    $call('files', false);
+    check('a rule for another account is refused', true, false);
+} catch (MoveProblem $error) {
+    check('a rule for another account is refused', true, str_contains($error->getMessage(), 'access rules (ACL)'));
+}
+$as('setfacl -b htdocs/app/one');
 // The website runs on: a changed, a new and a deleted file, and a change with an old time.
 sleep(1);
 $as('printf new >> htdocs/app/one; rm htdocs/app/deleted-later; mkdir htdocs/app/later; echo "/home/site-91001/later" > htdocs/app/later/file');
