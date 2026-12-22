@@ -16,7 +16,8 @@ const PANELAVO_MOVE_CLOSE = 'for d in /proc/$$/fd/*; do n=${d##*/}; if [ "$n" -g
 /**
  * Runs a command as a website account, without PAM (the account may be expired).
  * With the option 'stays' it gets a systemd scope of its own: what it leaves
- * running must not end together with the service or SSH session that began it.
+ * running must not end together with the service or SSH session that began it,
+ * nor keep the priority and the private file mode of the program that did.
  */
 function moveUserRun(array $account, array $command, int $timeout = 120, array $options = []): array
 {
@@ -32,9 +33,9 @@ function moveUserRun(array $account, array $command, int $timeout = 120, array $
         'DBUS_SESSION_BUS_ADDRESS' => 'unix:path=' . $runtime . '/bus',
         'DOCKER_HOST' => 'unix://' . $runtime . '/docker.sock',
     ];
-    $scope = !empty($options['stays']) ? ['/usr/bin/systemd-run', '--quiet', '--collect', '--scope', '--unit=panelavo-site-' . $account['uid'] . '-' . bin2hex(random_bytes(4)), '--'] : [];
+    $scope = !empty($options['stays']) ? ['/usr/bin/systemd-run', '--quiet', '--collect', '--scope', '--nice=0', '--unit=panelavo-site-' . $account['uid'] . '-' . bin2hex(random_bytes(4)), '--'] : [];
     return moveRun(
-        array_merge($scope, ['/bin/bash', '-c', PANELAVO_MOVE_CLOSE, 'bash', '/usr/bin/setpriv', '--reuid=' . $account['uid'], '--regid=' . $account['gid'], '--init-groups', '--'], $command),
+        array_merge($scope, ['/bin/bash', '-c', ($scope ? 'umask 022; ' : '') . PANELAVO_MOVE_CLOSE, 'bash', '/usr/bin/setpriv', '--reuid=' . $account['uid'], '--regid=' . $account['gid'], '--init-groups', '--'], $command),
         $timeout,
         ['env' => $environment, 'cwd' => '/'] + $options,
     );
@@ -634,12 +635,66 @@ function moveRuntimeStop(array $account, array $ids, array $snapshot): void
     }
     if ($snapshot['docker'] && pathIsSocket('/run/user/' . $account['uid'] . '/docker.sock')) {
         $running = array_column(array_filter($snapshot['docker']['containers'], static fn(array $container): bool => $container['running']), 'id');
-        if ($running) moveUserMust($account, array_merge(['docker', 'stop', '--time', '90'], $running), 'The containers could not be stopped.', 400);
+        if ($running) moveContainersStop($account, $ids, $running);
         moveUserRun($account, ['systemctl', '--user', 'stop', 'docker.service', 'docker.socket'], 120);
     }
     moveRun(['/usr/bin/loginctl', 'disable-linger', $account['name']], 30);
     moveRun(['/usr/bin/systemctl', 'stop', 'user@' . $account['uid'] . '.service'], 150);
     moveKillProcesses($ids);
+}
+
+/** The number of a container's stop signal, 0 for one that is not known. */
+function moveSignal(string $name): int
+{
+    if ($name === '') return 15;
+    if (ctype_digit($name)) return (int) $name;
+    if (preg_match('/^SIGRTMIN\+(\d{1,2})$/D', $name, $match) === 1) return 34 + (int) $match[1];
+    $name = str_starts_with($name, 'SIG') ? $name : 'SIG' . $name;
+    return ['SIGHUP' => 1, 'SIGINT' => 2, 'SIGQUIT' => 3, 'SIGKILL' => 9, 'SIGUSR1' => 10, 'SIGUSR2' => 12, 'SIGTERM' => 15, 'SIGWINCH' => 28][$name] ?? 0;
+}
+
+/**
+ * Whether the main program of a container reacts to a signal, from its
+ * /proc/<pid>/status. Linux drops one that the first process of a container
+ * neither handles nor waits for.
+ */
+function moveHeedsSignal(string $status, int $signal): bool
+{
+    if ($signal < 1 || $signal > 64 || preg_match('/^NSpid:.*\t1$/m', $status) !== 1) return true;
+    foreach (['SigBlk', 'SigCgt'] as $mask) {
+        if (preg_match('/^' . $mask . ':\s*([0-9a-f]{16})$/m', $status, $match) !== 1) return true;
+        if ((hexdec($match[1][15 - intdiv($signal - 1, 4)]) >> (($signal - 1) % 4)) & 1) return true;
+    }
+    return false;
+}
+
+/**
+ * Stops containers without waiting for a program that ignores the request:
+ * Docker would end it the same way, only later. The others, such as databases,
+ * get at least 30 seconds, or as long as the container asks for.
+ */
+function moveContainersStop(array $account, array $ids, array $containers): void
+{
+    $rows = moveUserMust($account, array_merge(['docker', 'inspect', '--type', 'container', '--format', '{{.State.Pid}} {{json .Config.StopTimeout}} {{.Config.StopSignal}}'], $containers), 'The containers could not be read.', 60);
+    $main = [];
+    foreach (preg_split('/\R/', trim($rows)) ?: [] as $row) {
+        [$pid, $limit, $signal] = array_pad(explode(' ', trim($row), 3), 3, '');
+        if ((int) $pid > 1) $main[(int) $pid] = [min(90, max(30, (int) $limit)), moveSignal($signal)];
+    }
+    $began = microtime(true);
+    $watch = static function () use (&$main, $ids, $began): void {
+        $seconds = microtime(true) - $began;
+        if ($seconds < 3) return;
+        foreach ($main as $pid => [$limit, $signal]) {
+            $status = (string) @file_get_contents('/proc/' . $pid . '/status');
+            // The number comes from the website's own Docker, so it must be a process of the website.
+            $own = preg_match('/^Uid:\s*(\d+)/m', $status, $uid) === 1 && moveOwnUid($ids, (int) $uid[1]);
+            if ($own && $seconds < $limit && moveHeedsSignal($status, $signal)) continue;
+            if ($own) posix_kill($pid, SIGKILL);
+            unset($main[$pid]);
+        }
+    };
+    moveUserMust($account, array_merge(['docker', 'stop', '--time', '90'], $containers), 'The containers could not be stopped.', 400, ['tick' => $watch]);
 }
 
 /** Ends every process of the website and fails when any comes back. */

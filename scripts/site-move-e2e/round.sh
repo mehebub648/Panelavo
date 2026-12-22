@@ -51,8 +51,9 @@ sudo env MOVE_TAG="$([ "${ROUND}" = 1 ] || echo "-${ROUND}")" "$(command -v node
 for address in ${SERVERS}; do
   echo "=== ${address} ==="
   on "${address}" "for log in \$(find /var/lib/panelavo/moves -name log -newermt '${START}'); do echo \"--- \$log\"; tail -n 150 \"\$log\"; done
-    echo '--- journal'; journalctl --no-pager --since '${START}' -u 'panelavo-move-*' -u panelavo-broker -u nginx -u 'php*-fpm' | tail -n 80
-    echo '--- panel'; tail -n 60 /home/panelavo/.pm2/logs/panelavo-error.log
+    echo '--- journal'; journalctl --no-pager --since '${START}' -u 'panelavo-move-*' -u panelavo-broker -u nginx -u 'php*-fpm' | grep -v ' sudo\\[\\| su\\[\\|ssl_stapling\\|move-tend' | cut -c1-400 | tail -n 60
+    echo '--- user services'; journalctl --no-pager --since '${START}' _SYSTEMD_USER_UNIT=docker.service | cut -c1-300 | tail -n 40
+    echo '--- panel'; tail -n 60 /home/panelavo/.pm2/logs/panelavo-error.log | grep -v \"Let's Encrypt\\|    at \" | cut -c1-600
     echo '--- space'; df -h / | tail -n 1; free -m | sed -n 2p" 2>&1 || true
 done
 exit "${CODE}"

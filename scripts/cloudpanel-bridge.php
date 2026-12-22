@@ -3300,14 +3300,15 @@ function cleanupRootlessDockerBeforeSiteDelete(Site $site): void
     $journal = rootlessMigrationPath($site, 'ownership.journal');
     if (!pathIsSocket($runtime . '/docker.sock') && !is_dir($dataRoot) && !is_file($unit) && !is_file($manifest) && !is_file($journal)) return;
     if (pathIsSocket($runtime . '/docker.sock')) {
-        $containers = runRootlessDockerCommand($site, ['docker', 'ps', '-aq'], 30);
+        // The application folder may be missing, for one in a copy that was cancelled early.
+        $containers = runRootlessDockerCommand($site, ['docker', 'ps', '-aq'], 30, $identity['home']);
         $ids = preg_split('/\s+/', trim($containers['stdout'])) ?: [];
         $ids = array_values(array_filter($ids, static fn(string $id): bool => preg_match('/^[0-9a-f]{12,64}$/i', $id) === 1));
         if ($ids) {
-            $remove = runRootlessDockerCommand($site, array_merge(['docker', 'rm', '-f'], $ids), 300);
+            $remove = runRootlessDockerCommand($site, array_merge(['docker', 'rm', '-f'], $ids), 300, $identity['home']);
             if ($remove['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The site user Docker containers could not be removed before website deletion.']);
         }
-        $prune = runRootlessDockerCommand($site, ['docker', 'system', 'prune', '--all', '--force', '--volumes'], 300);
+        $prune = runRootlessDockerCommand($site, ['docker', 'system', 'prune', '--all', '--force', '--volumes'], 300, $identity['home']);
         if ($prune['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The site user Docker data could not be cleaned before website deletion.']);
     }
     if (pathIsSocket($runtime . '/bus')) {
@@ -3320,9 +3321,9 @@ function cleanupRootlessDockerBeforeSiteDelete(Site $site): void
         runPinnedAsRoot($site, dirname($dataRoot), ['/usr/bin/rm', '-rf', '--one-file-system', '--', basename($dataRoot)]);
     }
     @unlink($manifest); @unlink($journal);
-    $linger = runSiteCommand($site, ['loginctl', 'disable-linger', $identity['user']], 60, true);
+    $linger = runSiteCommand($site, ['loginctl', 'disable-linger', $identity['user']], 60, true, [], '/');
     if ($linger['code'] !== 0) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The site user linger state could not be removed before website deletion.']);
-    runSiteCommand($site, ['systemctl', 'stop', 'user@' . $identity['uid'] . '.service'], 60, true);
+    runSiteCommand($site, ['systemctl', 'stop', 'user@' . $identity['uid'] . '.service'], 60, true, [], '/');
     clearstatcache(true, $runtime . '/docker.sock');
     if (pathIsSocket($runtime . '/docker.sock')) respond(['ok' => false, 'code' => 'SITE_UPDATE_FAILED', 'message' => 'The site user Docker socket is still active; website deletion was stopped safely.']);
 }

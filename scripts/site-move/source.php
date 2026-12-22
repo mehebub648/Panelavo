@@ -1248,6 +1248,8 @@ function moveForwardVhost(array $member, string $address, string $header, string
             'client_max_body_size 0;', 'proxy_http_version 1.1;', 'proxy_buffering off;', 'proxy_request_buffering off;', 'proxy_connect_timeout 20s;', 'proxy_read_timeout 3600s;', 'proxy_send_timeout 3600s;',
             'proxy_set_header Host $host;', 'proxy_set_header Upgrade $http_upgrade;', 'proxy_set_header Connection $' . $upgrade . ';', 'proxy_set_header X-Panelavo-Fwd-' . $header . ' $remote_addr;',
             'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;', 'proxy_set_header X-Forwarded-Proto $scheme;', 'proxy_redirect off;',
+            // The name of the secret header is too long for the usual 64.
+            'proxy_headers_hash_bucket_size 128;',
         ];
         if ($server['tls']) array_push($lines, 'proxy_ssl_server_name on;', 'proxy_ssl_name ' . ($all || $fallback === '' ? '$host' : $fallback) . ';', 'proxy_ssl_verify ' . ($verified ? 'on' : 'off') . ';', 'proxy_ssl_verify_depth 5;', 'proxy_ssl_trusted_certificate ' . $trust . ';', 'proxy_ssl_protocols TLSv1.2 TLSv1.3;');
         $pass = static fn(string $scheme): string => 'proxy_pass ' . $scheme . '://' . $address . ':' . ($scheme === 'https' ? 443 : 80) . ';';

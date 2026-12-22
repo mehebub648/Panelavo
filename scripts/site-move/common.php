@@ -177,7 +177,7 @@ const PANELAVO_MOVE_ENVIRONMENT = ['PATH' => '/usr/local/sbin:/usr/local/bin:/us
  * Runs a command and returns code, stdout, stderr and timedOut. Options:
  * stdin (string or open stream), stdout (descriptor), env, cwd, limit, line (called
  * for each line of standard output instead of collecting it), descriptors
- * (further numbered descriptors) and started (called with the open pipes before
+ * (further numbered descriptors), tick (called every second) and started (called with the open pipes before
  * a string is sent as input, so a command that waits for input first needs an
  * open stream there). Secrets go in env or stdin, never in the command: every
  * local user can read command lines.
@@ -249,6 +249,7 @@ function moveRun(array $command, int $timeout = 120, array $options = []): array
             if (microtime(true) >= $nextTick) {
                 $nextTick = microtime(true) + 1;
                 moveTick();
+                if (isset($options['tick'])) $options['tick']();
             }
         }
     } finally {

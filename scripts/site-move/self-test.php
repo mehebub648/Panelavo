@@ -229,6 +229,15 @@ function moveSelfTest(): never
     }
     moveExpect('the waiting page is well formed', 1, count(moveNginxParse(moveWaitingVhost('shop.example.com', $member['servers']))));
 
+    // Containers: Python and node as the first process ignore SIGTERM, MySQL handles it, tini waits for it.
+    $process = static fn(string $blocked, string $caught, string $inside = "\t1"): string => "Uid:\t100000\nNSpid:\t4711" . $inside . "\nSigBlk:\t" . $blocked . "\nSigCgt:\t" . $caught . "\n";
+    [$none, $term, $every] = ['0000000000000000', '0000000000004000', 'fffffffe7fc1feff'];
+    moveExpect('which programs react to a stop signal', [false, false, true, true, true, true, true, false], [
+        moveHeedsSignal($process($none, '0000000000000002'), 15), moveHeedsSignal($process($none, $none), 15), moveHeedsSignal($process($none, $term), 15), moveHeedsSignal($process($term, $none), 15),
+        moveHeedsSignal($process($none, $every), 64), moveHeedsSignal($process($none, $none, ''), 15), moveHeedsSignal($process($none, $none), 0), moveHeedsSignal($process($none, $term), 3),
+    ]);
+    moveExpect('names of stop signals', [15, 3, 15, 2, 37, 0], array_map('moveSignal', ['', 'SIGQUIT', 'TERM', '2', 'SIGRTMIN+3', 'SIGFOO']));
+
     // Services: only settings that cannot reach root.
     $record = moveUnitRecord('shop.service', "[Unit]\nRequires=x.service\n[Service]\nUser=shop\nExecStart=/usr/bin/node \\\n  app.js\nEnvironment=\"A=b c\"\nWorkingDirectory=/home/shop/app\n[Install]\nWantedBy=multi-user.target\n", 'shop', '/home/shop');
     moveExpect('a usual service', [[], []], [$record['unit'], $record['problems']]);

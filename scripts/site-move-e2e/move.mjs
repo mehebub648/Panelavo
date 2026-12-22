@@ -158,7 +158,7 @@ async function createDocker() {
   const site = await createSite({ type: "docker" }, `box${tag}.move.test`);
   const compose = `services:
   web:
-    image: python:3.13-alpine
+    image: public.ecr.aws/docker/library/python:3.13-alpine
     user: "1234:1234"
     command: python /app.py
     restart: unless-stopped
@@ -166,7 +166,7 @@ async function createDocker() {
     volumes: ["./app.py:/app.py:ro", "data:/data"]
     depends_on: { prepare: { condition: service_completed_successfully } }
   prepare:
-    image: python:3.13-alpine
+    image: public.ecr.aws/docker/library/python:3.13-alpine
     command: chown 1234:1234 /data
     volumes: ["data:/data"]
 volumes:
