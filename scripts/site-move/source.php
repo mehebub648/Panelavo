@@ -590,6 +590,7 @@ function moveSourceFindings(Site $site, array $member): array
     foreach ($runtime['manual'] as $command) {
         $label = moveCommandLabel($command['argv']);
         if (!empty($command['retitled'])) $blockers[] = ['code' => 'unknown-program', 'message' => 'A program of ' . $domain . ' hides how it was started ("' . $label . '"), so it could not be started again. Run it with PM2, as a service or in a container first, or stop it.'];
+        elseif (!empty($command['keptBy'])) $blockers[] = ['code' => 'server-program', 'message' => 'The service ' . $command['keptBy'] . ' of the old server runs a program of ' . $domain . ' ("' . $label . '") and would start it again during the switch. Stop and disable that service first, and set it up on the new server after the move.'];
         elseif (!$command['restartable']) $notices[] = ['code' => 'terminal-program', 'ask' => true, 'message' => 'A program runs in an open terminal and will not be started on the new server: ' . $label];
         elseif (empty($command['reboot'])) $notices[] = ['code' => 'manual-program', 'message' => 'Started by hand; it is started the same way on the new server, but not after a reboot: ' . $label];
     }
@@ -940,7 +941,10 @@ function moveFreeze(string $id): array
     $snapshot = ['members' => [], 'databases' => [], 'extras' => []];
     foreach ($members as $member) {
         $member['runtime'] = moveRuntimeSnapshot($member['accounts'][0], $member['ids']);
-        foreach ($member['runtime']['manual'] as $command) if (!empty($command['retitled'])) throw new MoveProblem('A program of ' . $member['domain'] . ' hides how it was started, so it could not be started again: ' . moveCommandLabel($command['argv']), 'MOVE_CHANGED');
+        foreach ($member['runtime']['manual'] as $command) {
+            if (!empty($command['retitled'])) throw new MoveProblem('A program of ' . $member['domain'] . ' hides how it was started, so it could not be started again: ' . moveCommandLabel($command['argv']), 'MOVE_CHANGED');
+            if (!empty($command['keptBy'])) throw new MoveProblem('The service ' . $command['keptBy'] . ' of the old server would start a program of ' . $member['domain'] . ' again during the switch. Stop and disable that service first.', 'MOVE_CHANGED');
+        }
         // This server can start every service it stopped, copied or not.
         foreach ($member['runtime']['services'] as &$service) $service['here'] = true;
         unset($service);
@@ -966,6 +970,7 @@ function moveFreeze(string $id): array
             moveMark($member['domain'], ['id' => $id, 'side' => 'out', 'state' => 'frozen']);
             $waiting[moveVhostPath($member['domain'])] = moveWaitingVhost($member['domain'], $member['servers']);
         }
+        $marked = microtime(true);
         moveNginxFiles($waiting);
         foreach ($snapshot['members'] as $member) {
             foreach (array_keys($member['cronFiles']) as $name) @unlink('/etc/cron.d/' . $name);
@@ -974,7 +979,7 @@ function moveFreeze(string $id): array
                 moveSetAccountExpiry($account['name'], '1970-01-02');
             }
         }
-        foreach ($snapshot['members'] as $member) moveRuntimeStop($member['accounts'][0], $member['ids'], $member['runtime']);
+        foreach ($snapshot['members'] as $member) moveRuntimeStop($member['accounts'][0], $member['ids'], $member['runtime'], $marked);
         foreach (moveSourceDatabases($state) as $index => [$server, $names]) {
             foreach ($names as $name) moveSwitchEvents($server['pdo'], $name, $snapshot['extras'][$name], false);
             moveLockAccounts($server['pdo'], $snapshot['databases'][$index]['accounts'], true);
@@ -1126,6 +1131,19 @@ function movePutCronFile(string $name, string $content): void
     if (file_put_contents($temporary, $content) !== strlen($content) || !chmod($temporary, 0644) || !rename($temporary, '/etc/cron.d/' . $name)) throw new MoveProblem('The cron file ' . $name . ' could not be written.');
 }
 
+/** What runs of a stopped website again. */
+function moveRunningAgain(array $member): array
+{
+    clearstatcache(true, moveMarkPath($member['domain']));
+    return moveWebsitePrograms($member['ids'], (float) @filemtime(moveMarkPath($member['domain'])) + 1);
+}
+
+/** What a program wrote on this server after the last copy would be lost. */
+function moveNothingRuns(array $members): void
+{
+    foreach ($members as $member) foreach (moveRunningAgain($member) as $process) throw moveStartedAgain($process);
+}
+
 /** The part of a member's runtime that is not running yet (hand-started programs). */
 function moveNotRunning(array $member): array
 {
@@ -1155,8 +1173,7 @@ function moveForward(string $id, array $input): array
     $header = (string) ($input['header'] ?? '');
     if (!movePublicAddress($address) || preg_match('/^[0-9a-f]{32}$/', $header) !== 1) throw new MoveProblem('The address of the new server is not valid.');
     $snapshot = moveRead($directory . '/snapshot.json') ?? throw new MoveProblem('The saved state of the website is missing.');
-    // What such a program wrote after the last copy would be lost.
-    foreach ($snapshot['members'] as $member) moveNothingRuns($member['ids']);
+    moveNothingRuns($snapshot['members']);
     $trust = moveForwardTrust($id, $snapshot, []);
     $expected = is_array($input['answers'] ?? null) ? $input['answers'] : [];
     foreach ($snapshot['members'] as $index => $member) {
@@ -1176,6 +1193,8 @@ function moveForward(string $id, array $input): array
     }
     $files = [];
     foreach ($snapshot['members'] as $member) $files[moveVhostPath($member['domain'])] = moveForwardVhost($member, (string) $address, $header, $trust);
+    // The requests above can take a while.
+    moveNothingRuns($snapshot['members']);
     // nginx -t passes before the decision; the reload follows it.
     moveNginxFiles($files, false);
     if (moveLeaseEnded($directory, $state)) {
@@ -1395,7 +1414,12 @@ function moveTendSource(string $file): void
                 moveLog($directory, 'the new server is silent');
                 moveThawNow($directory, ['why' => 'The new server stopped answering during the switch, so the website was started here again.'] + $state);
             } else {
-                moveKeepStopped($directory, $state);
+                try {
+                    moveNothingRuns((moveRead($directory . '/snapshot.json') ?? [])['members'] ?? []);
+                } catch (MoveProblem $error) {
+                    moveLog($directory, $error->getMessage());
+                    moveThawNow($directory, ['why' => $error->getMessage() . ' The switch was undone, because its changes would be lost.'] + $state);
+                }
             }
             return;
         case 'moved':
@@ -1411,7 +1435,7 @@ function moveKeepStopped(string $directory, array $state): void
     $snapshot = moveRead($directory . '/snapshot.json');
     foreach ($snapshot['members'] ?? [] as $member) {
         if (!is_file(moveMarkPath($member['domain']))) continue;
-        $left = array_filter(moveProcesses(), static fn(array $process): bool => moveOwnUid($member['ids'], $process['uid']) && !str_starts_with($process['name'], 'php-fpm'));
+        $left = moveRunningAgain($member);
         if (!$left) continue;
         moveLog($directory, 'running again: ' . implode(', ', array_map(static fn(array $process): string => moveCommandLabel($process['argv'] ?: [$process['name']]), array_slice($left, 0, 5))));
         foreach ($member['runtime']['services'] as $service) {
@@ -1421,7 +1445,7 @@ function moveKeepStopped(string $directory, array $state): void
         moveRun(['/usr/bin/loginctl', 'disable-linger', $member['accounts'][0]['name']], 30);
         moveRun(['/usr/bin/systemctl', 'stop', 'user@' . $member['accounts'][0]['uid'] . '.service'], 120);
         try {
-            moveKillProcesses($member['ids']);
+            moveKillProcesses($member['ids'], (float) @filemtime(moveMarkPath($member['domain'])) + 1);
         } catch (MoveProblem $error) {
             moveLog($directory, $error->getMessage());
         }

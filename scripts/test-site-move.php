@@ -205,6 +205,57 @@ if (is_executable('/usr/sbin/nginx')) {
     sh('rm -rf ' . $folder);
 }
 
+// --- Programs that react to a stop signal, as Linux shows them ---
+$inside = static function (string $code): int {
+    // Python as the first process of a container, that is of a process space of its own.
+    $pid = (int) sh('setsid unshare --pid --fork --mount-proc python3 -c ' . escapeshellarg('import signal, time; ' . $code) . ' >/dev/null 2>&1 </dev/null & echo $!');
+    usleep(700000);
+    return (int) sh('pgrep -P ' . $pid);
+};
+foreach ([
+    'one that ignores it' => ['time.sleep(60)', false],
+    'one that handles it' => ['signal.signal(signal.SIGTERM, lambda *a: None); time.sleep(60)', true],
+    'one that waits for it like tini' => ['signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM]); signal.sigtimedwait([signal.SIGTERM], 60)', true],
+    'one that keeps it blocked' => ['signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM]); time.sleep(60)', true],
+] as $what => [$code, $reacts]) {
+    $pid = $inside($code);
+    check('a stop signal and ' . $what, $reacts, moveReacts($pid, 15));
+    posix_kill($pid, SIGKILL);
+}
+
+// --- What runs of a stopped website ---
+$folder = sh('mktemp -d /tmp/panelavo-move-panel.XXXXXX');
+file_put_contents($folder . '/cloudpanel-bridge.php', '<?php passthru("runuser -u site-91002 -- sleep 41"); passthru("runuser -u site-91002 -- sleep 42");');
+$ids = moveIds([moveAccount('site-91002')], ['start' => 4000000, 'count' => 65536], ['start' => 4000000, 'count' => 65536]);
+$commands = static fn(float $marked): array => array_values(array_map(static fn(array $process): string => implode(' ', $process['argv']), moveWebsitePrograms($ids, $marked)));
+check('nothing runs yet', [], $commands(INF));
+$began = microtime(true);
+usleep(100000);
+sh('setsid ' . PHP_BINARY . ' ' . $folder . '/cloudpanel-bridge.php >/dev/null 2>&1 </dev/null & sleep 0.7');
+check('a page of the panel that was opened after the stop does not count', [['sleep 41'], []], [$commands(INF), $commands($began)]);
+moveKillProcesses($ids, $began);
+check('it goes on', ['sleep 41'], $commands(INF));
+moveKillProcesses($ids, microtime(true));
+check('one that was opened before is ended with everything it still starts', [], $commands(INF));
+sh('setsid runuser -u site-91002 -- sleep 43 >/dev/null 2>&1 </dev/null & sleep 0.3');
+check('a program counts whenever it started', ['sleep 43'], $commands($began));
+sh('setsid bash -c "while sleep 0.2; do runuser -u site-91002 -- sleep 44; done" >/dev/null 2>&1 </dev/null & echo $! > ' . $folder . '/pid');
+try {
+    moveKillProcesses($ids);
+    $answer = '';
+} catch (MoveProblem $error) {
+    $answer = $error->getMessage();
+}
+check('a program that comes back is named', 'A program of the website started again by itself: sleep 44.', $answer);
+sh('kill $(cat ' . $folder . '/pid); pkill -u site-91002 || true; rm -rf ' . $folder);
+sh('systemd-run --quiet --collect --unit=panelavo-test-kept -- /usr/bin/sudo -u site-91002 sleep 45; systemd-run --quiet --collect --unit=panelavo-test-left -- /bin/bash -c "(setsid runuser -u site-91002 -- sleep 46 &); exec sleep 60"; sleep 0.7');
+$kept = [];
+$processes = moveProcesses();
+foreach (moveWebsitePrograms($ids) as $pid => $process) $kept[implode(' ', $process['argv'])] = moveKeptBy($pid, $processes);
+ksort($kept);
+check('the service that keeps a program running', ['sleep 45' => 'panelavo-test-kept.service', 'sleep 46' => ''], $kept);
+sh('systemctl stop panelavo-test-kept panelavo-test-left; pkill -u site-91002 || true');
+
 // --- Nginx accepts every file a move writes ---
 if (is_executable('/usr/sbin/nginx')) {
     $folder = '/run/panelavo-nginx-write-test';
