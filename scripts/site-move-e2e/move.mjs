@@ -1,8 +1,8 @@
-// Moves three websites between the two servers of servers.sh, the way a Super
-// Admin does it in both panels, while visitors keep writing to them through
-// the old address. Fails when an answered write is missing afterwards.
+// Moves websites between the two servers of servers.sh, the way a Super Admin
+// does it in both panels, while visitors keep writing to them through the old
+// address. Fails when an answered write is missing afterwards.
 //
-// Usage: node move.mjs <work folder>
+// Usage: node move.mjs <work folder> [php|node|docker ...], all three by default
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -10,6 +10,7 @@ import { request } from "node:https";
 import { join } from "node:path";
 
 const work = process.argv[2];
+const wanted = process.argv.length > 3 ? process.argv.slice(3) : ["php", "node", "docker"];
 const password = readFileSync(join(work, "password"), "utf8").trim();
 const ca = readFileSync(join(work, "ca.pem"));
 const servers = {
@@ -349,11 +350,7 @@ async function goBack(id, site, visits) {
 
 for (const server of Object.values(servers))
   await panel(server, "/api/auth/login", { body: { username: "owner", password } });
-const php = await createPhp();
-const node = await createNode();
-const docker = await createDocker();
-
-await moveSite(php, {
+const movePhp = async () => moveSite(await createPhp(), {
   after: async (id, site) => {
     const hash = `sudo -u ${site.user} bash -c 'cd ${site.root} && sha256sum large.bin && readlink latest'`;
     const moved = (await moveOf(id)).websites[0];
@@ -366,7 +363,7 @@ await moveSite(php, {
     check("cron jobs stopped on the old server", shell(servers.old, `wc -l < /home/${site.user}/cron.log`) === frozen);
   },
 });
-await moveSite(node, {
+const moveNode = async () => moveSite(await createNode(), {
   before: interrupted,
   after: async (id, site, visits) => {
     const boot = () => shell(servers.new, "cat /proc/sys/kernel/random/boot_id");
@@ -391,7 +388,7 @@ await moveSite(node, {
     await complete(site, visits, servers.new);
   },
 });
-await moveSite(docker, {
+const moveDocker = async () => moveSite(await createDocker(), {
   before: async (id, site, visits) => {
     await switchOver(id, site, visits);
     await goBack(id, site, visits);
@@ -405,4 +402,5 @@ await moveSite(docker, {
     await complete(site, visits, servers.new);
   },
 });
-say("All three websites moved with every answered write.");
+for (const kind of wanted) await { php: movePhp, node: moveNode, docker: moveDocker }[kind]();
+say(`Moved with every answered write: ${wanted.join(", ")}.`);
