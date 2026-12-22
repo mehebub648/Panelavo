@@ -13,10 +13,18 @@ function invalidBrokerRequest(): never { throw new RuntimeException('INVALID_REQ
 function check(bool $condition, string $message): void { if (!$condition) throw new RuntimeException($message); }
 loadFunctions('deploymentHttpSucceeded', 'deploymentEvent');
 loadFunctions('envDriftForRunning', 'actionsSection');
-final class Site {}
+final class Site {
+    const TYPE_NODEJS = 'nodejs';
+    const TYPE_STATIC = 'static';
+    const TYPE_PHP = 'php';
+    const TYPE_PYTHON = 'python';
+    public string $type = 'reverse-proxy';
+    public function getType(): string { return $this->type; }
+}
 $site = new Site();
 function dotenvOperationEnv(Site $site, string $root): array { return []; }
 loadFunctions('resolveOperationStep', 'resolveDeploymentPlan');
+loadFunctions('resolveDeploymentPlan', 'executeOperationSteps');
 loadFunctions('resolveCustomDeployment', 'deploymentHealthStep');
 foreach ([200, 204, 301, 399] as $status) check(deploymentHttpSucceeded('HTTP ' . $status), 'Accept successful/redirect responses');
 foreach ([0, 100, 400, 401, 404, 500, 503] as $status) check(!deploymentHttpSucceeded('HTTP ' . $status), 'Reject error and missing responses');
@@ -37,6 +45,14 @@ check($steps[1]['args'][0] === '/app/.venv/bin/python', 'Later install uses envi
 try { resolveCustomDeployment($site, $state, [['command' => 'python-install']]); throw new LogicException('Missing environment accepted'); } catch (RuntimeException $error) { check($error->getMessage() === 'ACTION_UNAVAILABLE', 'Missing prerequisite blocks'); }
 $pm2 = ['path' => '/app', 'scripts' => [], 'tools' => ['pm2' => ['available' => true], 'npm' => ['available' => true]], 'packageManager' => ['id' => 'npm'], 'pythonManager' => null, 'ecosystemFile' => null, 'hasStartScript' => true, 'processName' => 'app', 'pm2ProcessNames' => ['app']];
 check(resolveOperationStep($site, $pm2, 'pm2-start', [])['args'] === ['pm2', 'restart', 'app', '--update-env'], 'A second deployment restarts the existing application instead of creating a duplicate');
+$labels = static fn(array $steps): array => array_column($steps, 'label');
+$plan = ['tools' => ['npm' => ['available' => true], 'pm2' => ['available' => true], 'curl' => ['available' => true]], 'packageManager' => ['id' => 'npm', 'available' => true], 'hasPackageJson' => true, 'hasPackageLock' => true, 'hasBuildScript' => true, 'scripts' => [['name' => 'build', 'command' => 'next build']], 'expectedPort' => 31000, 'domain' => 'app.example.com'] + $pm2;
+$site->type = Site::TYPE_NODEJS;
+check($labels(resolveDeploymentPlan($site, $plan, 'node')) === ['Install dependencies', 'Build application', 'Start or reload process', 'Persist process state', 'Verify application port'], 'The Node.js plan resolves every step');
+$site->type = Site::TYPE_STATIC;
+check($labels(resolveDeploymentPlan($site, $plan, 'static-build')) === ['Install dependencies', 'Build static assets'], 'The static build plan resolves every step');
+$site->type = Site::TYPE_PYTHON;
+check($labels(resolveDeploymentPlan($site, ['hasManagePy' => false, 'hasEcosystem' => false] + $state, 'python')) === ['Create virtual environment', 'Sync Python dependencies'], 'The Python plan resolves every step');
 $manageStart = strpos($source, 'function manageDeployment(');
 $manageEnd = strpos($source, 'function parseGitRemoteBranches(', $manageStart);
 $manage = substr($source, $manageStart, $manageEnd - $manageStart);

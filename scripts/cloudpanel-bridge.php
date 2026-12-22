@@ -5369,7 +5369,7 @@ function resolveOperationStep(Site $site, array $state, string $command, array $
 // (database migrations) are deliberately never part of a plan.
 function resolveDeploymentPlan(Site $site, array $state, string $plan): array
 {
-    $steps = static function (array $pairs) use (&$state): array {
+    $steps = static function (array $pairs) use ($site, &$state): array {
         $resolved = [];
         foreach ($pairs as [$command, $label, $operation]) {
             $step = resolveOperationStep($site, $state, $command, $operation ?? []);
