@@ -296,12 +296,19 @@ export function SiteList({ user, initialSites }: { user: CloudPanelUser; initial
         description={`${sites.length} ${sites.length === 1 ? "website" : "websites"} available to your server account`}
         actions={
           user.canCreateSites && (
-            <Button asChild>
-              <Link href="/sites/new">
-                <Plus className="h-4 w-4" />
-                Add website
-              </Link>
-            </Button>
+            <>
+              {user.panelRole === "super-admin" && (
+                <Button asChild variant="outline">
+                  <Link href="/sites/receive">Receive a website</Link>
+                </Button>
+              )}
+              <Button asChild>
+                <Link href="/sites/new">
+                  <Plus className="h-4 w-4" />
+                  Add website
+                </Link>
+              </Button>
+            </>
           )
         }
       />

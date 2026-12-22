@@ -4,8 +4,9 @@ import { isIP } from "node:net";
 import { AppError } from "@/server/cloudpanel/errors";
 
 const MAX_RESPONSE_BYTES = 64 * 1024;
-// The panel-address proof is the only request posted to a public origin.
-const POST_PATHS = new Set(["/api/panel-address/proof"]);
+// The only requests posted to a public origin: the panel-address proof and the
+// signed website description sent to the panel that will receive the website.
+const POST_PATHS = new Set(["/api/panel-address/proof", "/api/site-moves/offer"]);
 
 function publicIpv4(address: string) {
   const octets = address.split(".").map(Number);

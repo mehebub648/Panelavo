@@ -3,6 +3,7 @@ import { getCloudPanelClient } from "@/server/cloudpanel";
 import { requireAccessibleSiteOrRedirect } from "@/server/auth/site-access";
 import { SiteSettings } from "@/components/sites/site-settings";
 import { LinkedServices } from "@/components/sites/linked-services";
+import { MoveSite } from "@/components/sites/move-site";
 import { DomainsManager } from "@/components/sites/domains-manager";
 import { SiteSectionManager } from "@/components/sites/site-section-manager";
 import { GitManager } from "@/components/sites/git-manager";
@@ -108,6 +109,9 @@ export default async function SiteSectionPage({
         <SiteSettings initialSite={mergedSite} user={session.user} uptime={uptime} />
         {siteMeta && !siteMeta.parent ? (
           <LinkedServices parentDomain={domain} canWrite={canWrite} />
+        ) : null}
+        {session.user.panelRole === "super-admin" && !siteMeta?.parent ? (
+          <MoveSite domain={domain} />
         ) : null}
       </div>
     );
