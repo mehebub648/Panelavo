@@ -5,6 +5,7 @@ import {
   getAdministrationVpn, installAdministrationUpdate, manageAdministrationVpn, updateAdministrationSettings,
   updateAdministrationUser, testAdministrationNotifications,
 } from "@/server/administration/service";
+import { manageSiteMoves, readSiteMoves } from "@/server/moves/assistant";
 
 const security = z.object({ sessionLifetimeMinutes: z.number().int().min(15).max(10_080), passwordMinLength: z.number().int().min(12).max(128), requireUppercase: z.boolean(), requireLowercase: z.boolean(), requireNumber: z.boolean(), requireSymbol: z.boolean() }).strict();
 const monitoring = z.object({
@@ -32,6 +33,18 @@ const safeVpn = z.discriminatedUnion("action", [
   z.object({ action: z.literal("revoke-device"), deviceId: z.string().regex(/^[a-f0-9]{16}$/), confirmation: z.literal("REVOKE DEVICE") }).strict(),
 ]);
 
+const moveId = z.string().uuid().describe("The id of a move from panelavo_list_site_moves.");
+const moveStep = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("check"), moveId }).strict(),
+  z.object({ action: z.literal("copy"), moveId, digest: z.string().regex(/^[0-9a-f]{64}$/).describe("review.digest of the check the user has seen."), agreed: z.boolean().describe("True only after the user agreed to every notice of the check.") }).strict(),
+  z.object({ action: z.literal("switch"), moveId, acceptLongDowntime: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal("return"), moveId, confirmation: z.string().min(1).max(253).describe("The website's address on this server.") }).strict(),
+  z.object({ action: z.literal("cancel"), moveId }).strict(),
+  z.object({ action: z.literal("finish"), moveId }).strict(),
+  z.object({ action: z.literal("point-dns"), moveId, name: z.string().min(1).max(253), replace: z.boolean().optional(), removeIpv6: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal("end-access"), domain: z.string().min(1).max(253).describe("A website of this server that was shared with another one.") }).strict(),
+]);
+
 export const administrationToolDefinitions = [
   { name: "panelavo_list_users", title: "List server users", description: "List non-secret local user identities, roles, status, MFA state and assigned websites. Password, recovery and invitation material is never returned.", schema: z.object({}).strict(), readOnly: true, run: (actor: PanelActor) => getAdministrationUsers(actor) },
   { name: "panelavo_manage_user", title: "Manage a server user", description: "Change a user's role, status or website assignments, or delete the account. Password reset, MFA, recovery and invitations remain browser-only.", schema: userMutation, readOnly: false, destructive: true, run: (actor: PanelActor, input: z.infer<typeof userMutation>) => updateAdministrationUser(actor, input) },
@@ -48,5 +61,7 @@ export const administrationToolDefinitions = [
   { name: "panelavo_install_update", title: "Install the available Panelavo update", description: "Queue the validated available Panelavo release through the existing non-root updater.", schema: z.object({}).strict(), readOnly: false, run: (actor: PanelActor) => installAdministrationUpdate(actor) },
   { name: "panelavo_get_vpn", title: "Read server VPN", description: "Read non-secret VPN service, diagnostics and device status. Private keys and client configurations are never returned.", schema: z.object({}).strict(), readOnly: true, run: (actor: PanelActor) => getAdministrationVpn(actor) },
   { name: "panelavo_manage_vpn", title: "Manage server VPN", description: "Manage VPN service and non-secret device state. Creating or rotating device credentials remains browser-only.", schema: safeVpn, readOnly: false, destructive: true, run: (actor: PanelActor, input: z.infer<typeof safeVpn>) => manageAdministrationVpn(actor, input as Parameters<typeof manageAdministrationVpn>[1]) },
+  { name: "panelavo_list_site_moves", title: "List website moves", description: "Read moves of websites between this server and another Panelavo server: state, check result, progress, expected downtime and report. Pass moveId for one incoming move with its DNS records and log. Connecting two servers stays in the browser: Websites, Receive a website on the new server.", schema: z.object({ moveId: moveId.optional() }).strict(), readOnly: true, run: (actor: PanelActor, input: { moveId?: string }) => readSiteMoves(actor, input) },
+  { name: "panelavo_manage_site_move", title: "Move a website", description: "Carry out a step of a website move on the new server: check, copy, switch (the website goes offline for the estimated time), return to the old server (loses changes made since the switch), cancel, finish and point-dns. end-access runs on the old server. Steps continue in the background; follow them with panelavo_list_site_moves.", schema: moveStep, readOnly: false, destructive: true, run: (actor: PanelActor, input: z.infer<typeof moveStep>) => manageSiteMoves(actor, input) },
   { name: "panelavo_read_audit_log", title: "Read the server audit log", description: "Read the verified, redacted Panelavo audit ledger with bounded filters and pagination.", schema: z.object({ page: z.number().int().min(1).optional(), pageSize: z.number().int().min(1).max(100).optional(), action: z.string().max(160).optional(), actor: z.string().max(200).optional(), target: z.string().max(300).optional(), from: z.string().datetime().optional(), to: z.string().datetime().optional(), result: z.enum(["success", "failure"]).optional(), search: z.string().max(300).optional() }).strict(), readOnly: true, run: (actor: PanelActor, input: Parameters<typeof getAdministrationAudit>[1]) => getAdministrationAudit(actor, input) },
 ] as const;

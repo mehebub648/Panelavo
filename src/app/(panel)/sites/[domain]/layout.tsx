@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { ArrowLeft, ExternalLink, Globe2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SiteSectionNav } from "@/components/sites/site-section-nav";
+import { describeMove } from "@/lib/site-moves";
 import { getSiteMeta } from "@/server/sites/site-meta";
 import { requireAccessibleSiteOrRedirect } from "@/server/auth/site-access";
 
@@ -14,8 +15,11 @@ export default async function SiteLayout({
   params: Promise<{ domain: string }>;
 }) {
   const domain = decodeURIComponent((await params).domain);
-  await requireAccessibleSiteOrRedirect(domain, { allowDuringUpdate: true });
+  const { site } = await requireAccessibleSiteOrRedirect(domain, {
+    allowDuringUpdate: true,
+  });
   const meta = await getSiteMeta(domain);
+  const moving = describeMove(site.move);
   const displayDomain = meta?.aliases?.[0] || domain;
   
   return (
@@ -72,6 +76,14 @@ export default async function SiteLayout({
           </a>
         </Button>
       </div>
+      {moving && (
+        <p
+          role="status"
+          className="rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900"
+        >
+          <strong>{moving.label}.</strong> {moving.detail}
+        </p>
+      )}
       <SiteSectionNav domain={domain} serviceSite={Boolean(meta?.parent)} />
       {children}
     </div>

@@ -29,6 +29,12 @@ export const NOTIFICATION_TOPICS = [
     prefixes: ["backups"],
   },
   {
+    id: "site-moves",
+    group: "Websites",
+    label: "Website move ready, finished or stopped",
+    prefixes: ["site-moves"],
+  },
+  {
     id: "resources",
     group: "Server",
     label: "CPU, memory or disk over its threshold",

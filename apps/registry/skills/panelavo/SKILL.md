@@ -53,10 +53,24 @@ A policy never allows more than the user asked for, or more than their account c
 | One command as the website's user | `panelavo_execute_terminal_command` |
 | Uptime checks | `panelavo_get_site_uptime`, `panelavo_configure_site_uptime` |
 | Recent activity (files, domains, SSL, commands, deployments) | `panelavo_list_activity` |
+| Move a website to another Panelavo server | `panelavo_list_site_moves`, `panelavo_manage_site_move`; see below |
 | Server load, disk and software | `panelavo_get_server_resources`, `panelavo_get_server_information` |
 | Users, panel settings, updates, VPN, audit log | `panelavo_list_users`, `panelavo_get_panel_settings`, `panelavo_get_update_status`, `panelavo_get_vpn`, `panelavo_read_audit_log`; a Super Admin must have allowed server administration for this connection |
 
 For bigger jobs use the matching skill: `launch-new-website`, `deploy-website`, `fix-website-problem`, `backup-and-restore`, `report-panelavo-issue`. If your app does not load skills, call `panelavo_get_guide` with that name as `topic`.
+
+## Move a website to another server
+
+A move takes the files, databases, passwords, containers and settings along. The user connects the two servers in the browser first: **Receive a website** on the new server gives a move code, the website's **Settings** on the old server take it and show a match code, and the new server asks for that one. Never ask for either code in chat.
+
+After that, work on the **new** server with server administration allowed:
+
+1. `panelavo_list_site_moves` with the `moveId` shows the check. Tell the user every blocker and notice. Pass `agreed: true` only for what they agreed to.
+2. `copy` runs while the website stays online. When the state is `ready`, tell the user the `estimate` of seconds offline and switch only at a time they chose.
+3. After `switch`, open the website and read the report. The old server forwards visitors, so DNS can follow: `point-dns` for each name that is not done.
+4. `finish` when the website works and DNS points to the new server. `return` goes back but loses what visitors changed since the switch, so ask first.
+
+Do not change the website on either server while it is being copied or switched.
 
 ## Ports and folders
 

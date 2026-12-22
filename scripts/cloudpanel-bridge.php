@@ -33,7 +33,7 @@ use App\Site\Updater\StaticSite as StaticSiteUpdater;
 use Symfony\Component\Dotenv\Dotenv;
 
 const CLOUDPANEL_ROOT = '/home/clp/htdocs/app/files';
-const PANELAVO_BROKER_PROTOCOL_VERSION = 39;
+const PANELAVO_BROKER_PROTOCOL_VERSION = 40;
 const PANELAVO_BROKER_MAX_INPUT_BYTES = 100663296;
 const PANELAVO_BROKER_INSTALLED_PATH = '/usr/local/libexec/panelavo/cloudpanel-bridge.php';
 const PANELAVO_BROKER_SOCKET = '/run/panelavo-broker/broker.sock';
@@ -58,6 +58,8 @@ const PANELAVO_DATABASE_GATEWAY_ROOT = '/var/lib/panelavo/database-gateway';
 const PANELAVO_DATABASE_GATEWAY_STATE = PANELAVO_DATABASE_GATEWAY_ROOT . '/endpoints.json';
 const PANELAVO_DATABASE_GATEWAY_ADMIN = PANELAVO_DATABASE_GATEWAY_ROOT . '/admin-credentials';
 const PANELAVO_DATABASE_GATEWAY_STREAMS = '/etc/nginx/panelavo-streams';
+const PANELAVO_MOVE_BRIDGE = __FILE__;
+const PANELAVO_MOVE_MARKS = '/var/lib/panelavo/moves/marks';
 const PANELAVO_VPN_ROOT = '/var/lib/panelavo/wireguard';
 const PANELAVO_VPN_STATE = PANELAVO_VPN_ROOT . '/state.json';
 const PANELAVO_VPN_PRIVATE_KEY = PANELAVO_VPN_ROOT . '/server.key';
@@ -77,8 +79,41 @@ final class VpnOperationException extends RuntimeException
     }
 }
 
+/**
+ * Loads the code that moves websites between servers. It is root-owned like
+ * this file, lies beside it, and is only read when a move needs it.
+ */
+function loadSiteMoves(): void
+{
+    foreach (['common', 'services', 'databases', 'source', 'manifest', 'target', 'actions', 'self-test'] as $part) require_once __DIR__ . '/site-move/' . $part . '.php';
+}
+
+/** The move a website is part of, once it must not change here any more. */
+function siteMoveMark(string $domain): ?array
+{
+    $path = PANELAVO_MOVE_MARKS . '/' . hash('sha256', strtolower($domain)) . '.json';
+    $mark = is_file($path) && !is_link($path) ? json_decode((string) @file_get_contents($path), true) : null;
+    return is_array($mark) ? $mark : null;
+}
+
+/** Refuses changes of a website that is being copied, or that moved away. */
+function refuseWhileMoving(string $domain): void
+{
+    $mark = siteMoveMark($domain);
+    if ($mark === null) return;
+    respond(['ok' => false, 'code' => 'SITE_MOVING', 'message' => match (true) {
+        ($mark['side'] ?? '') === 'in' => 'This website is being copied from another server. It can be changed here after the switch.',
+        ($mark['state'] ?? '') === 'moved' => 'This website moved to another server. Change it there; this copy only forwards visitors.',
+        default => 'This website is being switched to another server right now. Try again in a few minutes.',
+    }]);
+}
+
 function respond(array $value, int $status = 0): never
 {
+    // The worker of a move has no caller; it handles the refusal itself.
+    if (!empty($GLOBALS['panelavoThrowResponses']) && ($value['ok'] ?? false) !== true) {
+        throw new MoveProblem((string) ($value['message'] ?? 'CloudPanel refused a step (' . ($value['code'] ?? 'unknown') . ').'), (string) ($value['code'] ?? 'MOVE_FAILED'));
+    }
     finishDurableOperation($value, $status);
     // Command output (terminal, cron runs, logs) may hold invalid UTF-8;
     // replace those bytes rather than fail the whole response.
@@ -294,6 +329,7 @@ function publicSite(Site $site): array
         'createdAt' => $site->getCreatedAt()?->format(DATE_ATOM),
         'url' => 'https://' . $site->getDomainName(),
         'certificate' => activeCertificate($site),
+        'move' => ($mark = siteMoveMark((string) $site->getDomainName())) ? ['side' => (string) $mark['side'], 'state' => (string) $mark['state']] : null,
     ];
 }
 
@@ -3688,7 +3724,7 @@ function composeConfigCommand(string $file, string $project): array
     return ['docker', 'compose', '-f', $file, '-p', $project, 'config', '--format', 'json'];
 }
 
-function composeProjectPathEvidence(string $path, string $workingDirectory, string $root, string $sourceFile, int $uid, string $domain): ?string
+function composeProjectPathEvidence(string $path, string $workingDirectory, string $root, string $sourceFile, int $uid): ?string
 {
     if ($path === '') return null;
     if ($path[0] !== '/' && $workingDirectory !== '') $path = rtrim($workingDirectory, '/') . '/' . $path;
@@ -3696,10 +3732,10 @@ function composeProjectPathEvidence(string $path, string $workingDirectory, stri
     if ($normalized === null) return null;
     $source = normalizeAbsolutePath($sourceFile);
     if (($source !== null && $normalized === $source) || pathIsContained($normalized, $root)) return 'site-path';
-    $runtime = '/run/user/' . $uid . '/panelavo-compose/';
-    $prefix = hash('sha256', $domain) . '-';
-    if (str_starts_with($normalized, $runtime)
-        && preg_match('/^' . preg_quote($prefix, '/') . '[a-f0-9]{12}\.json$/', basename($normalized)) === 1) {
+    // The name starts with a hash of the website's address, which changes when
+    // the website moves to another server. The folder and the Docker daemon
+    // belong to this one website user, so any such file is the website's.
+    if (preg_match('#^/run/user/' . $uid . '/panelavo-compose/[a-f0-9]{64}-[a-f0-9]{12}\.json$#D', $normalized) === 1) {
         return 'panelavo-runtime-config';
     }
     return null;
@@ -3710,7 +3746,7 @@ function composeProjectPathEvidence(string $path, string $workingDirectory, stri
 // this application root (or an exact Panelavo ephemeral config). Matching
 // named resources without that proof block a new project instead of risking
 // a second empty volume set.
-function selectComposeProjectIdentity(string $generated, string $root, string $sourceFile, int $uid, string $domain, array $config, array $inventory): array
+function selectComposeProjectIdentity(string $generated, string $root, string $sourceFile, int $uid, array $config, array $inventory): array
 {
     if (($inventory['status'] ?? '') !== 'ok') {
         return ['status' => 'unavailable', 'name' => null, 'source' => null,
@@ -3723,12 +3759,12 @@ function selectComposeProjectIdentity(string $generated, string $root, string $s
         $working = (string) ($container['workingDirectory'] ?? '');
         $sourceEvidence = []; $bindEvidence = [];
         $hasSourceMetadata = $working !== '' || !empty($container['configFiles']);
-        if (($proof = composeProjectPathEvidence($working, '', $root, $sourceFile, $uid, $domain)) !== null) $sourceEvidence[] = 'working-directory:' . $proof;
+        if (($proof = composeProjectPathEvidence($working, '', $root, $sourceFile, $uid)) !== null) $sourceEvidence[] = 'working-directory:' . $proof;
         foreach ((array) ($container['configFiles'] ?? []) as $path) {
-            if (($proof = composeProjectPathEvidence((string) $path, $working, $root, $sourceFile, $uid, $domain)) !== null) $sourceEvidence[] = 'config:' . $proof;
+            if (($proof = composeProjectPathEvidence((string) $path, $working, $root, $sourceFile, $uid)) !== null) $sourceEvidence[] = 'config:' . $proof;
         }
         foreach ((array) ($container['bindSources'] ?? []) as $path) {
-            if (($proof = composeProjectPathEvidence((string) $path, '', $root, $sourceFile, $uid, $domain)) !== null) $bindEvidence[] = 'bind:' . $proof;
+            if (($proof = composeProjectPathEvidence((string) $path, '', $root, $sourceFile, $uid)) !== null) $bindEvidence[] = 'bind:' . $proof;
         }
         if (!$sourceEvidence && $hasSourceMetadata) {
             if (validComposeProjectName($project)) $foreign[$project] = true;
@@ -3787,11 +3823,13 @@ function selectComposeProjectIdentity(string $generated, string $root, string $s
             'detail' => 'A Compose project bind-mounts this application, but no source configuration or working directory proves ownership.',
             'candidates' => $candidates];
     }
-    if (!$linked && count($candidates) === 1 && $candidates[0] === $generated) {
-        $evidence = array_keys($remnants[$generated]); sort($evidence, SORT_STRING);
-        return ['status' => 'existing', 'name' => $generated, 'source' => 'named-resources',
+    // The generated name of an earlier address counts as well (moved websites).
+    if (!$linked && count($candidates) === 1 && ($candidates[0] === $generated || preg_match('/^panelavo-site-\d+-/', $candidates[0]) === 1)) {
+        $name = $candidates[0];
+        $evidence = array_keys($remnants[$name]); sort($evidence, SORT_STRING);
+        return ['status' => 'existing', 'name' => $name, 'source' => 'named-resources',
             'detail' => 'Using the deterministic project name already attached to matching named Compose resources.',
-            'candidates' => [$generated], 'evidenceDigest' => hash('sha256', json_encode([$generated, $evidence], JSON_UNESCAPED_SLASHES) ?: '')];
+            'candidates' => [$name], 'evidenceDigest' => hash('sha256', json_encode([$name, $evidence], JSON_UNESCAPED_SLASHES) ?: '')];
     }
     if (count($candidates) > 1 || (!$linked && $remnants)) {
         return ['status' => 'ambiguous', 'name' => null, 'source' => null,
@@ -3868,7 +3906,7 @@ function resolveRootlessComposeProject(Site $site, string $root, string $sourceF
     $identity = siteIdentity($site);
     $absoluteSource = str_starts_with($sourceFile, '/') ? $sourceFile : rtrim($root, '/') . '/' . $sourceFile;
     return selectComposeProjectIdentity(composeProjectName($site), $root, $absoluteSource, (int) $identity['uid'],
-        (string) $site->getDomainName(), $config, rootlessComposeProjectInventory($site));
+        $config, rootlessComposeProjectInventory($site));
 }
 
 function expectedSitePort(Site $site): ?int
@@ -4919,7 +4957,7 @@ function operationsState(Site $site, User $user): array
         ]),
         'framework' => detectFramework($files, $package),
         'domain' => $site->getDomainName(),
-        'processName' => preg_replace('/[^a-zA-Z0-9._-]/', '-', $site->getDomainName()),
+        'processName' => nodeProcessName((string) $site->getDomainName(), $pm2ProcessNames),
         'pm2ProcessNames' => $pm2ProcessNames,
         'reverseProxyUrl' => $site->getReverseProxyUrl(),
         'expectedPort' => $port['expected'],
@@ -5105,11 +5143,21 @@ function actionsSection(Site $site, User $user): array
     return $state + ['pm2' => $processes, 'runtime' => $runtime];
 }
 
+/** The PM2 name of the website's application: its address, or the generated address it was started under before it moved. */
+function nodeProcessName(string $domain, array $running): string
+{
+    $name = (string) preg_replace('/[^a-zA-Z0-9._-]/', '-', $domain);
+    if (in_array($name, $running, true)) return $name;
+    $earlier = array_values(array_unique(preg_grep('/^site-\d+(?:\.\d{1,3}){4}\./', $running) ?: []));
+    return count($earlier) === 1 ? $earlier[0] : $name;
+}
+
 // Maps one validated operation identifier to an exact executable argument
 // array with a fixed working directory, bounded timeout, and no shell. Every
 // precondition the preflight reports is re-verified here at execution time:
 // a stale UI can never run a command whose manifest, tool, or safety check
 // has since disappeared.
+
 function resolveOperationStep(Site $site, array $state, string $command, array $operation): array
 {
     $root = $state['path'];
@@ -9535,12 +9583,14 @@ function finishClpctl(array $result, ?array $data = null): never
     respond(['ok' => true] + ($data === null ? [] : ['data' => $data]));
 }
 
-function requireSiteWriter($manager, User $user, string $domain, bool $panelAdmin): Site
+/** $duringMove: also while the website is part of a move (see refuseWhileMoving()). */
+function requireSiteWriter($manager, User $user, string $domain, bool $panelAdmin, bool $duringMove = false): Site
 {
     $site = authorizedSite($manager, $user, $domain);
     if (!in_array($user->getRole(), [User::ROLE_ADMIN, User::ROLE_SITE_MANAGER], true) && !$panelAdmin) {
         respond(['ok' => false, 'code' => 'FORBIDDEN']);
     }
+    if (!$duringMove) refuseWhileMoving((string) $site->getDomainName());
     return $site;
 }
 
@@ -11343,13 +11393,13 @@ function runRootlessSelfTest(): never
     $projectConfig = ['services' => ['manager' => [], 'worker' => []],
         'volumes' => ['manager-data' => ['name' => 'generated_manager-data']], 'networks' => ['default' => ['name' => 'generated_default']]];
     $emptyInventory = ['status' => 'ok', 'containers' => [], 'volumes' => [], 'networks' => []];
-    $newProject = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $emptyInventory);
+    $newProject = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $emptyInventory);
     $assert(($newProject['status'] ?? '') === 'new' && ($newProject['name'] ?? '') === 'panelavo-site-example-test', 'an empty site-user daemon must keep the deterministic new-project name');
     $gatewayInventory = $emptyInventory;
     $gatewayInventory['containers'][] = ['project' => 'chatgpt', 'service' => 'manager', 'workingDirectory' => '/srv/site',
         'configFiles' => ['/srv/site/compose.yaml'], 'bindSources' => ['/srv/site/manager-data']];
     $gatewayInventory['volumes'][] = ['project' => 'chatgpt', 'logicalName' => 'manager-data'];
-    $gateway = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $gatewayInventory);
+    $gateway = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $gatewayInventory);
     $assert(($gateway['status'] ?? '') === 'existing' && ($gateway['name'] ?? '') === 'chatgpt', 'a Gateway-style legacy project must retain its exact Compose identity');
     $assert(($gateway['name'] ?? '') . '_manager-data' === 'chatgpt_manager-data', 'the adopted project name must preserve its generated named-volume namespace');
     $assert(composeConfigCommand('compose.yaml', (string) $gateway['name']) === ['docker', 'compose', '-f', 'compose.yaml', '-p', 'chatgpt', 'config', '--format', 'json'],
@@ -11357,66 +11407,77 @@ function runRootlessSelfTest(): never
     $ephemeralInventory = $emptyInventory;
     $ephemeralInventory['containers'][] = ['project' => 'legacy-project', 'service' => 'renamed-service', 'workingDirectory' => '/run/user/1009/panelavo-compose',
         'configFiles' => ['/run/user/1009/panelavo-compose/' . hash('sha256', 'site.example.test') . '-abcdef123456.json'], 'bindSources' => []];
-    $ephemeral = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $ephemeralInventory);
+    $ephemeral = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $ephemeralInventory);
     $assert(($ephemeral['status'] ?? '') === 'existing' && ($ephemeral['name'] ?? '') === 'legacy-project', 'an exact Panelavo ephemeral runtime config must preserve the existing identity even after service changes');
+    $movedInventory = $ephemeralInventory;
+    $movedInventory['containers'][0] = ['project' => 'panelavo-site-21000-203-0-113-9-sslip-io',
+        'configFiles' => ['/run/user/1009/panelavo-compose/' . hash('sha256', 'site-21000.203.0.113.9.sslip.io') . '-abcdef123456.json']] + $ephemeralInventory['containers'][0];
+    $movedInventory['volumes'][] = ['project' => 'panelavo-site-21000-203-0-113-9-sslip-io', 'logicalName' => 'manager-data'];
+    $moved = selectComposeProjectIdentity('panelavo-site-21000-198-51-100-7-sslip-io', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $movedInventory);
+    $assert(($moved['status'] ?? '') === 'existing' && ($moved['name'] ?? '') === 'panelavo-site-21000-203-0-113-9-sslip-io', 'a website that moved to another server keeps its project after its generated address changed');
+    $movedInventory['containers'] = [];
+    $moved = selectComposeProjectIdentity('panelavo-site-21000-198-51-100-7-sslip-io', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $movedInventory);
+    $assert(($moved['status'] ?? '') === 'existing' && ($moved['name'] ?? '') === 'panelavo-site-21000-203-0-113-9-sslip-io', 'the volumes of a stopped project count after a move as well');
+    $otherUser = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1010, $projectConfig, $ephemeralInventory);
+    $assert(($otherUser['status'] ?? '') === 'new', 'a runtime config of another user proves nothing');
     $foreignInventory = $emptyInventory;
     $foreignInventory['containers'][] = ['project' => 'foreign', 'service' => 'manager', 'workingDirectory' => '/srv/foreign',
         'configFiles' => ['/srv/foreign/compose.yaml'], 'bindSources' => ['/srv/foreign/data']];
     $foreignInventory['volumes'][] = ['project' => 'foreign', 'logicalName' => 'manager-data'];
     $foreignInventory['networks'][] = ['project' => 'foreign', 'logicalName' => 'default'];
-    $foreign = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $foreignInventory);
+    $foreign = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $foreignInventory);
     $assert(($foreign['status'] ?? '') === 'new', 'a foreign application in the same private daemon must not be adopted by basename or service name');
     $foreignSharedBindInventory = $foreignInventory;
     $foreignSharedBindInventory['containers'][0]['bindSources'] = ['/srv/site/compose.yaml'];
-    $foreignSharedBind = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $foreignSharedBindInventory);
+    $foreignSharedBind = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $foreignSharedBindInventory);
     $assert(($foreignSharedBind['status'] ?? '') === 'new' && ($foreignSharedBind['name'] ?? '') === 'panelavo-site-example-test',
         'a bind inside this root must not override a foreign Compose source and working directory');
     $bindOnlyInventory = $emptyInventory;
     $bindOnlyInventory['containers'][] = ['project' => 'shared-project', 'service' => 'manager', 'workingDirectory' => '',
         'configFiles' => [], 'bindSources' => ['/srv/site/compose.yaml']];
-    $bindOnly = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $bindOnlyInventory);
+    $bindOnly = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $bindOnlyInventory);
     $assert(($bindOnly['status'] ?? '') === 'ambiguous' && ($bindOnly['name'] ?? null) === null,
         'bind-only evidence must block a fork without selecting that project');
     $foreignCollisionInventory = $foreignInventory;
     $foreignCollisionInventory['containers'][0]['project'] = 'panelavo-site-example-test';
     $foreignCollisionInventory['volumes'][0]['project'] = 'panelavo-site-example-test';
     $foreignCollisionInventory['networks'][0]['project'] = 'panelavo-site-example-test';
-    $foreignCollision = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $foreignCollisionInventory);
+    $foreignCollision = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $foreignCollisionInventory);
     $assert(($foreignCollision['status'] ?? '') === 'ambiguous', 'the deterministic name must not be reused when a foreign application already owns it');
     $duplicateInventory = $gatewayInventory;
     $duplicateInventory['containers'][] = ['project' => 'other-project', 'service' => 'worker', 'workingDirectory' => '/srv/site',
         'configFiles' => ['/srv/site/compose.yaml'], 'bindSources' => []];
-    $duplicate = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $duplicateInventory);
+    $duplicate = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $duplicateInventory);
     $assert(($duplicate['status'] ?? '') === 'ambiguous' && ($duplicate['name'] ?? null) === null, 'multiple site-linked projects must fail closed');
     $sharedInventory = $gatewayInventory;
     $sharedInventory['containers'][] = ['project' => 'chatgpt', 'service' => 'foreign', 'workingDirectory' => '/srv/foreign',
         'configFiles' => ['/srv/foreign/compose.yaml'], 'bindSources' => []];
-    $shared = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $sharedInventory);
+    $shared = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $sharedInventory);
     $assert(($shared['status'] ?? '') === 'ambiguous' && ($shared['name'] ?? null) === null, 'a project label shared with a foreign application path must fail closed');
     $remnantInventory = $emptyInventory;
     $remnantInventory['volumes'][] = ['project' => 'chatgpt', 'logicalName' => 'manager-data'];
     $remnantInventory['networks'][] = ['project' => 'chatgpt', 'logicalName' => 'default'];
-    $remnant = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $remnantInventory);
+    $remnant = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $remnantInventory);
     $assert(($remnant['status'] ?? '') === 'ambiguous' && ($remnant['name'] ?? null) === null, 'matching named-resource remnants must block a silent empty-data fork');
     $generatedRemnantInventory = $remnantInventory;
     $generatedRemnantInventory['volumes'][0]['project'] = 'panelavo-site-example-test';
     $generatedRemnantInventory['networks'][0]['project'] = 'panelavo-site-example-test';
-    $generatedRemnant = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $generatedRemnantInventory);
+    $generatedRemnant = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $generatedRemnantInventory);
     $assert(($generatedRemnant['status'] ?? '') === 'existing' && ($generatedRemnant['name'] ?? '') === 'panelavo-site-example-test', 'matching remnants already in the deterministic namespace must be reused safely');
     $invalidInventory = $gatewayInventory; $invalidInventory['containers'][0]['project'] = '../invalid';
-    $invalid = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $invalidInventory);
+    $invalid = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $invalidInventory);
     $assert(($invalid['status'] ?? '') === 'unavailable' && ($invalid['name'] ?? null) === null, 'invalid site-linked project labels must fail closed');
     foreach (['ChatGPT', ' chatgpt '] as $malformedProject) {
         $malformedInventory = $gatewayInventory; $malformedInventory['containers'][0]['project'] = $malformedProject;
-        $malformed = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $malformedInventory);
+        $malformed = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $malformedInventory);
         $assert(($malformed['status'] ?? '') === 'unavailable' && ($malformed['name'] ?? null) === null,
             'uppercase or whitespace-padded project labels must not be normalized into an adoptable identity');
         $malformedRemnantInventory = $remnantInventory; $malformedRemnantInventory['volumes'][0]['project'] = $malformedProject;
-        $malformedRemnant = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig, $malformedRemnantInventory);
+        $malformedRemnant = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig, $malformedRemnantInventory);
         $assert(($malformedRemnant['status'] ?? '') === 'unavailable' && ($malformedRemnant['name'] ?? null) === null,
             'malformed named-resource project labels must fail closed without normalization');
     }
-    $unavailable = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, 'site.example.test', $projectConfig,
+    $unavailable = selectComposeProjectIdentity('panelavo-site-example-test', '/srv/site', '/srv/site/compose.yaml', 1009, $projectConfig,
         ['status' => 'unavailable', 'detail' => 'bounded inventory']);
     $assert(($unavailable['status'] ?? '') === 'unavailable' && ($unavailable['name'] ?? null) === null, 'an unavailable or over-limit daemon inventory must fail closed');
     $identity = ['user' => 'site-25000', 'uid' => 1009, 'gid' => 1010];
@@ -12969,6 +13030,12 @@ if (($argv[1] ?? '') === '--vpn-docker-firewall') {
     vpnAssertOwnedInstallation($state);
     exit(vpnDockerForwarding($state, $argv[2]) ? 0 : 1);
 }
+// Moving a website: the SSH gate, the detached worker, the timer and the
+// helpers inside a website's own namespace. Each checks its arguments itself.
+if (str_starts_with($argv[1] ?? '', '--site-move-') || ($argv[1] ?? '') === '--self-test-site-move') {
+    loadSiteMoves();
+    moveMain($argv);
+}
 if (($argv[1] ?? '') === '--self-test-ports') runComposePortSelfTest();
 if (($argv[1] ?? '') === '--self-test-scaffold') runFreshSiteScaffoldSelfTest();
 if (($argv[1] ?? '') === '--self-test-git') runGitBrokerSelfTest((string) ($argv[2] ?? ''));
@@ -13045,6 +13112,7 @@ try {
         $domain = brokerDomainValue($input['domain'] ?? null);
         $site = $manager->getRepository(Site::class)->findOneBy(['domainName' => $domain]);
         if (!$site instanceof Site) respond(['ok' => false, 'code' => 'SITE_NOT_FOUND']);
+        refuseWhileMoving($domain);
         ensureSiteProjectAccess($site);
         $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
         if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
@@ -13063,6 +13131,7 @@ try {
         if (!is_int($retention) || $retention < 1 || $retention > 100) invalidBrokerRequest();
         $slot = (string) ($input['slot'] ?? '');
         if (preg_match('/^\d{4}-\d{2}-\d{2}(?:-w[0-6])?$/', $slot) !== 1) invalidBrokerRequest();
+        refuseWhileMoving($domain);
         ensureSiteProjectAccess($site);
         $lock = @fopen(panelavoRuntimeDir() . '/panelavo-operations-' . $site->getUser() . '.lock', 'c');
         if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) respond(['ok' => false, 'code' => 'OPERATION_BUSY']);
@@ -13109,6 +13178,16 @@ try {
     if (($input['action'] ?? '') === 'host-maintenance') {
         respond(['ok' => true, 'data' => hostMaintenanceStatus(true)]);
     }
+    if (($input['action'] ?? '') === 'site-move-background') {
+        loadSiteMoves();
+        $GLOBALS['panelavoMoveManager'] = $manager;
+        try {
+            $answer = moveBackgroundAction($input);
+        } catch (MoveProblem $error) {
+            respond(['ok' => false, 'code' => $error->brokerCode, 'message' => $error->getMessage()]);
+        }
+        respond(['ok' => true, 'data' => $answer]);
+    }
     $user = $manager->getRepository(User::class)->findOneBy([
         'userName' => strtolower(trim((string) ($input['username'] ?? ''))),
     ]);
@@ -13124,8 +13203,18 @@ try {
     }
 
     switch ($input['action'] ?? '') {
+        case 'site-move':
+            loadSiteMoves();
+            $GLOBALS['panelavoMoveManager'] = $manager;
+            try {
+                $answer = moveAdminAction($manager, $user, $input);
+            } catch (MoveProblem $error) {
+                respond(['ok' => false, 'code' => $error->brokerCode, 'message' => $error->getMessage()]);
+            }
+            respond(['ok' => true, 'data' => $answer]);
+
         case 'operation-status':
-            $site = requireSiteWriter($manager, $user, brokerDomainValue($input['domain'] ?? null), !empty($input['panelAdmin']));
+            $site = requireSiteWriter($manager, $user, brokerDomainValue($input['domain'] ?? null), !empty($input['panelAdmin']), true);
             if (array_key_exists('expectedSiteId', $input) && !hash_equals((string) $site->getId(), (string) $input['expectedSiteId'])) invalidBrokerRequest();
             respond(['ok' => true, 'data' => durableOperationStatus($site, $user, strtolower((string) ($input['operationId'] ?? '')))]);
 
@@ -13368,7 +13457,17 @@ try {
 
         case 'clpctl-site-delete':
             $domain = brokerDomainValue($input['domain'] ?? null);
-            $site = requireSiteWriter($manager, $user, $domain, ($input['panelAdmin'] ?? false) === true);
+            $site = requireSiteWriter($manager, $user, $domain, ($input['panelAdmin'] ?? false) === true, true);
+            $moved = siteMoveMark($domain) !== null;
+            if ($moved) {
+                loadSiteMoves();
+                $GLOBALS['panelavoMoveManager'] = $manager;
+                try {
+                    $moveLock = moveSourceDeleting($site);
+                } catch (MoveProblem $error) {
+                    respond(['ok' => false, 'code' => $error->brokerCode, 'message' => $error->getMessage()]);
+                }
+            }
             $gatewayState = databaseGatewayState();
             foreach ($site->getDatabases()->toArray() as $database) {
                 $endpoint = $gatewayState['endpoints'][(string) $database->getId()] ?? null;
@@ -13381,6 +13480,7 @@ try {
             if ($scaffoldPath) @unlink($scaffoldPath);
             $portBackupDirectory = portBackupDirectory($site, false);
             if ($portBackupDirectory && is_dir($portBackupDirectory)) deleteTree($portBackupDirectory);
+            if ($moved) moveSourceForget($domain);
             finishClpctl($deleteResult);
 
         case 'clpctl-db-add':
@@ -13615,6 +13715,7 @@ try {
             // panelAdmin is set by the trusted Node caller for overlay admins;
             // authorizedSite() above already proved the site is assigned to them.
             if (!in_array($user->getRole(), [User::ROLE_ADMIN, User::ROLE_SITE_MANAGER], true) && empty($input['panelAdmin'])) respond(['ok' => false, 'code' => 'FORBIDDEN']);
+            refuseWhileMoving((string) $site->getDomainName());
             ensureSiteProjectAccess($site);
             $section = (string) ($input['section'] ?? '');
             $operation = $input['operation'] ?? [];
@@ -13855,7 +13956,8 @@ try {
                 // panel's site-meta store (the Node side is the source of truth).
                 $domainPattern = '/^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/';
                 $aliases = array_values(array_unique(array_map('strtolower', array_map('strval', (array) ($operation['aliases'] ?? [])))));
-                if (count($aliases) > 10) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
+                // The panel lets people add ten. Each move of a website adds the address it had before.
+                if (count($aliases) > 20) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 foreach ($aliases as $alias) {
                     if (!preg_match($domainPattern, $alias) || $alias === $site->getDomainName()) respond(['ok' => false, 'code' => 'INVALID_REQUEST']);
                 }
@@ -14251,6 +14353,7 @@ try {
             if (!in_array($user->getRole(), [User::ROLE_ADMIN, User::ROLE_SITE_MANAGER], true) && empty($input['panelAdmin'])) {
                 respond(['ok' => false, 'code' => 'FORBIDDEN']);
             }
+            refuseWhileMoving((string) $site->getDomainName());
             [$model, $updater] = siteModel($site);
             $settings = $input['settings'] ?? [];
             if (!is_array($settings)) invalidBrokerRequest();

@@ -1,0 +1,16 @@
+#!/bin/sh
+# What rsync starts instead of ssh when a website is copied. rsync runs inside
+# the website's own id namespace, where the key of the move cannot be read, so
+# the worker outside connects and hands the connection over in descriptors:
+# 7 takes the command for the old server, 9 its input, and 8 gives its output.
+set -u
+shift
+printf '%s\n' "$*" >&7
+exec 7>&- 3<&0
+cat <&3 >&9 3<&- 8<&- 9>&- &
+exec 3<&- 9>&-
+# rsync closes its side only after this program has ended, so the end of the
+# connection ends it, whatever the other cat still waits for.
+cat <&8
+kill $! 2>/dev/null
+exit 0

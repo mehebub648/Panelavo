@@ -5,6 +5,7 @@ import { writableSiteForActor } from "@/server/auth/site-access";
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
 import { getAllUptimeStates, type UptimeState } from "@/server/monitoring/store";
+import { checkOldCopy, isGeneratedName } from "@/server/moves/old-copy";
 import { autoDeleteDns } from "@/server/network/auto-dns";
 import { getServerPublicIp } from "@/server/network/server-ip";
 import { getBaseDomain } from "@/server/settings/store";
@@ -378,15 +379,20 @@ async function deleteManagedSiteNow(
       409,
     );
 
+  const names = [domain, ...(meta?.aliases ?? [])];
+  const address = async () => options.serverIp || (await getServerPublicIp());
+  const movedAway = await checkOldCopy(actor, domain, names, address);
+
   // The CloudPanel client clears the site's local state after deleting it.
   await client.deleteSite(actor.cloudPanel, domain);
 
   void (async () => {
     try {
-      const serverIp = options.serverIp || (await getServerPublicIp());
-      await autoDeleteDns(actor.user.id, domain, serverIp);
-      for (const alias of meta?.aliases ?? [])
-        await autoDeleteDns(actor.user.id, alias, serverIp);
+      const serverIp = await address();
+      // The website lives on elsewhere, so only this server's own names go.
+      for (const name of names)
+        if (!movedAway || isGeneratedName(name, serverIp))
+          await autoDeleteDns(actor.user.id, name, serverIp);
     } catch (error: unknown) {
       console.error("Auto DNS delete failed on site removal:", error);
     }

@@ -32,6 +32,15 @@ export function systemWildcardDomain(serverIp: string, baseDomain: string) {
   return `*.${serverIp}.${baseDomain}`.toLowerCase();
 }
 
+/** The public IPv6 addresses of a name; empty when it has none. */
+export async function resolveIpv6(name: string): Promise<string[]> {
+  try {
+    return await withTimeout(fastResolver.resolve6(name));
+  } catch {
+    return [];
+  }
+}
+
 export async function resolveDnsStatus(
   names: string[],
   serverIp: string,

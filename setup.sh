@@ -1007,10 +1007,21 @@ PANELAVO_CLOUD_SSH_KEYS="/etc/ssh/panelavo-cloud-keys"
 PANELAVO_CLOUD_SSH_USER="panelavo-cloud"
 PANELAVO_CLOUD_SSH_HOME="/var/lib/panelavo/cloud-ssh"
 PANELAVO_CLOUD_SSH_DROPIN="/etc/ssh/sshd_config.d/00-panelavo-cloud.conf"
+PANELAVO_MOVE_ROOT="/var/lib/panelavo/moves"
+PANELAVO_MOVE_KEYS="/etc/ssh/panelavo-move-keys"
+PANELAVO_MOVE_USER="panelavo-move"
+PANELAVO_MOVE_HOME="/var/lib/panelavo/move-ssh"
+PANELAVO_MOVE_DROPIN="/etc/ssh/sshd_config.d/01-panelavo-move.conf"
+PANELAVO_MOVE_SUDOERS="/etc/sudoers.d/zz-panelavo-move"
 BROKER_PROTOCOL_VERSION="$(node -p "require('${SRC_DIR}/package.json').panelavo.brokerProtocolVersion")"
 SUDOERS_FILE="/etc/sudoers.d/zz-panelavo-${SITE_USER}"
 BOUNDARY_SUDOERS_FILE="/etc/sudoers.d/zz-panelavo-cloudpanel-boundary"
 LEGACY_SUDOERS_FILE="/etc/sudoers.d/panelavo-${SITE_USER}"
+
+# New root code must not replace the old in the middle of a copy or a switch.
+if [ -e "${PANELAVO_MOVE_ROOT}/.busy" ]; then
+  die "A website is being moved to or from this server right now. Wait until that step has ended, or cancel it under Websites, then run this again."
+fi
 
 # Root must never execute the site-user-owned bridge from the deployed tree.
 php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-vpn >/dev/null \
@@ -1019,6 +1030,8 @@ php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-account-ssh >/dev/nul
   || die "The CloudPanel broker failed its non-mutating Unix account SSH self-test."
 php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-daemon >/dev/null \
   || die "The CloudPanel broker failed its long-lived broker self-test."
+php "${SRC_DIR}/scripts/cloudpanel-bridge.php" --self-test-site-move >/dev/null \
+  || die "The CloudPanel broker failed its website move self-test."
 install -d -o root -g root -m 0755 "${BROKER_ROOT}"
 install -d -o root -g root -m 0700 /var/lib/panelavo/rootless-migrations
 install -d -o root -g root -m 0700 /var/lib/panelavo/operations
@@ -1029,6 +1042,16 @@ install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-cloud-ssh" "${PANEL
 install -o root -g root -m 0644 "${SRC_DIR}/scripts/account-ssh-gate.py" "${BROKER_ROOT}/account-ssh-gate.py"
 install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-account-ssh" "${PANELAVO_ACCOUNT_SSH_GATE}"
 install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-update-recover" "${UPDATE_RECOVERY_HELPER}"
+# Moving websites between servers. The bridge loads these files from beside
+# itself; the Python helper also runs as website users, so it is readable.
+install -d -o root -g root -m 0755 "${BROKER_ROOT}/site-move"
+for MOVE_FILE in "${SRC_DIR}/scripts/site-move/"*.php; do
+  install -o root -g root -m 0644 "${MOVE_FILE}" "${BROKER_ROOT}/site-move/$(basename "${MOVE_FILE}")"
+done
+install -o root -g root -m 0644 "${SRC_DIR}/scripts/site-move-files.py" "${BROKER_ROOT}/site-move-files.py"
+install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-move-ssh" "${BROKER_ROOT}/panelavo-move-ssh"
+install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-move-serve" "${BROKER_ROOT}/panelavo-move-serve"
+install -o root -g root -m 0755 "${SRC_DIR}/scripts/panelavo-move-pipe" "${BROKER_ROOT}/panelavo-move-pipe"
 # `panelavo-cloud-password-reset <username>` prints a one-time Panelavo Cloud
 # password-reset link for an account connected to this server. Root gets its own
 # root-owned copy with this panel's folder filled in; the copy does its file work
@@ -1120,6 +1143,115 @@ if ! systemctl reload ssh; then
   die "OpenSSH could not reload the optional Panelavo Cloud SSH configuration; the previous configuration was restored."
 fi
 rm -f "${CLOUD_SSH_DROPIN_BACKUP}"
+
+# Moving websites: another Panelavo server may read one website over SSH, after
+# a Super Admin approved it here. Its key reaches only the panelavo-move
+# account, whose login shell starts one root-owned program for that one move.
+# Nothing else depends on this, so a refused SSH configuration is undone and
+# reported instead of ending the setup.
+install -d -o root -g root -m 0700 "${PANELAVO_MOVE_ROOT}"
+install -d -o root -g root -m 0700 /etc/nginx/panelavo-moves
+install -d -o root -g root -m 0755 "${PANELAVO_MOVE_KEYS}" "${PANELAVO_MOVE_HOME}"
+if [ -L "${PANELAVO_MOVE_KEYS}/authorized_keys" ]; then
+  die "The SSH key file for website moves must be a regular root-owned file."
+fi
+[ -e "${PANELAVO_MOVE_KEYS}/authorized_keys" ] \
+  || install -o root -g root -m 0644 /dev/null "${PANELAVO_MOVE_KEYS}/authorized_keys"
+chown root:root "${PANELAVO_MOVE_KEYS}/authorized_keys"
+chmod 0644 "${PANELAVO_MOVE_KEYS}/authorized_keys"
+if ! id "${PANELAVO_MOVE_USER}" >/dev/null 2>&1; then
+  useradd --system --user-group --home-dir "${PANELAVO_MOVE_HOME}" --no-create-home \
+    --shell "${BROKER_ROOT}/panelavo-move-ssh" "${PANELAVO_MOVE_USER}"
+fi
+[ "$(id -u "${PANELAVO_MOVE_USER}")" -ne 0 ] || die "The account for website moves must not be root."
+usermod --home "${PANELAVO_MOVE_HOME}" --shell "${BROKER_ROOT}/panelavo-move-ssh" \
+  --password '*' --groups '' "${PANELAVO_MOVE_USER}"
+
+MOVE_SUDOERS_TEMP="$(mktemp)"
+cat > "${MOVE_SUDOERS_TEMP}" <<EOF
+# Website moves: this account may only start the program that answers for the
+# one move named by its SSH key. The connection carries files, so no terminal.
+Defaults:${PANELAVO_MOVE_USER} !use_pty, !requiretty, !log_input, !log_output
+${PANELAVO_MOVE_USER} ALL=(root) NOPASSWD: ${BROKER_ROOT}/panelavo-move-serve
+EOF
+chmod 0440 "${MOVE_SUDOERS_TEMP}"
+visudo -cf "${MOVE_SUDOERS_TEMP}" >/dev/null || die "Generated sudoers file for website moves is invalid."
+install -o root -g root -m 0440 "${MOVE_SUDOERS_TEMP}" "${PANELAVO_MOVE_SUDOERS}"
+rm -f "${MOVE_SUDOERS_TEMP}"
+
+MOVE_DROPIN_BACKUP="$(mktemp)"
+MOVE_DROPIN_EXISTED=0
+if [ -f "${PANELAVO_MOVE_DROPIN}" ]; then
+  cp "${PANELAVO_MOVE_DROPIN}" "${MOVE_DROPIN_BACKUP}"
+  MOVE_DROPIN_EXISTED=1
+fi
+cat > "${PANELAVO_MOVE_DROPIN}" <<EOF
+# Website moves between Panelavo servers: one fixed command per key.
+Match User ${PANELAVO_MOVE_USER}
+    AuthorizedKeysFile ${PANELAVO_MOVE_KEYS}/authorized_keys
+    PubkeyAuthentication yes
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    PermitTTY no
+    DisableForwarding yes
+    X11Forwarding no
+    PermitUserRC no
+    MaxSessions 30
+Match all
+EOF
+chmod 0644 "${PANELAVO_MOVE_DROPIN}"
+chown root:root "${PANELAVO_MOVE_DROPIN}"
+MOVE_SSH_READY=1
+if ! "${SSHD_BIN}" -t; then
+  MOVE_SSH_READY=0
+else
+  MOVE_SSH_SETTINGS="$("${SSHD_BIN}" -T -C "user=${PANELAVO_MOVE_USER},host=localhost,addr=127.0.0.1" 2>/dev/null || true)"
+  for MOVE_SETTING in "authorizedkeysfile ${PANELAVO_MOVE_KEYS}/authorized_keys" 'passwordauthentication no' 'permittty no' 'disableforwarding yes'; do
+    printf '%s\n' "${MOVE_SSH_SETTINGS}" | grep -Fxc "${MOVE_SETTING}" >/dev/null || MOVE_SSH_READY=0
+  done
+  if [ "${MOVE_SSH_READY}" -eq 1 ] && ! systemctl reload ssh; then MOVE_SSH_READY=0; fi
+fi
+if [ "${MOVE_SSH_READY}" -ne 1 ]; then
+  if [ "${MOVE_DROPIN_EXISTED}" -eq 1 ]; then
+    install -o root -g root -m 0644 "${MOVE_DROPIN_BACKUP}" "${PANELAVO_MOVE_DROPIN}"
+  else
+    rm -f "${PANELAVO_MOVE_DROPIN}"
+  fi
+  if "${SSHD_BIN}" -t; then systemctl reload ssh || true; fi
+  warn "OpenSSH did not accept the access for website moves, so its previous configuration was restored. Websites cannot move away from this server until that is fixed."
+fi
+rm -f "${MOVE_DROPIN_BACKUP}"
+
+# Undoes or continues a move that a crash or reboot interrupted. The bridge
+# enables the timer while a move is open and disables it again.
+cat > /etc/systemd/system/panelavo-move-tend.service <<EOF
+[Unit]
+Description=Panelavo website move check
+After=network-online.target mysql.service mariadb.service nginx.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/php ${BROKER_ROOT}/cloudpanel-bridge.php --site-move-tend
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8
+UMask=0077
+KillMode=process
+TimeoutStartSec=45min
+EOF
+cat > /etc/systemd/system/panelavo-move-tend.timer <<'EOF'
+[Unit]
+Description=Panelavo website move check
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=25s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+chmod 0644 /etc/systemd/system/panelavo-move-tend.service /etc/systemd/system/panelavo-move-tend.timer
+systemctl daemon-reload
 
 BOUNDARY_SUDOERS_TEMP="$(mktemp)"
 cat > "${BOUNDARY_SUDOERS_TEMP}" <<'EOF'

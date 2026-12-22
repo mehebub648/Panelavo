@@ -1,0 +1,15 @@
+#!/bin/sh
+# Login shell of the panelavo-move account. sshd starts it with the forced
+# command of one move's key; what the other server asked for arrives in
+# SSH_ORIGINAL_COMMAND and is only passed on as a single argument.
+set -eu
+refuse() {
+  echo "This account only serves website moves of Panelavo." >&2
+  exit 126
+}
+[ "$#" -eq 2 ] && [ "$1" = "-c" ] || refuse
+case "$2" in "panelavo-move-v1 "*) ;; *) refuse ;; esac
+MOVE_ID="${2#panelavo-move-v1 }"
+case "${MOVE_ID}" in *[!0-9a-f-]* | "") refuse ;; esac
+[ "${#MOVE_ID}" -eq 36 ] || refuse
+exec /usr/bin/sudo -n /usr/local/libexec/panelavo/panelavo-move-serve "${MOVE_ID}" "${SSH_ORIGINAL_COMMAND:-}"

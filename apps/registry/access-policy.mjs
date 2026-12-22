@@ -16,8 +16,11 @@ const ADMIN_TOOLS = new Set([
   "panelavo_manage_vpn",
   "panelavo_read_audit_log",
   "panelavo_test_notifications",
+  "panelavo_list_site_moves",
+  "panelavo_manage_site_move",
 ]);
 const REVIEWED_READ_TOOLS = new Set([
+  "panelavo_list_site_moves",
   "panelavo_get_installation_identity",
   "panelavo_whoami",
   "panelavo_list_sites",
@@ -61,7 +64,7 @@ const REVIEWED_WRITE_TOOLS = new Set([
   "panelavo_create_project_endpoint", "panelavo_update_project_endpoint", "panelavo_verify_project_endpoint", "panelavo_delete_project_endpoint",
   "panelavo_write_file", "panelavo_upload_file", "panelavo_execute_terminal_command", "panelavo_restart_site", "panelavo_begin_artifact_upload", "panelavo_upload_artifact_chunk", "panelavo_delete_artifact_upload", "panelavo_deploy_site", "panelavo_deploy_artifact_release", "panelavo_rollback_site_release", "panelavo_run_site_recovery", "panelavo_run_site_operation", "panelavo_start_site_job", "panelavo_cancel_site_job",
   "panelavo_configure_site_uptime", "panelavo_configure_deploy_hooks", "panelavo_configure_backup_schedule", "panelavo_configure_offsite_backup", "panelavo_manage_offsite_backup", "panelavo_create_backup", "panelavo_create_lancedb_snapshot", "panelavo_restore_lancedb_snapshot",
-  "panelavo_manage_user", "panelavo_update_panel_settings", "panelavo_install_update", "panelavo_manage_vpn", "panelavo_test_notifications",
+  "panelavo_manage_user", "panelavo_update_panel_settings", "panelavo_install_update", "panelavo_manage_vpn", "panelavo_test_notifications", "panelavo_manage_site_move",
 ]);
 const REVIEWED_ACTIONS = new Map([
   ["panelavo_manage_user", new Set(["update", "delete"])],
@@ -71,6 +74,7 @@ const REVIEWED_ACTIONS = new Map([
   ["panelavo_manage_offsite_backup", new Set(["upload", "restore", "delete"])],
   ["panelavo_manage_vpn", new Set(["install", "start", "stop", "restart", "uninstall", "rename-device", "revoke-device"])],
   ["panelavo_start_site_job", new Set(["deploy", "backup", "operation"])],
+  ["panelavo_manage_site_move", new Set(["check", "copy", "switch", "return", "cancel", "finish", "point-dns", "end-access"])],
 ]);
 
 const SITE_SECTION_ACTIONS = Object.freeze({

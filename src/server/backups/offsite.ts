@@ -57,7 +57,13 @@ export const offsiteDestinationSchema = z
   .strict();
 
 export type OffsiteDestinationInput = z.infer<typeof offsiteDestinationSchema>;
-type Store = { sites: Record<string, OffsiteDestinationInput> };
+/**
+ * `folder` is the domain its copies are filed under. It is only stored when a
+ * website came from another server and got a new address, so that its earlier
+ * copies are still found.
+ */
+type StoredDestination = OffsiteDestinationInput & { folder?: string };
+type Store = { sites: Record<string, StoredDestination> };
 const store = encryptedJsonStore<Store>("backup-destinations.enc", () => ({
   sites: {},
 }));
@@ -98,12 +104,29 @@ function client(value: OffsiteDestinationInput) {
   });
 }
 
-function objectPrefix(domain: string, value: OffsiteDestinationInput) {
+function objectPrefix(domain: string, value: StoredDestination) {
   const prefix = value.prefix.replace(/^\/+|\/+$/g, "");
-  return `${prefix ? `${prefix}/` : ""}${domain.toLowerCase()}/`;
+  return `${prefix ? `${prefix}/` : ""}${value.folder ?? domain.toLowerCase()}/`;
 }
 
-function objectKey(domain: string, id: string, value: OffsiteDestinationInput) {
+/** Everything stored about a website's destination, with its secret key. */
+export async function exportOffsiteDestination(domain: string) {
+  return destination(domain);
+}
+
+/** Saves a destination as another server had stored it. */
+export async function importOffsiteDestination(
+  domain: string,
+  input: OffsiteDestinationInput,
+  folder: string,
+) {
+  const key = domain.toLowerCase();
+  await store.mutate((value) => {
+    value.sites[key] = { ...input, ...(folder === key ? {} : { folder }) };
+  });
+}
+
+function objectKey(domain: string, id: string, value: StoredDestination) {
   if (!/^[A-Za-z0-9-]{1,64}$/.test(id))
     throw new AppError("INVALID_REQUEST", "The backup id is invalid.", 400);
   return `${objectPrefix(domain, value)}${id}.tar.gz`;
@@ -127,7 +150,16 @@ export async function saveOffsiteDestination(
       "Enter the S3 secret access key.",
       400,
     );
-  const candidate = { ...input, secretAccessKey };
+  const previous = value.sites[key];
+  const candidate: StoredDestination = {
+    ...input,
+    secretAccessKey,
+    ...(previous?.folder &&
+    previous.endpoint === input.endpoint &&
+    previous.bucket === input.bucket
+      ? { folder: previous.folder }
+      : {}),
+  };
   const storageClient = client(candidate);
   try {
     await storageClient.send(

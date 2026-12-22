@@ -2,17 +2,16 @@ import { getPanelPublicDomain } from "@/server/sites/panel-self";
 import { z } from "zod";
 import {
   deploymentRequestSchema,
-  gitReference,
-  healthPathSchema,
   idempotencyKeySchema,
   type DeploymentResult,
 } from "@/lib/deployment";
+import { getDeployHooks, setDeployHooks } from "@/server/deploy/hooks";
 import {
-  deployHooksSchema,
-  getDeployHooks,
-  setDeployHooks,
-} from "@/server/deploy/hooks";
-import { jsonStore } from "@/server/storage/json-store";
+  deploymentSettingsSchema,
+  getStoredDeploymentSettings,
+  setStoredDeploymentSettings,
+  type DeploymentSettings,
+} from "@/server/deploy/settings-store";
 import {
   accessibleSiteForActor,
   canWriteSites,
@@ -39,42 +38,15 @@ import { assertDiskGrowthAllowed } from "@/server/system/storage-hygiene";
 import { getSiteMeta } from "@/server/sites/site-meta";
 import type { RawOperationsData } from "@/types/operations";
 
-export const deploymentSettingsSchema = z
-  .object({
-    branch: z.union([gitReference, z.literal("")]).default(""),
-    healthPath: healthPathSchema.default("/"),
-    automationEnabled: z.boolean().default(false),
-    hooks: deployHooksSchema,
-  })
-  .strict();
-type Settings = z.infer<typeof deploymentSettingsSchema>;
-type StoredSettings = Omit<Settings, "hooks"> & { siteId: string };
-const settingsStore = jsonStore<{ sites: Record<string, StoredSettings> }>(
-  "deployment-settings.json",
-  () => ({ sites: {} }),
-  (value) =>
-    z
-      .object({
-        sites: z.record(
-          deploymentSettingsSchema
-            .omit({ hooks: true })
-            .extend({ siteId: z.string() }),
-        ),
-      })
-      .parse(value),
-  true,
-);
-
 async function storedSettings(
   domain: string,
   siteId: string,
-): Promise<Settings> {
-  const value = (await settingsStore.load()).sites[domain.toLowerCase()];
+): Promise<DeploymentSettings> {
+  const value = await getStoredDeploymentSettings(domain, siteId);
   return {
-    branch: value?.siteId === siteId ? value.branch : "",
-    healthPath: value?.siteId === siteId ? value.healthPath : "/",
-    automationEnabled:
-      value?.siteId === siteId ? value.automationEnabled : false,
+    branch: value?.branch ?? "",
+    healthPath: value?.healthPath ?? "/",
+    automationEnabled: value?.automationEnabled ?? false,
     hooks: await getDeployHooks(domain),
   };
 }
@@ -125,15 +97,16 @@ export async function saveDeploymentSettings(
     healthPath: settings.healthPath,
     deployOperations: settings.hooks,
   });
-  await settingsStore.mutate(async (value) => {
-    value.sites[domain.toLowerCase()] = {
+  await setStoredDeploymentSettings(
+    domain,
+    {
       branch: settings.branch,
       healthPath: settings.healthPath,
       automationEnabled: settings.automationEnabled,
       siteId: String(site.id),
-    };
-    await setDeployHooks(domain, settings.hooks);
-  });
+    },
+    () => setDeployHooks(domain, settings.hooks),
+  );
   return settings;
 }
 

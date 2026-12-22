@@ -131,7 +131,7 @@ const siteDomainOperationToolSchema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("issue-ssl"),
-    domains: z.array(domainSchema).min(1).max(11),
+    domains: z.array(domainSchema).min(1).max(21),
   }),
   z.object({ action: z.literal("ensure-ssl") }),
 ]);

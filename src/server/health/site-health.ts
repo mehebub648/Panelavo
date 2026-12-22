@@ -105,6 +105,8 @@ function certificateExpiry(site: ManagedSite) {
 }
 
 function siteIssues(site: ManagedSite, context: HealthContext) {
+  // Only a stopped copy is here; the website runs on another server.
+  if (site.move) return [];
   const issues: HealthIssue[] = [];
   const key = site.domain.toLowerCase();
   const report = (issue: Omit<HealthIssue, "domain" | "site">) =>
@@ -198,7 +200,8 @@ export async function getHealthSummary(
   return {
     sites: sites.length,
     monitored: sites.filter((site) => site.uptime?.lastCheckAt).length,
-    down: sites.filter((site) => site.uptime?.status === "down").length,
+    down: sites.filter((site) => !site.move && site.uptime?.status === "down")
+      .length,
     issues: sites.flatMap((site) => siteIssues(site, context)).sort(byUrgency),
   };
 }

@@ -23,6 +23,7 @@ final class Site {
 }
 $site = new Site();
 function dotenvOperationEnv(Site $site, string $root): array { return []; }
+loadFunctions('nodeProcessName', 'resolveOperationStep');
 loadFunctions('resolveOperationStep', 'resolveDeploymentPlan');
 loadFunctions('resolveDeploymentPlan', 'executeOperationSteps');
 loadFunctions('resolveCustomDeployment', 'deploymentHealthStep');
@@ -45,6 +46,9 @@ check($steps[1]['args'][0] === '/app/.venv/bin/python', 'Later install uses envi
 try { resolveCustomDeployment($site, $state, [['command' => 'python-install']]); throw new LogicException('Missing environment accepted'); } catch (RuntimeException $error) { check($error->getMessage() === 'ACTION_UNAVAILABLE', 'Missing prerequisite blocks'); }
 $pm2 = ['path' => '/app', 'scripts' => [], 'tools' => ['pm2' => ['available' => true], 'npm' => ['available' => true]], 'packageManager' => ['id' => 'npm'], 'pythonManager' => null, 'ecosystemFile' => null, 'hasStartScript' => true, 'processName' => 'app', 'pm2ProcessNames' => ['app']];
 check(resolveOperationStep($site, $pm2, 'pm2-start', [])['args'] === ['pm2', 'restart', 'app', '--update-env'], 'A second deployment restarts the existing application instead of creating a duplicate');
+$old = 'site-21000.203.0.113.9.sslip.io';
+$new = 'site-21007.198.51.100.7.sslip.io';
+check([nodeProcessName($new, []), nodeProcessName($new, [$old, $old, 'worker']), nodeProcessName($new, [$old, $new]), nodeProcessName($new, ['worker'])] === [$new, $old, $new, $new], 'A website that moved keeps the PM2 name it was started under');
 $labels = static fn(array $steps): array => array_column($steps, 'label');
 $plan = ['tools' => ['npm' => ['available' => true], 'pm2' => ['available' => true], 'curl' => ['available' => true]], 'packageManager' => ['id' => 'npm', 'available' => true], 'hasPackageJson' => true, 'hasPackageLock' => true, 'hasBuildScript' => true, 'scripts' => [['name' => 'build', 'command' => 'next build']], 'expectedPort' => 31000, 'domain' => 'app.example.com'] + $pm2;
 $site->type = Site::TYPE_NODEJS;

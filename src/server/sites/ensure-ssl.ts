@@ -1,5 +1,6 @@
 import { getCloudPanelClient } from "@/server/cloudpanel";
 import { AppError } from "@/server/cloudpanel/errors";
+import { withForwardedNames } from "@/server/moves/forwarded";
 import { resolveDnsOriginStatus } from "@/server/network/dns-origin";
 import { autoPointDns } from "@/server/network/auto-dns";
 import type { CloudPanelSession } from "@/types/cloudpanel";
@@ -60,6 +61,7 @@ export async function planSiteSsl(options: {
     await sleep(2_500);
     statuses = await resolveDnsOriginStatus(userId, names, serverIp);
   }
+  statuses = await withForwardedNames(systemDomain, statuses);
 
   const san = statuses
     .filter((status) => status.pointed)

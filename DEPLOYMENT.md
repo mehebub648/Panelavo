@@ -148,8 +148,9 @@ cd /root/panelavo-src && PANELAVO_BROKER_ONLY=true bash setup.sh
 
 This runs only step 8: the bridge and its gates, the broker sudo rule and the
 CloudPanel `clpctlWrapper` boundary, the Panelavo Cloud SSH transport user and
-its validated `sshd` drop-in (a reload keeps existing connections), and the
-long-lived broker. It installs no packages and leaves CloudPanel, Node.js,
+its validated `sshd` drop-in (a reload keeps existing connections), the
+`panelavo-move` SSH account for website moves with its own drop-in and sudo rule,
+and the long-lived broker. It installs no packages and leaves CloudPanel, Node.js,
 MySQL, ProxySQL, Docker, the application, PM2, the firewall and certificates
 alone. It needs an existing installation with `node` and `php` on root's
 `PATH`, and it warns rather than fails when the database gateway was never
@@ -349,3 +350,13 @@ The 0.1.211 Account SSH discovery and diagnostic changes ship in the Cloud regis
 **Cloud password reset command (v0.1.382).** `setup.sh`, including `PANELAVO_BROKER_ONLY=true`, installs a root-owned `/usr/local/bin/panelavo-cloud-password-reset` (v0.1.384; v0.1.382 used `/usr/local/sbin`, which the panel user's `PATH` does not include) with the panel folder filled in. Root or the panel user runs `panelavo-cloud-password-reset <cloud-username>` to get a one-time, 15-minute Panelavo Cloud reset link for an account that has this server connected. On a server without the installed copy, run `bash <panel folder>/scripts/panelavo-cloud-password-reset <cloud-username>`. The panel must run v0.1.382 or newer, which adds `POST /api/cloud/password-reset`.
 
 **Status page (v0.1.383).** Every server answers on `status.<IPv4>.sslip.io` with the panel's own uptime record (`/`, `/status.json`) and a plain `/health`. New installs get it from `setup.sh` step 12. On an existing server, update the panel to v0.1.383 and then, as root in the source checkout, run `bash scripts/provision-status-site.sh <server IPv4>`. It adds one Nginx vhost, checks it with `nginx -t` before every reload, installs certbot when it is missing and issues one HTTP-01 certificate. It does not touch the server's websites. The page replaces the hand-made `health.server<octet>.mehebub.com` vhosts.
+
+## Moving websites between servers (protocol 40)
+
+Broker protocol 40 adds website moves. Both servers need trusted `setup.sh` from this release (or the broker-only refresh above) before the application; the ordinary updater refuses an incompatible broker. Setup refuses to run while a website is being copied or switched.
+
+- The new server connects to the SSH port of the old one, and the old server forwards visitors to ports 80 and 443 of the new one. Allow both in any firewall in front of the servers. The check tells you when a port is closed.
+- Setup adds the locked account `panelavo-move`, `/etc/ssh/sshd_config.d/01-panelavo-move.conf`, `/etc/ssh/panelavo-move-keys` and `/etc/sudoers.d/zz-panelavo-move`. An SSH server that refuses the drop-in keeps its old configuration; setup then prints a warning and only moves are unavailable. An `AllowUsers` or `AllowGroups` line in the SSH configuration must include `panelavo-move`.
+- State, logs and keys of moves are in `/var/lib/panelavo/moves` (root only). Never delete that folder while a website forwards: the old server needs it to forward visitors and to start the old copy again.
+- Following a move by hand: `systemctl status 'panelavo-move-*'` and the `log` file of the move. The page shows the same log.
+- Keep the old server until every DNS name of a moved website points to the new one.

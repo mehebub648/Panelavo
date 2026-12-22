@@ -94,14 +94,16 @@ export async function getRecords(userId: string, credentialId: string, zoneId: s
   for (let page = 1; page <= 50; page++) { const batch = await cf<CloudflareRecord[]>(cred.token, `/zones/${encodeURIComponent(zoneId)}/dns_records?per_page=100&page=${page}`); records.push(...batch); if (batch.length < 100) break; }
   return records;
 }
-export async function getAddressRecords(userId: string, credentialId: string, zoneId: string, name: string) {
+/** Every record of exactly this name. */
+export async function getNameRecords(userId: string, credentialId: string, zoneId: string, name: string) {
   const cred = await credential(userId, credentialId);
   const normalized = name.toLowerCase().replace(/\.$/, "");
   const records = await cf<CloudflareRecord[]>(cred.token, `/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(normalized)}`);
-  return records.filter((record) =>
-    ["A", "CNAME"].includes(record.type.toUpperCase()) &&
-    record.name.toLowerCase().replace(/\.$/, "") === normalized,
-  );
+  return records.filter((record) => record.name.toLowerCase().replace(/\.$/, "") === normalized);
+}
+export async function getAddressRecords(userId: string, credentialId: string, zoneId: string, name: string) {
+  const records = await getNameRecords(userId, credentialId, zoneId, name);
+  return records.filter((record) => ["A", "CNAME"].includes(record.type.toUpperCase()));
 }
 export async function checkARecord(userId: string, credentialId: string, zoneId: string, name: string) {
   const records = await getAddressRecords(userId, credentialId, zoneId, name);

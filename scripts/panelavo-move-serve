@@ -1,0 +1,25 @@
+#!/bin/sh
+# Answers one request of the new server about one website, as root. Only the
+# panelavo-move account may start it (sudoers), and the bridge checks the move,
+# its state and every word of the request.
+set -eu
+
+BROKER_ROOT=/usr/local/libexec/panelavo
+BRIDGE=${BROKER_ROOT}/cloudpanel-bridge.php
+
+[ "$#" -eq 2 ] || exit 64
+[ "$(id -u)" -eq 0 ] || exit 77
+if [ -L "${BROKER_ROOT}" ] || [ -L "${BRIDGE}" ] || [ ! -f "${BRIDGE}" ]; then
+  echo "panelavo broker installation is invalid" >&2
+  exit 78
+fi
+case "$(stat -c '%U:%G:%a' "${BROKER_ROOT}")" in root:root:755 | root:root:555) ;; *) exit 78 ;; esac
+case "$(stat -c '%U:%G:%a' "${BRIDGE}")" in root:root:644 | root:root:444) ;; *) exit 78 ;; esac
+
+umask 077
+cd /
+exec /usr/bin/env -i \
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  HOME=/root \
+  LANG=C.UTF-8 \
+  /usr/bin/php "${BRIDGE}" --site-move-serve "$1" "$2"

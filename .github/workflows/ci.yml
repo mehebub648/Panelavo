@@ -100,9 +100,15 @@ jobs:
           php scripts/cloudpanel-bridge.php --self-test-vpn
           php scripts/cloudpanel-bridge.php --self-test-account-ssh
           php scripts/cloudpanel-bridge.php --self-test-php-port
+          for file in scripts/site-move/*.php; do php -l "$file"; done
+          php scripts/cloudpanel-bridge.php --self-test-site-move
+
+      - name: Test copying a website between two homes
+        run: sudo timeout 900 php scripts/test-site-move.php
 
       - name: Validate shell syntax
-        run: bash -n setup.sh scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-self-update.sh scripts/test-self-update-recovery.sh scripts/verify-broker-contract.sh
+        run: |
+          for file in setup.sh scripts/panelavo-move-ssh scripts/panelavo-move-serve scripts/panelavo-move-pipe scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-self-update.sh scripts/test-self-update-recovery.sh scripts/verify-broker-contract.sh; do bash -n "$file"; done
 
       - name: Verify panel update recovery
         run: bash scripts/verify-self-update.sh
@@ -111,4 +117,4 @@ jobs:
         run: bash scripts/verify-broker-contract.sh
 
       - name: Run ShellCheck
-        run: shellcheck --severity=warning setup.sh scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-broker-contract.sh
+        run: shellcheck --severity=warning setup.sh scripts/panelavo-move-ssh scripts/panelavo-move-serve scripts/panelavo-move-pipe scripts/self-update.sh scripts/panelavo-update-recover scripts/verify-broker-contract.sh

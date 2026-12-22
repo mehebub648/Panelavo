@@ -33,6 +33,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { SITE_TYPE_LABELS } from "@/lib/format";
+import { describeMove } from "@/lib/site-moves";
 import { cn } from "@/lib/utils";
 import type { SiteIssueBadge } from "@/server/health/site-health";
 
@@ -71,6 +72,16 @@ function TypeBadge({ type }: { type?: SiteType }) {
 }
 /** The website's most urgent problem, linked to the section that fixes it. */
 function HealthBadge({ site }: { site: ListedSite }) {
+  const moving = describeMove(site.move);
+  if (moving)
+    return (
+      <span
+        title={moving.detail}
+        className="inline-flex shrink-0 items-center whitespace-nowrap rounded-md bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700"
+      >
+        {moving.label}
+      </span>
+    );
   const issue = site.issues?.[0];
   if (!issue) return null;
   const more = (site.issues?.length ?? 1) - 1;

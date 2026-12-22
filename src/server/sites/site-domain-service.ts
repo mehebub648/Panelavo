@@ -17,6 +17,7 @@ import {
 import { pointDns, pointDnsError } from "@/server/cloudflare/point-dns";
 import { getZones } from "@/server/cloudflare/store";
 import { AppError } from "@/server/cloudpanel/errors";
+import { withForwardedNames } from "@/server/moves/forwarded";
 import { resolveDnsOriginStatus } from "@/server/network/dns-origin";
 import { systemDomainUrlWarning } from "@/server/sites/canonical-url-check";
 import {
@@ -64,7 +65,8 @@ export const siteDomainActionSchema = z.discriminatedUnion("action", [
   z
     .object({
       action: z.literal("issue-ssl"),
-      domains: z.array(domainValue).max(11),
+      // The website's address, ten added ones and those it had before it moved.
+      domains: z.array(domainValue).max(21),
     })
     .strict(),
   z.object({ action: z.literal("ensure-ssl") }).strict(),
@@ -334,10 +336,13 @@ async function manageSiteDomains(
     const san = Array.from(
       new Set(requested.filter((name) => name !== domain)),
     );
-    const statuses = await resolveDnsOriginStatus(
-      actor.user.id,
-      Array.from(new Set([domain, ...san])),
-      serverIp,
+    const statuses = await withForwardedNames(
+      domain,
+      await resolveDnsOriginStatus(
+        actor.user.id,
+        Array.from(new Set([domain, ...san])),
+        serverIp,
+      ),
     );
     const failing = statuses.find((status) => !status.pointed);
     if (failing && !failing.providerError && failing.name === domain && !requested.includes(domain))

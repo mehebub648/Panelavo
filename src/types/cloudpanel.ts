@@ -1,3 +1,4 @@
+import type { SiteMoveOperation } from "./site-moves";
 import type { VpnManageInput, VpnManageResult, VpnState } from "./vpn";
 
 export type SiteType =
@@ -156,6 +157,12 @@ export interface CloudPanelSite {
    * installed root bridge predates this field.
    */
   certificate?: { type: string; expiresAt?: string | null } | null;
+  /**
+   * Set while the website is part of a move between servers and cannot be
+   * changed here: `in` is a copy from another server, `out` a website that is
+   * being switched or has moved away.
+   */
+  move?: { side: "in" | "out"; state: string } | null;
   meta?: {
     aliases?: string[];
     // Set on linked-service sites: the parent's system domain and the
@@ -577,6 +584,11 @@ export interface CloudPanelClient {
     session: CloudPanelSession,
     input: VpnManageInput,
   ): Promise<VpnManageResult>;
+  /** One step of moving a website between servers; root checks the Super Admin. */
+  manageSiteMove(
+    session: CloudPanelSession,
+    input: SiteMoveOperation,
+  ): Promise<unknown>;
   manageAccountSsh(
     session: CloudPanelSession,
     input: AccountSshOperation,

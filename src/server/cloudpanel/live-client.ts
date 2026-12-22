@@ -23,6 +23,12 @@ import type {
   SiteSectionExecutionOptions,
   UpdateProfileInput,
 } from "@/types/cloudpanel";
+import type {
+  IncomingRootMove,
+  OutgoingRootMove,
+  SiteMoveBackgroundOperation,
+  SiteMoveOperation,
+} from "@/types/site-moves";
 import type { VpnManageInput, VpnManageResult, VpnState } from "@/types/vpn";
 import { isPanelAdmin } from "@/server/auth/panel-roles";
 import { getDatabaseManagerUrl } from "@/server/sites/database-manager";
@@ -161,6 +167,13 @@ function brokerReply(
       : "The privileged server service rejected the request.",
     signal === "SIGKILL" ? 504 : 503,
   );
+}
+
+/** Any change of a website that is being moved is refused with the reason. */
+function refuseMoving(result: BridgeResult) {
+  if (!result.ok && result.code === "SITE_MOVING")
+    throw siteMoveBridgeError(result);
+  return result;
 }
 
 function refusedForProtocol(output: string): boolean {
@@ -385,7 +398,8 @@ export async function runScheduledBackup(input: {
     { action: "scheduled-backup", ...input },
     1_850_000,
   );
-  if (result.code === "OPERATION_BUSY") return { skipped: true };
+  if (result.code === "OPERATION_BUSY" || result.code === "SITE_MOVING")
+    return { skipped: true };
   if (!result.ok) throw siteSectionBridgeError(result);
   return {
     skipped: false,
@@ -445,6 +459,72 @@ export async function importBackupBundle(input: {
     920_000,
   );
   if (!result.ok) throw siteSectionBridgeError(result);
+}
+
+/** Steps of a move that no signed-in user is needed for; see moves/scheduler.ts. */
+async function siteMoveBackground(operation: SiteMoveBackgroundOperation) {
+  await checkCloudPanelBroker();
+  const result = await invokeBroker(
+    { action: "site-move-background", ...operation },
+    60_000,
+  );
+  if (!result.ok || !result.data) throw siteMoveBridgeError(result);
+  return result.data;
+}
+
+export async function listRootMoves() {
+  return (await siteMoveBackground({ operation: "list" })) as {
+    incoming: IncomingRootMove[];
+    outgoing: OutgoingRootMove[];
+  };
+}
+
+/** The old panel's records of a website that has moved here. Not checked yet. */
+export async function readMovedPanelRecords(id: string) {
+  const data = (await siteMoveBackground({ operation: "panel", id })) as {
+    panel?: unknown;
+  };
+  return data.panel;
+}
+
+export async function updateRootMove(
+  operation: Exclude<
+    SiteMoveBackgroundOperation,
+    { operation: "list" | "panel" }
+  >,
+) {
+  await siteMoveBackground(operation);
+}
+
+export function siteMoveBridgeError(result: BridgeResult) {
+  const message =
+    result.message?.trim() || "The server could not carry out this step.";
+  switch (result.code) {
+    case "FORBIDDEN":
+      return new AppError(
+        "FORBIDDEN",
+        result.message?.trim() ||
+          "Only a Super Admin can move websites between servers.",
+        403,
+      );
+    case "OPERATION_BUSY":
+      return new AppError("OPERATION_BUSY", message, 409);
+    case "SITE_NOT_FOUND":
+      return new AppError("SITE_NOT_FOUND", message, 404);
+    case "SITE_MOVING":
+      return new AppError("SITE_MOVING", message, 409);
+    case "MOVE_UNREACHABLE":
+    case "MOVE_REFUSED":
+      return new AppError("REMOTE_ERROR", message, 502);
+    case "INVALID_REQUEST":
+      return new AppError("INVALID_REQUEST", message, 400);
+    default:
+      return new AppError(
+        result.code ? "INVALID_REQUEST" : "CLOUDPANEL_UNAVAILABLE",
+        message,
+        result.code ? 409 : 503,
+      );
+  }
 }
 
 export async function runDatabaseGatewayReconcile() {
@@ -860,10 +940,10 @@ export class LiveCloudPanelClient implements CloudPanelClient {
   ): Promise<BridgeResult> {
     await checkCloudPanelBroker();
     if (IDENTITY_NEUTRAL_ACTIONS.has(String(input.action)))
-      return invokeBroker(input, timeout, execution);
+      return refuseMoving(await invokeBroker(input, timeout, execution));
     clearScopedReads();
     try {
-      return await invokeBroker(input, timeout, execution);
+      return refuseMoving(await invokeBroker(input, timeout, execution));
     } finally {
       clearScopedReads();
     }
@@ -1837,6 +1917,19 @@ export class LiveCloudPanelClient implements CloudPanelClient {
     );
     if (!result.ok || !result.data) throw vpnBridgeError(result);
     return result.data as VpnManageResult;
+  }
+
+  async manageSiteMove(session: CloudPanelSession, input: SiteMoveOperation) {
+    const result = await this.bridge(
+      {
+        action: "site-move",
+        username: this.sessionUser(session),
+        ...input,
+      },
+      110_000,
+    );
+    if (!result.ok) throw siteMoveBridgeError(result);
+    return result.data;
   }
 
   async manageAccountSsh(

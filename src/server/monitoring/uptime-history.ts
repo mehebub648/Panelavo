@@ -83,6 +83,31 @@ export async function recordUptimeChecks(checks: UptimeCheck[]) {
   });
 }
 
+/** The stored checks of one website, to take along when it moves to another server. */
+export async function getUptimeHistory(domain: string) {
+  return (await store.load()).sites[domain.toLowerCase()];
+}
+
+/** Replaces the checks of one website with those of another server. */
+export async function importUptimeHistory(domain: string, value: unknown) {
+  const history = value as Partial<SiteHistory> | null;
+  const recent = (list: unknown, keep: number) =>
+    buckets(list)
+      .map(({ t, n, up, ms }) => ({ t, n, up, ms }))
+      .filter(
+        (item) =>
+          item.n >= 0 && item.up >= 0 && item.up <= item.n && item.ms >= 0,
+      )
+      .sort((a, b) => a.t - b.t)
+      .slice(-keep);
+  await store.mutate((state) => {
+    state.sites[domain.toLowerCase()] = {
+      hours: recent(history?.hours, KEEP_HOURS),
+      days: recent(history?.days, KEEP_DAYS),
+    };
+  });
+}
+
 export async function removeUptimeHistory(domain: string) {
   await store.mutate((state) => {
     delete state.sites[domain.toLowerCase()];

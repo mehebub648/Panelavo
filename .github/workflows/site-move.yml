@@ -1,0 +1,52 @@
+name: Website move between two servers
+
+# Installs CloudPanel and Panelavo on two virtual servers and moves websites
+# between them. Takes about an hour, so it is started by hand:
+# gh workflow run site-move.yml --ref <branch>
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  move:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.1
+
+      # The disks of the two servers need about 20 GB of this throwaway machine.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+
+      - name: Install the virtual machine tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils libvirt-daemon-system virtinst cloud-image-utils >/dev/null
+          sudo systemctl start libvirtd
+
+      - name: Install Panelavo on two servers
+        run: |
+          mkdir -m 0700 "${RUNNER_TEMP}/move"
+          sudo bash scripts/site-move-e2e/servers.sh "${RUNNER_TEMP}/move" "${GITHUB_WORKSPACE}"
+
+      - name: Move websites between them
+        run: sudo "$(command -v node)" scripts/site-move-e2e/move.mjs "${RUNNER_TEMP}/move"
+
+      - name: Show what the servers logged
+        if: failure()
+        run: |
+          for address in 11.22.33.10 11.22.33.20; do
+            echo "=== ${address} ==="
+            sudo ssh -i "${RUNNER_TEMP}/move/key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@${address}" \
+              'tail -n 200 /var/lib/panelavo/moves/*/*/log; systemctl --no-pager list-units "panelavo-*"; journalctl --no-pager -n 100 -u "panelavo-move-*"; su - panelavo -c "pm2 logs panelavo --nostream --lines 60"' || true
+          done

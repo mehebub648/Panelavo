@@ -111,7 +111,7 @@ export default async function SiteSectionPage({
           <LinkedServices parentDomain={domain} canWrite={canWrite} />
         ) : null}
         {session.user.panelRole === "super-admin" && !siteMeta?.parent ? (
-          <MoveSite domain={domain} />
+          <MoveSite domain={domain} defaultOpen={site.move?.side === "out"} />
         ) : null}
       </div>
     );

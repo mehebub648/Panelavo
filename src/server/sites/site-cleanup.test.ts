@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({
   removeOffsiteDestination: vi.fn(),
   removeBackupSchedule: vi.fn(),
   setDeployHooks: vi.fn(),
+  removeStoredDeploymentSettings: vi.fn(),
+  forgetSiteMoves: vi.fn(),
   removeUptime: vi.fn(),
   removeUptimeHistory: vi.fn(),
   removeSiteLabel: vi.fn(),
@@ -19,6 +21,12 @@ vi.mock("@/server/backups/schedule", () => ({
 }));
 vi.mock("@/server/deploy/hooks", () => ({
   setDeployHooks: mocks.setDeployHooks,
+}));
+vi.mock("@/server/deploy/settings-store", () => ({
+  removeStoredDeploymentSettings: mocks.removeStoredDeploymentSettings,
+}));
+vi.mock("@/server/moves/store", () => ({
+  forgetSiteMoves: mocks.forgetSiteMoves,
 }));
 vi.mock("@/server/monitoring/store", () => ({
   removeUptime: mocks.removeUptime,

@@ -1,74 +1,101 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ArrowRightLeft, LoaderCircle } from "lucide-react";
-import { Badge, type BadgeTone } from "@/components/ui/badge";
+import { ReceivedMove } from "@/components/sites/received-move";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { CopyValue } from "@/components/ui/copy-value";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { PageHeader } from "@/components/ui/page-header";
 import { apiFetch } from "@/lib/api";
-import { SITE_TYPE_LABELS, formatBytes, formatRelative } from "@/lib/format";
+import { SITE_TYPE_LABELS, formatRelative } from "@/lib/format";
 import { usePolling } from "@/lib/use-polling";
-import type { MoveCheck, MoveFinding } from "@/server/moves/check";
 import type { IncomingMove } from "@/server/moves/service";
 
-const LEVELS: Record<MoveFinding["level"], { label: string; tone: BadgeTone }> =
-  {
-    blocker: { label: "Must fix", tone: "danger" },
-    warning: { label: "Check", tone: "warning" },
-    info: { label: "Note", tone: "info" },
-  };
+export type MoveCardProps = {
+  move: IncomingMove;
+  busy: boolean;
+  /** Carries out a step; resolves to false when it was refused. */
+  onStep: (body: Record<string, unknown>) => Promise<boolean>;
+  onRemove: () => void;
+};
 
-/** New server's side: move codes, and whether each offered website can move here. */
+/** New server's side: move codes, and every step of each move. */
 export function ReceiveSites({ initialMoves }: { initialMoves: IncomingMove[] }) {
   const [moves, setMoves] = useState(initialMoves);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
   usePolling(
-    async () => setMoves(await apiFetch<IncomingMove[]>("/api/site-moves")),
-    moves.some((move) => !move.offer),
-    { intervalMs: 5_000, maxIntervalMs: 30_000, backoff: 1.3 },
+    async () => {
+      const next = await apiFetch<IncomingMove[]>("/api/site-moves");
+      setMoves(next);
+      return next.some((item) => item.move?.busy);
+    },
+    moves.some(
+      ({ offer, move }) =>
+        !offer || (move && !["cancelled", "closed"].includes(move.state)),
+    ),
+    { intervalMs: 3_000, maxIntervalMs: 20_000, backoff: 1.3 },
   );
 
-  async function run(action: () => Promise<void>) {
-    setBusy(true);
-    setError("");
+  async function run(key: string, action: () => Promise<void>) {
+    setBusy(key);
+    setErrors((current) => ({ ...current, [key]: "" }));
     try {
       await action();
+      return true;
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "The request failed.");
+      setErrors((current) => ({
+        ...current,
+        [key]: reason instanceof Error ? reason.message : "The request failed.",
+      }));
+      return false;
     } finally {
-      setBusy(false);
+      setBusy("");
     }
   }
   const create = () =>
-    run(async () => {
+    run("new", async () => {
       const move = await apiFetch<IncomingMove>("/api/site-moves", { body: {} });
       setMoves((current) => [move, ...current]);
     });
   const remove = (id: string) =>
-    run(async () => {
+    run(id, async () => {
       await apiFetch(`/api/site-moves/${id}`, { method: "DELETE", body: {} });
       setMoves((current) => current.filter((move) => move.id !== id));
+    });
+  const step = (id: string) => (body: Record<string, unknown>) =>
+    run(id, async () => {
+      const next = await apiFetch<IncomingMove>(`/api/site-moves/${id}`, {
+        body,
+      });
+      setMoves((current) =>
+        current.map((move) => (move.id === id ? next : move)),
+      );
     });
 
   return (
     <div className="w-full space-y-5">
       <PageHeader
         title="Receive a website"
-        description="Check whether a website from another Panelavo server can move here. This check copies nothing and changes neither website nor server."
+        description="Move a website here from another Panelavo server, with its files, databases, passwords and settings. It keeps running there until you switch it."
         actions={
-          <Button type="button" disabled={busy} onClick={() => void create()}>
+          <Button
+            type="button"
+            disabled={busy !== ""}
+            onClick={() => void create()}
+          >
             Create move code
           </Button>
         }
       />
-      {error && (
+      {errors.new && (
         <p role="alert" className="text-sm text-red-700">
-          {error}
+          {errors.new}
         </p>
       )}
       {moves.length === 0 && (
@@ -78,183 +105,127 @@ export function ReceiveSites({ initialMoves }: { initialMoves: IncomingMove[] })
           description="Create a move code, then paste it on the old server under the website's Settings, in Move to another server."
         />
       )}
-      {moves.map((move) =>
-        move.offer ? (
-          <OfferedSite
-            key={`${move.id}:${move.offer.receivedAt}`}
-            move={move}
-            offer={move.offer}
-            busy={busy}
-            onRemove={() => void remove(move.id)}
-          />
-        ) : (
+      {moves.map((move) => {
+        const props: MoveCardProps = {
+          move,
+          busy: busy !== "",
+          onStep: step(move.id),
+          onRemove: () => void remove(move.id),
+        };
+        return (
           <Card key={move.id}>
-            <CardHeader
-              title="Waiting for a website"
-              description={`Created ${formatRelative(move.createdAt)}. The code works for 24 hours and for one website.`}
-              actions={
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void remove(move.id)}
-                >
-                  Remove
-                </Button>
-              }
-            />
-            <CardBody className="space-y-3 text-sm text-slate-600">
-              <p>
-                On the old server, open the website&apos;s <strong>Settings</strong>
-                , then <strong>Move to another server</strong>, and paste this code:
+            {!move.offer ? (
+              <WaitingCode {...props} />
+            ) : move.move ? (
+              <ReceivedMove {...props} offer={move.offer} root={move.move} />
+            ) : (
+              <OfferedMove {...props} offer={move.offer} />
+            )}
+            {errors[move.id] && (
+              <p role="alert" className="px-5 pb-5 text-sm text-red-700 sm:px-6">
+                {errors[move.id]}
               </p>
-              <CopyValue
-                value={move.code ?? ""}
-                className="break-all font-mono text-xs text-ink"
-              >
-                {move.code}
-              </CopyValue>
-            </CardBody>
+            )}
           </Card>
-        ),
-      )}
+        );
+      })}
     </div>
   );
 }
 
-function OfferedSite({
-  move,
-  offer,
-  busy,
-  onRemove,
-}: {
-  move: IncomingMove;
-  offer: NonNullable<IncomingMove["offer"]>;
-  busy: boolean;
-  onRemove: () => void;
-}) {
-  const [check, setCheck] = useState<MoveCheck>();
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  const { inventory } = offer;
-
-  useEffect(() => {
-    const controller = new AbortController();
-    apiFetch<MoveCheck>(`/api/site-moves/${move.id}`, {
-      signal: controller.signal,
-    })
-      .then(setCheck)
-      .catch((reason) => {
-        if (!controller.signal.aborted)
-          setError(
-            reason instanceof Error ? reason.message : "The check failed.",
-          );
-      });
-    return () => controller.abort();
-  }, [move.id, attempt]);
-
-  function again() {
-    setCheck(undefined);
-    setError("");
-    setAttempt((value) => value + 1);
-  }
-
+function WaitingCode({ move, busy, onRemove }: MoveCardProps) {
   return (
-    <Card>
+    <>
       <CardHeader
-        className="break-words [&>div:first-child]:basis-60"
-        title={inventory.label || inventory.domain}
-        description={`${SITE_TYPE_LABELS[inventory.type]} website ${inventory.domain}, sent by ${offer.origin} ${formatRelative(offer.receivedAt)}`}
+        title="Waiting for a website"
+        description={`Created ${formatRelative(move.createdAt)}. The code works for 24 hours and for one website.`}
         actions={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy || (!check && !error)}
-              onClick={again}
-            >
-              Check again
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={onRemove}
-            >
-              Remove
-            </Button>
-          </>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={onRemove}
+          >
+            Remove
+          </Button>
         }
       />
-      <CardBody className="space-y-5 text-sm text-slate-600">
+      <CardBody className="space-y-3 text-sm text-slate-600">
         <p>
-          The old server must show the match code{" "}
-          <strong className="font-mono text-ink">{offer.matchCode}</strong>. If it
-          shows another one, remove this website.
+          On the old server, open the website&apos;s <strong>Settings</strong>, then{" "}
+          <strong>Move to another server</strong>, and paste this code:
         </p>
-        {error ? (
-          <p role="alert" className="text-red-700">
-            {error}
-          </p>
-        ) : !check ? (
-          <p role="status" className="flex items-center gap-2">
-            <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
-            Checking this server…
-          </p>
-        ) : (
-          <>
-            <p className="font-semibold text-ink">
-              {check.ready
-                ? "No blockers found. Copying websites is not available yet; it comes in a later version."
-                : "This website cannot move here yet."}
-            </p>
-            {check.findings.length > 0 && (
-              <ul className="space-y-3">
-                {check.findings.map((finding) => (
-                  <li
-                    key={finding.title}
-                    className="flex flex-col items-start gap-2 sm:flex-row"
-                  >
-                    <Badge
-                      tone={LEVELS[finding.level].tone}
-                      className="shrink-0 sm:w-20 sm:justify-center"
-                    >
-                      {LEVELS[finding.level].label}
-                    </Badge>
-                    <div className="min-w-0 break-words">
-                      <p className="font-semibold text-ink">{finding.title}</p>
-                      <p>{finding.detail}</p>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="grid gap-5 sm:grid-cols-2">
-              <Items title="Would move" items={check.moves} />
-              <Items title="Set up again afterwards" items={check.setUpAgain} />
-            </div>
-            {check.requiredBytes !== null && (
-              <p>
-                Needs up to {formatBytes(check.requiredBytes)} here, counting old
-                backups and caches in the site&apos;s home folder.
-              </p>
-            )}
-          </>
-        )}
+        <CopyValue
+          value={move.code ?? ""}
+          className="break-all font-mono text-xs text-ink"
+        >
+          {move.code}
+        </CopyValue>
       </CardBody>
-    </Card>
+    </>
   );
 }
 
-function Items({ title, items }: { title: string; items: string[] }) {
+/** A website that was offered; the match code proves which server offered it. */
+function OfferedMove({
+  offer,
+  busy,
+  onStep,
+  onRemove,
+}: MoveCardProps & { offer: NonNullable<IncomingMove["offer"]> }) {
+  const [code, setCode] = useState("");
+  const { website } = offer;
+  const endpoints = website.websites.length - 1;
   return (
-    <div>
-      <h4 className="font-semibold text-ink">{title}</h4>
-      <ul className="mt-1 list-disc space-y-1 pl-5">
-        {items.map((item) => (
-          <li key={item}>{item}</li>
-        ))}
-      </ul>
-    </div>
+    <>
+      <CardHeader
+        className="break-words [&>div:first-child]:basis-60"
+        title={website.label || website.aliases[0] || website.domain}
+        description={`${SITE_TYPE_LABELS[website.type]} website${endpoints ? ` with ${endpoints} project endpoint${endpoints === 1 ? "" : "s"}` : ""}, offered by ${offer.origin} (${offer.address}) ${formatRelative(offer.receivedAt)}`}
+        actions={
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={onRemove}
+          >
+            Remove
+          </Button>
+        }
+      />
+      <CardBody>
+        <form
+          className="space-y-3 text-sm text-slate-600"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void onStep({ action: "begin", matchCode: code });
+          }}
+        >
+          <p>
+            The old server shows a match code under the website&apos;s{" "}
+            <strong>Settings</strong>, in <strong>Move to another server</strong>.
+            Type it here to confirm that both servers are yours. Nothing is copied
+            before you have seen the check.
+          </p>
+          <div className="max-w-sm">
+            <Label htmlFor={`match-${offer.receivedAt}`}>Match code</Label>
+            <Input
+              id={`match-${offer.receivedAt}`}
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              maxLength={60}
+              className="mt-1 font-mono uppercase"
+            />
+          </div>
+          <Button type="submit" disabled={busy || !code.trim()}>
+            {busy && <LoaderCircle className="h-4 w-4 animate-spin" />}
+            Connect and check
+          </Button>
+        </form>
+      </CardBody>
+    </>
   );
 }
