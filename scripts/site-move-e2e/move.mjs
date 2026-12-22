@@ -1,8 +1,9 @@
-// Moves three websites between the two servers of servers.sh, the way a Super
-// Admin does it in both panels, while visitors keep writing to them through
-// the old address. Fails when an answered write is missing afterwards.
+// Moves websites between the two servers of servers.sh, the way a Super Admin
+// does it in both panels, while visitors keep writing to them through the old
+// address. Fails when an answered write is missing afterwards.
 //
-// Usage: node move.mjs <work folder>
+// Usage: node move.mjs <work folder> [php|node|docker ...], all three by default
+// MOVE_TAG=-2 gives the websites other names for another run on the same servers.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -10,6 +11,8 @@ import { request } from "node:https";
 import { join } from "node:path";
 
 const work = process.argv[2];
+const wanted = process.argv.length > 3 ? process.argv.slice(3) : ["php", "node", "docker"];
+const tag = process.env.MOVE_TAG ?? "";
 const password = readFileSync(join(work, "password"), "utf8").trim();
 const ca = readFileSync(join(work, "ca.pem"));
 const servers = {
@@ -72,7 +75,7 @@ const section = (server, domain, name, body) =>
 // --- Three small applications. Each keeps every number it was sent. ----------------------
 
 const PHP = `<?php
-$db = new PDO('mysql:host=127.0.0.1;dbname=shop-db', 'shop-user', trim(file_get_contents(__DIR__ . '/../../db-password')), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$db = new PDO('mysql:host=127.0.0.1;dbname=shop-db${tag}', 'shop-user${tag}', trim(file_get_contents(__DIR__ . '/../../db-password')), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 $db->exec('CREATE TABLE IF NOT EXISTS numbers (n INT PRIMARY KEY) ENGINE=InnoDB');
 if (isset($_GET['add'])) { $s = $db->prepare('INSERT IGNORE INTO numbers VALUES (?)'); $s->execute([(int) $_GET['add']]); file_put_contents(__DIR__ . '/uploads/' . (int) $_GET['add'], 'x'); echo 'saved'; exit; }
 $rows = $db->query('SELECT n FROM numbers')->fetchAll(PDO::FETCH_COLUMN);
@@ -124,14 +127,16 @@ async function createPhp() {
   const options = await panel(servers.old, "/api/sites/options").catch(() => null);
   const site = await createSite(
     { type: "php", phpVersion: options?.phpVersions?.at(-1) ?? "8.3", vhostTemplate: "Generic" },
-    "shop.move.test",
+    `shop${tag}.move.test`,
   );
   const secret = `${password}-Db1`;
-  await section(servers.old, site.domain, "databases", { action: "add", name: "shop-db", username: "shop-user", password: secret });
+  await section(servers.old, site.domain, "databases", { action: "add", name: `shop-db${tag}`, username: `shop-user${tag}`, password: secret });
   await section(servers.old, site.domain, "cron-jobs", { action: "add", schedule: "* * * * *", command: `echo run >> /home/${site.user}/cron.log` });
   shell(
     servers.old,
+    // The move may begin before the first full minute of the cron job.
     `sudo -u ${site.user} mkdir -p ${site.root}/uploads
+${put(site.user, `/home/${site.user}/cron.log`, "created\n")}
 ${put(site.user, `/home/${site.user}/db-password`, secret)}
 ${put(site.user, `${site.root}/index.php`, PHP)}
 sudo -u ${site.user} ln -sfn uploads ${site.root}/latest
@@ -140,7 +145,7 @@ sudo -u ${site.user} dd if=/dev/urandom of=${site.root}/large.bin bs=1M count=20
   return site;
 }
 async function createNode() {
-  const site = await createSite({ type: "nodejs", nodeVersion: "22" }, "app.move.test");
+  const site = await createSite({ type: "nodejs", nodeVersion: "22" }, `app${tag}.move.test`);
   const manifest = JSON.stringify({ name: "app", version: "1.0.0", private: true, scripts: { start: "node server.js" } });
   shell(
     servers.old,
@@ -152,10 +157,10 @@ printf 'PATH=/usr/local/bin:/usr/bin:/bin\\n@reboot pm2 resurrect\\n' | crontab 
   return site;
 }
 async function createDocker() {
-  const site = await createSite({ type: "docker" }, "box.move.test");
+  const site = await createSite({ type: "docker" }, `box${tag}.move.test`);
   const compose = `services:
   web:
-    image: python:3.13-alpine
+    image: public.ecr.aws/docker/library/python:3.13-alpine
     user: "1234:1234"
     command: python /app.py
     restart: unless-stopped
@@ -163,7 +168,7 @@ async function createDocker() {
     volumes: ["./app.py:/app.py:ro", "data:/data"]
     depends_on: { prepare: { condition: service_completed_successfully } }
   prepare:
-    image: python:3.13-alpine
+    image: public.ecr.aws/docker/library/python:3.13-alpine
     command: chown 1234:1234 /data
     volumes: ["data:/data"]
 volumes:
@@ -231,12 +236,12 @@ async function complete(site, visits, where) {
 // --- The move ----------------------------------------------------------------------------
 
 const moveOf = async (id) => (await panel(servers.new, `/api/site-moves/${id}`)).move;
-async function until(id, states, minutes = 15) {
+async function until(id, states, { minutes = 15, interrupted = false } = {}) {
   let label = "";
   for (const end = Date.now() + minutes * 60_000; Date.now() < end; await sleep(1_500)) {
     const move = await moveOf(id);
     if (move?.progress?.label && move.progress.label !== label) say(`   ${(label = move.progress.label)}`);
-    if (move && states.includes(move.state) && !move.busy) return move;
+    if (move && states.includes(move.state) && !move.busy && (!move.error || interrupted)) return move;
     if (move?.error && !move.busy) throw new Error(`The move stopped in ${move.state}: ${move.error}`);
   }
   throw new Error(`The move did not reach ${states}.`);
@@ -297,13 +302,27 @@ async function takenOver(id, site) {
   check("it kept its type and category", listed.type === site.type && listed.category === site.category, `${listed.type} ${listed.category}`);
 }
 
-async function moveSite(site, { before, after } = {}) {
+/** A cancelled move leaves nothing on the new server and the website where it was. */
+async function cancelled(id, site, visits) {
+  const { domain, user } = (await moveOf(id)).websites[0];
+  await step(id, { action: "cancel" });
+  await until(id, ["cancelled"]);
+  check("the copy is gone after cancelling", shell(servers.new, `id ${user} 2>/dev/null || true; ls -d /home/${user} /etc/nginx/sites-enabled/${domain}.conf 2>/dev/null || true`) === "");
+  check("the new panel does not list it", !(await panel(servers.new, "/api/sites")).sites.some((item) => item.domain === domain));
+  await complete(site, visits, servers.old);
+}
+
+async function moveSite(site, { cancelFirst = false, before, after } = {}) {
   say(`=== ${site.type}: ${site.alias} (${site.domain}) ===`);
   const visits = visitors(site);
   try {
     await sleep(5_000);
     await stored(servers.old, site.alias);
-    const id = await connect(site);
+    let id = await connect(site);
+    if (cancelFirst) {
+      await cancelled(id, site, visits);
+      id = await connect(site);
+    }
     await before?.(id, site, visits);
     const move = await switchOver(id, site, visits);
     await takenOver(id, site);
@@ -329,7 +348,7 @@ async function interrupted(id, site, visits) {
   check("the old server stopped the website for the switch", ["frozen", "freezing"].includes(state), state);
   shell(servers.new, `systemctl kill --signal=KILL panelavo-move-${id}.service`);
   say("   stopped the worker during the switch");
-  const move = await until(id, ["ready", "moved"]);
+  const move = await until(id, ["ready", "moved"], { interrupted: true });
   await sleep(3_000);
   say(`   it ended as ${move.state}, offline for ${visits.gapSeconds()} seconds`);
   await complete(site, visits, servers.old);
@@ -349,11 +368,7 @@ async function goBack(id, site, visits) {
 
 for (const server of Object.values(servers))
   await panel(server, "/api/auth/login", { body: { username: "owner", password } });
-const php = await createPhp();
-const node = await createNode();
-const docker = await createDocker();
-
-await moveSite(php, {
+const movePhp = async () => moveSite(await createPhp(), {
   after: async (id, site) => {
     const hash = `sudo -u ${site.user} bash -c 'cd ${site.root} && sha256sum large.bin && readlink latest'`;
     const moved = (await moveOf(id)).websites[0];
@@ -366,7 +381,7 @@ await moveSite(php, {
     check("cron jobs stopped on the old server", shell(servers.old, `wc -l < /home/${site.user}/cron.log`) === frozen);
   },
 });
-await moveSite(node, {
+const moveNode = async () => moveSite(await createNode(), {
   before: interrupted,
   after: async (id, site, visits) => {
     const boot = () => shell(servers.new, "cat /proc/sys/kernel/random/boot_id");
@@ -391,7 +406,8 @@ await moveSite(node, {
     await complete(site, visits, servers.new);
   },
 });
-await moveSite(docker, {
+const moveDocker = async () => moveSite(await createDocker(), {
+  cancelFirst: true,
   before: async (id, site, visits) => {
     await switchOver(id, site, visits);
     await goBack(id, site, visits);
@@ -405,4 +421,5 @@ await moveSite(docker, {
     await complete(site, visits, servers.new);
   },
 });
-say("All three websites moved with every answered write.");
+for (const kind of wanted) await { php: movePhp, node: moveNode, docker: moveDocker }[kind]();
+say(`Moved with every answered write: ${wanted.join(", ")}.`);

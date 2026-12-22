@@ -205,6 +205,26 @@ if (is_executable('/usr/sbin/nginx')) {
     sh('rm -rf ' . $folder);
 }
 
+// --- Nginx accepts every file a move writes ---
+if (is_executable('/usr/sbin/nginx')) {
+    $folder = '/run/panelavo-nginx-write-test';
+    sh('mkdir -p ' . $folder . ' /etc/nginx/ssl-certificates; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=move.example.com" -keyout /etc/nginx/ssl-certificates/move.example.com.key -out /etc/nginx/ssl-certificates/move.example.com.crt');
+    $servers = [['listen' => ['80', '[::]:80'], 'names' => ['move.example.com', '*.example.org'], 'tls' => false], ['listen' => ['443 ssl', '[::]:443 ssl'], 'names' => ['move.example.com'], 'tls' => true]];
+    $header = bin2hex(random_bytes(16));
+    $waiting = moveWaitingVhost('move.example.com', $servers);
+    foreach ([
+        'waiting' => $waiting,
+        'held' => moveHeldVhost($waiting, $header, ['203.0.113.9', '2001:db8::9']),
+        'forwarding' => moveForwardVhost(['domain' => 'move.example.com', 'root' => 'app', 'accounts' => [['name' => 'shop']], 'servers' => $servers], '203.0.113.9', $header, '/etc/nginx/ssl-certificates/move.example.com.crt'),
+    ] as $what => $text) {
+        file_put_contents($folder . '/nginx.conf', "pid $folder/pid;\nerror_log stderr;\nevents { }\nhttp {\n access_log off;\n" . $text . "}\n");
+        exec('/usr/sbin/nginx -t -c ' . $folder . '/nginx.conf 2>&1', $answer, $code);
+        check('Nginx accepts the ' . $what . ' file', [0, ''], [$code, $code === 0 ? '' : implode("\n", $answer)]);
+        $answer = [];
+    }
+    sh('rm -rf ' . $folder);
+}
+
 // --- A closed move opens nothing ---
 moveSshKeyLine($id, null);
 exec($ssh . 'hello 2>&1 </dev/null', $output, $code);
