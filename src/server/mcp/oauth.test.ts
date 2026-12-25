@@ -380,6 +380,120 @@ describe("MCP authentication", () => {
     expect(after.expiresAt).toBe((before.expiresAt ?? 0) + 24 * 60 * 60 * 1000);
   });
 
+  describe("connection lifetime", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const start = new Date("2026-08-13T00:00:00Z").getTime();
+
+    async function connect(redirectUris: string[]) {
+      const client = await registerMcpOAuthClient({
+        client_name: "Panelavo Cloud",
+        redirect_uris: redirectUris,
+      });
+      const authorization = await validateMcpAuthorizationRequest(
+        new URLSearchParams({
+          response_type: "code",
+          client_id: client.client_id,
+          redirect_uri: redirectUris[0],
+          scope: "panelavo:access",
+          resource: urls.resource,
+          code_challenge: challenge,
+          code_challenge_method: "S256",
+        }),
+        urls,
+      );
+      const consent = await createMcpConsent(authorization, cloudPanelMock.user);
+      const location = await completeMcpAuthorization(
+        consent.token,
+        "approve",
+        cloudPanelMock.user,
+      );
+      const tokens = await exchangeMcpOAuthToken(
+        new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: client.client_id,
+          code: new URL(location).searchParams.get("code")!,
+          redirect_uri: redirectUris[0],
+          code_verifier: verifier,
+          resource: urls.resource,
+        }),
+        urls,
+      );
+      const refresh = (refreshToken: string) =>
+        exchangeMcpOAuthToken(
+          new URLSearchParams({
+            grant_type: "refresh_token",
+            client_id: client.client_id,
+            refresh_token: refreshToken,
+            resource: urls.resource,
+          }),
+          urls,
+        );
+      return { tokens, refresh };
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(start);
+    });
+
+    it("keeps a Panelavo Cloud approval for two years after its last use", async () => {
+      const { tokens, refresh } = await connect([CLOUD_INTERFACE_REDIRECT_URI]);
+      let [connection] = await listMcpConnections("42", "alice");
+      expect(connection.expiresAt).toBe(start + 730 * DAY);
+
+      vi.setSystemTime(start + 729 * DAY);
+      const renewed = await refresh(tokens.refresh_token);
+      [connection] = await listMcpConnections("42", "alice");
+      expect(connection.expiresAt).toBe(start + (729 + 730) * DAY);
+      await expect(
+        mcpTokenVerifier.verifyAccessToken(renewed.access_token),
+      ).resolves.toMatchObject({ scopes: ["panelavo:access"] });
+
+      // An expired approval takes its client registration with it.
+      vi.setSystemTime(start + (729 + 730) * DAY);
+      await expect(refresh(renewed.refresh_token)).rejects.toMatchObject({
+        code: "invalid_client",
+      });
+    });
+
+    it("lengthens a 30-day Panelavo Cloud approval that is still valid", async () => {
+      const { tokens, refresh } = await connect([CLOUD_INTERFACE_REDIRECT_URI]);
+      const storePath = join(directory, "mcp-oauth.json");
+      const stored = JSON.parse(await readFile(storePath, "utf8"));
+      for (const record of [
+        ...stored.grants,
+        ...stored.refreshTokens,
+        ...stored.refreshFamilies,
+      ])
+        record.expiresAt = start + 30 * DAY;
+      await writeFile(storePath, JSON.stringify(stored));
+
+      vi.setSystemTime(start + 29 * DAY);
+      const renewed = await refresh(tokens.refresh_token);
+      vi.setSystemTime(start + 31 * DAY);
+      await expect(refresh(renewed.refresh_token)).resolves.toMatchObject({
+        token_type: "Bearer",
+      });
+    });
+
+    it("ends every other app's approval after 30 days, also when it is used", async () => {
+      for (const redirectUris of [
+        ["https://app.example/callback"],
+        [CLOUD_INTERFACE_REDIRECT_URI, "https://app.example/callback"],
+      ]) {
+        await clearMcpOAuthStoreForTests();
+        vi.setSystemTime(start);
+        const { tokens, refresh } = await connect(redirectUris);
+        vi.setSystemTime(start + 29 * DAY);
+        const renewed = await refresh(tokens.refresh_token);
+        const [connection] = await listMcpConnections("42", "alice");
+        expect(connection.expiresAt).toBe(start + 30 * DAY);
+        vi.setSystemTime(start + 30 * DAY);
+        await expect(refresh(renewed.refresh_token)).rejects.toBeTruthy();
+      }
+    });
+  });
+
   it("rotates refresh tokens and revokes the family when an old token is replayed", async () => {
     const { client, code } = await authorizedClient();
     const first = await exchangeCode(client.client_id, code);

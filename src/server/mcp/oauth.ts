@@ -36,6 +36,9 @@ export const CLOUD_INTERFACE_REDIRECT_URI =
 const AUTHORIZATION_CODE_LIFETIME_MS = 5 * 60 * 1000;
 const ACCESS_TOKEN_LIFETIME_MS = 15 * 60 * 1000;
 const GRANT_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+// Panelavo Cloud watches a server for years, so its approval lasts two years
+// and starts again with every token refresh. AI apps keep the shorter limit.
+const CLOUD_GRANT_LIFETIME_MS = 2 * 365 * 24 * 60 * 60 * 1000;
 const CONSENT_LIFETIME_MS = 5 * 60 * 1000;
 const UNUSED_CLIENT_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const MAX_CLIENTS = 500;
@@ -541,6 +544,20 @@ async function readStore<T>(operation: (state: McpOAuthStore) => T) {
   return operation(state);
 }
 
+/** Only Panelavo Cloud itself can receive codes for this single callback. */
+function isCloudInterfaceClient(client: ClientRecord | undefined) {
+  return (
+    client?.redirectUris.length === 1 &&
+    client.redirectUris[0] === CLOUD_INTERFACE_REDIRECT_URI
+  );
+}
+
+function grantLifetime(client: ClientRecord) {
+  return isCloudInterfaceClient(client)
+    ? CLOUD_GRANT_LIFETIME_MS
+    : GRANT_LIFETIME_MS;
+}
+
 export async function isMcpCloudInterfaceGrantActive(
   grantId: string,
   userId: string,
@@ -558,10 +575,7 @@ export async function isMcpCloudInterfaceGrantActive(
     const client = state.clients.find(
       (candidate) => candidate.id === grant.clientId,
     );
-    return Boolean(
-      client?.redirectUris.length === 1 &&
-        client.redirectUris[0] === CLOUD_INTERFACE_REDIRECT_URI,
-    );
+    return isCloudInterfaceClient(client);
   });
 }
 
@@ -576,10 +590,7 @@ export async function findActiveMcpCloudInterfaceGrant(
   const now = Date.now();
   return readStore((state) => {
     const client = state.clients.find((candidate) => candidate.id === clientId);
-    if (
-      client?.redirectUris.length !== 1 ||
-      client.redirectUris[0] !== CLOUD_INTERFACE_REDIRECT_URI
-    ) return null;
+    if (!isCloudInterfaceClient(client)) return null;
     const grant = state.grants.find(
       (candidate) => candidate.clientId === clientId &&
         candidate.userId === String(userId) &&
@@ -1350,7 +1361,7 @@ export async function completeMcpAuthorization(
         ...identity,
         scopes: normalizeRequestedScopes(request.scope),
         createdAt: now,
-        expiresAt: now + GRANT_LIFETIME_MS,
+        expiresAt: now + grantLifetime(client),
       };
       state.grants.push(grant);
     } else {
@@ -1359,7 +1370,7 @@ export async function completeMcpAuthorization(
         revokeGrantTokens(state, grant.id, now);
       grant.username = identity.username;
       grant.clientName = request.clientName;
-      grant.expiresAt = now + GRANT_LIFETIME_MS;
+      grant.expiresAt = now + grantLifetime(client);
       grant.scopes = nextScopes;
     }
     const code = createOpaqueToken("code");
@@ -1682,6 +1693,9 @@ async function exchangeRefreshToken(
       (candidate) => candidate.id !== refresh.id,
     );
     client.lastUsedAt = now;
+    // Also lengthens the 30-day approvals from before v0.1.398.
+    if (isCloudInterfaceClient(client))
+      grant.expiresAt = now + CLOUD_GRANT_LIFETIME_MS;
     const scopes = normalizeStoredScopes(grant.scopes);
     if (requestedScopes?.some((scope) => !scopes.includes(scope)))
       oauthError(OAuthErrorCode.InvalidScope, "A refresh cannot expand or change the approved scopes.");

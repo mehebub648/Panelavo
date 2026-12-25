@@ -2,7 +2,7 @@
 
 ## Linked server authorization recovery
 
-The Cloud app grant and each server's OAuth delegation have separate lifecycles. The Cloud Registry records `reauthorize` after a native MCP 401 or a rejected stored refresh grant, and updates only the credential record that failed. Network failures leave the connection active. MCP recovery links point to the account-owned server workspace. Reconnection requires a same-origin CSRF-protected POST and native OAuth consent for the same installation and local account, retaining the connection ID and its existing scope. The native login callback also links to this workspace when the verified connection is inactive. A rejected connection never triggers an automatic change retry.
+The Cloud app grant and each server's OAuth delegation have separate lifecycles. The Cloud Registry records `reauthorize` after a native MCP 401 or a rejected stored refresh grant, and updates only the credential record that failed. Network failures leave the connection active. On the server, `grantLifetime()` in `src/server/mcp/oauth.ts` gives the approval of Panelavo Cloud (the client whose only callback is `https://panelavo.cloud/servers/callback`) two years, and every token refresh starts them again; other clients keep a fixed 30 days. MCP recovery links point to the account-owned server workspace. Reconnection requires a same-origin CSRF-protected POST and native OAuth consent for the same installation and local account, retaining the connection ID and its existing scope. The native login callback also links to this workspace when the verified connection is inactive. A rejected connection never triggers an automatic change retry.
 
 ## AI issue reports
 
