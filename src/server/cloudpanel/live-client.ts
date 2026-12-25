@@ -1063,13 +1063,21 @@ export class LiveCloudPanelClient implements CloudPanelClient {
 
   async getCurrentUser(session: CloudPanelSession) {
     const result = await readForRender("user", this.sessionUser(session));
-    if (!result.ok || !result.user)
+    if (result.ok && result.user) return result.user;
+    // The bridge's one answer for a missing or disabled account. Any other
+    // refusal (a broker replaced during an update, a failed read) says nothing
+    // about the account and must not end its sessions or connections.
+    if (result.code === "INVALID_CREDENTIALS")
       throw new AppError(
         "SESSION_EXPIRED",
         "Your server account is no longer active.",
         401,
       );
-    return result.user;
+    throw new AppError(
+      "CLOUDPANEL_UNAVAILABLE",
+      "The server could not check your account. Try again in a moment.",
+      503,
+    );
   }
 
   async listSites(session: CloudPanelSession) {

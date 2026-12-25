@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   actions: [] as string[],
   inputs: [] as Record<string, unknown>[],
   dropSection: undefined as string | undefined,
+  refuseUser: undefined as string | undefined,
 }));
 
 vi.mock("node:child_process", () => ({
@@ -31,7 +32,9 @@ vi.mock("node:child_process", () => ({
         input.action === "broker-health"
           ? { ok: true, data: { protocolVersion: input.protocolVersion, privileged: true, cloudPanelAvailable: true, directClpctlDenied: true } }
           : input.action === "user"
-            ? { ok: true, user }
+            ? mocks.refuseUser
+              ? { ok: false, code: mocks.refuseUser }
+              : { ok: true, user }
             : input.action === "sites"
               ? { ok: true, sites: [{ domain: "site.test" }] }
               : input.sections
@@ -81,7 +84,22 @@ describe("request-scoped identity reads through the live client", () => {
     mocks.actions.length = 0;
     mocks.inputs.length = 0;
     mocks.dropSection = undefined;
+    mocks.refuseUser = undefined;
   });
+
+  it.each([
+    ["INVALID_CREDENTIALS", "SESSION_EXPIRED", 401],
+    ["BROKER_PROTOCOL_MISMATCH", "CLOUDPANEL_UNAVAILABLE", 503],
+    ["BRIDGE_FAILED", "CLOUDPANEL_UNAVAILABLE", 503],
+  ])(
+    "reads the account refusal %s as %s",
+    async (refusal, code, status) => {
+      mocks.refuseUser = refusal;
+      await expect(
+        new LiveCloudPanelClient().getCurrentUser(session),
+      ).rejects.toMatchObject({ code, status });
+    },
+  );
 
   it("reads several sections with one broker launch", async () => {
     const data = await new LiveCloudPanelClient().getSiteSections(

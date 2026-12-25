@@ -1853,9 +1853,15 @@ async function resolveLiveMcpActor(
   let user: CloudPanelUser;
   try {
     user = await getCloudPanelClient().getCurrentUser(lookupSession);
-  } catch {
-    invalidBearer(
-      "The Panelavo account for this connection is no longer active.",
+  } catch (error) {
+    if (error instanceof AppError && error.code === "SESSION_EXPIRED")
+      invalidBearer(
+        "The Panelavo account for this connection is no longer active.",
+      );
+    // Still refused, but not as a bad token: clients drop a connection on 401.
+    throw new OAuthError(
+      OAuthErrorCode.ServerError,
+      "Panelavo could not check this account right now.",
     );
   }
   if (String(user.id) !== snapshot.userId || user.status === false)
@@ -2043,6 +2049,21 @@ export function resolveMcpActor(authInfo: AuthInfo): PanelActor {
   return actor as unknown as PanelActor;
 }
 
+/** The token could not be judged, for example while the panel is updated. */
+function accountCheckUnavailable() {
+  return Response.json(
+    {
+      error: OAuthErrorCode.TemporarilyUnavailable,
+      error_description:
+        "Panelavo could not check this connection right now. Try again in a minute.",
+    },
+    {
+      status: 503,
+      headers: { "cache-control": "no-store", "retry-after": "60" },
+    },
+  );
+}
+
 export async function authenticateMcpBearer(
   request: Request,
 ): Promise<{ authInfo: AuthInfo; actor: PanelActor } | Response> {
@@ -2063,7 +2084,8 @@ export async function authenticateMcpBearer(
     resourceMetadataUrl: urls.resourceMetadataEndpoint,
   });
   const authInfo = await authenticate(request);
-  if (authInfo instanceof Response) return authInfo;
+  if (authInfo instanceof Response)
+    return authInfo.status === 500 ? accountCheckUnavailable() : authInfo;
   if (authInfo.resource?.toString() !== urls.resource)
     return bearerAuthChallengeResponse(
       new OAuthError(

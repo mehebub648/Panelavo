@@ -146,6 +146,8 @@ git clone --depth 1 --branch <branch> https://github.com/mehebub648/Panelavo.git
 cd /root/panelavo-src && PANELAVO_BROKER_ONLY=true bash setup.sh
 ```
 
+Between the two steps a panel cannot check accounts when the broker protocol changed. Panels before v0.1.399 answer Panelavo Cloud with 401 then, and the Cloud shows **Reconnect required** if its 10-minute sync falls into that gap: start right after a sync, and check the server in the Cloud afterwards.
+
 This runs only step 8: the bridge and its gates, the broker sudo rule and the
 CloudPanel `clpctlWrapper` boundary, the Panelavo Cloud SSH transport user and
 its validated `sshd` drop-in (a reload keeps existing connections), the

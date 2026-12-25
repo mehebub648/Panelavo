@@ -13,15 +13,21 @@ const cloudPanelMock = vi.hoisted(() => ({
     panelRole: "user",
     status: true,
   } as CloudPanelUser,
+  failure: undefined as Error | undefined,
 }));
 
 vi.mock("@/server/cloudpanel", () => ({
   getCloudPanelClient: () => ({
-    getCurrentUser: vi.fn(async () => cloudPanelMock.user),
+    getCurrentUser: vi.fn(async () => {
+      if (cloudPanelMock.failure) throw cloudPanelMock.failure;
+      return cloudPanelMock.user;
+    }),
   }),
 }));
 
+import { AppError } from "@/server/cloudpanel/errors";
 import {
+  authenticateMcpBearer,
   CLOUD_INTERFACE_REDIRECT_URI,
   clearMcpOAuthStoreForTests,
   completeMcpAuthorization,
@@ -61,6 +67,7 @@ describe("MCP authentication", () => {
       panelRole: "user",
       status: true,
     };
+    cloudPanelMock.failure = undefined;
     await clearMcpOAuthStoreForTests();
   });
 
@@ -810,6 +817,46 @@ describe("MCP authentication", () => {
     await expect(
       mcpTokenVerifier.verifyAccessToken(tokens.access_token),
     ).rejects.toMatchObject({ code: "invalid_token" });
+  });
+
+  it("asks a client to try again when the account cannot be checked", async () => {
+    const { client, code } = await authorizedClient();
+    const tokens = await exchangeCode(client.client_id, code);
+    const request = () =>
+      authenticateMcpBearer(
+        new Request("http://localhost:10443/mcp", {
+          method: "POST",
+          headers: {
+            host: "localhost:10443",
+            authorization: `Bearer ${tokens.access_token}`,
+          },
+        }),
+      );
+
+    for (const failure of [
+      new AppError("CLOUDPANEL_UNAVAILABLE", "private broker details", 503),
+      new AppError("REQUEST_TIMEOUT", "private broker details", 504),
+      new Error("private broker details"),
+    ]) {
+      cloudPanelMock.failure = failure;
+      const response = (await request()) as Response;
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("60");
+      expect(response.headers.get("www-authenticate")).toBeNull();
+      const body = await response.text();
+      expect(body).toContain("temporarily_unavailable");
+      expect(body).not.toContain("private broker details");
+    }
+
+    cloudPanelMock.failure = new AppError("SESSION_EXPIRED", "Removed.", 401);
+    const removed = (await request()) as Response;
+    expect(removed.status).toBe(401);
+    expect(removed.headers.get("www-authenticate")).toContain("invalid_token");
+
+    cloudPanelMock.failure = undefined;
+    await expect(request()).resolves.toMatchObject({
+      actor: { user: { id: "42" }, authentication: "mcp" },
+    });
   });
 
   it("records bearer use at most once a minute without delaying revocation", async () => {
