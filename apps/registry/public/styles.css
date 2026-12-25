@@ -1475,6 +1475,7 @@ footer {
   font-size: 12px;
 }
 .table-wrap {
+  position: relative; /* keeps hidden labels inside the scrolling area */
   margin-top: 22px;
   overflow-x: auto;
   border: 1px solid var(--line);
@@ -1948,15 +1949,15 @@ footer {
     transition: none !important;
   }
 }
-/* The complete interface stays on the selected server's own origin. */
-.full-panel-main { padding: 18px 24px 24px; }
-body.full-panel-main { padding: 0; }
+/* The complete interface stays on the selected server's own origin.
+   The class is on <body> too, whose padding makes room for the sidebar: style only <main>. */
+main.full-panel-main { padding: 18px 24px 24px; }
 .full-panel-shell { width: 100%; margin: 0 auto; }
 .full-panel-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 12px; }
 .full-panel-toolbar h1 { font-size: 22px; margin: 6px 0 2px; }
 .full-panel-toolbar p { color: var(--muted); font-size: 14px; line-height: 1.6; margin: 0; }
 .full-panel-frame { display: block; width: 100%; height: calc(100dvh - 242px); min-height: 600px; border: 1px solid var(--line, #e2e8f0); border-radius: 16px; background: #fff; }
-@media (max-width: 700px) { .full-panel-main { padding: 14px 10px; } .full-panel-toolbar { align-items: flex-start; gap: 12px; } .full-panel-toolbar .server-actions { flex-direction: column; gap: 6px; } .full-panel-frame { min-height: 680px; border-radius: 10px; } }
+@media (max-width: 700px) { main.full-panel-main { padding: 14px 10px; } .full-panel-toolbar { align-items: flex-start; gap: 12px; } .full-panel-toolbar .server-actions { flex-direction: column; gap: 6px; } .full-panel-frame { min-height: 680px; border-radius: 10px; } }
 
 /* Panelavo Cloud workspace ------------------------------------------------- */
 [hidden] { display: none !important; }
@@ -3206,6 +3207,7 @@ form[aria-busy="true"] { opacity: .75; }
 }
 .site-row-actions .inline-form,
 .site-row-actions > a {
+  vertical-align: middle;
   display: inline-flex;
   margin-left: 6px;
 }
@@ -3653,6 +3655,7 @@ main.guide { max-width: 740px; padding-block: 68px; font-size: 18px; }
   }
 }
 
+.full-panel-shell > .alert + *,
 .account-page > .alert + *,
 .account-page > .section-card + * {
   margin-top: 20px;
@@ -3777,6 +3780,7 @@ main.guide { max-width: 740px; padding-block: 68px; font-size: 18px; }
 .app-body .full-panel-shell { max-width: 1120px; }
 .app-body .account-page { padding-top: 36px; }
 .app-body .full-panel-shell { padding-block: 12px; }
+.full-panel-shell .section-card > h2 { margin-top: 0; }
 .app-body footer { min-height: auto; padding-block: 20px; }
 .app-body .footer-inner { flex-wrap: wrap; gap: 12px; }
 .app-body .footer-inner nav { gap: 12px; }

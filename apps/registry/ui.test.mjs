@@ -415,3 +415,10 @@ test("the servers page shows the synced state and nickname without asking the se
   assert.equal(down.querySelector(".server-label-editor"), null, "no label editor");
 
 });
+
+test("the page class of a server never overrides the room that <body> keeps for the sidebar", async () => {
+  const css = (await readFile(new URL("./public/styles.css", import.meta.url), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.app-body \{ padding-left: 240px; \}/);
+  assert.match(css, /main\.full-panel-main \{/);
+  assert.doesNotMatch(css, /(?:^|body|[\s,{}])\.full-panel-main\s*[,{]/m, "layout() puts the class on <body> as well as <main>");
+});

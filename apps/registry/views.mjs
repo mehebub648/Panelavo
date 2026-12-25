@@ -165,8 +165,8 @@ const layout = ({
   <link rel="icon" href="/favicon.ico?v=343" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/branding/apple-touch-icon.png?v=343" sizes="180x180">
   <link rel="manifest" href="/site.webmanifest?v=343">
-  <link rel="stylesheet" href="/styles.css?v=cloud-389">
-  <script src="/app.js?v=cloud-389" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=cloud-401">
+  <script src="/app.js?v=cloud-401" defer></script>
 </head><body class="${nav === "dashboard" ? "app-body " : ""}${escapeHtml(bodyClass)}">
   <a class="skip-link" href="#main">Skip to content</a>
   ${nav === "dashboard" ? workspaceHeader(account, csrf, navActive) : `<header class="site-header"><div class="header-inner">${brand()}
@@ -203,7 +203,7 @@ const homeFaq = [
 export function renderHandoff(title, content, { script = false } = {}) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
-    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-389">${script ? '<script src="/app.js?v=cloud-389" defer></script>' : ""}
+    <title>${escapeHtml(title)} · Panelavo Cloud</title><link rel="stylesheet" href="/styles.css?v=cloud-401">${script ? '<script src="/app.js?v=cloud-401" defer></script>' : ""}
     </head><body class="handoff-page"><main class="handoff">${brand()}<section class="prose-card">${content}</section></main></body></html>`;
 }
 
@@ -1261,15 +1261,16 @@ export function renderFullServerWorkspace(model = {}) {
   const origin = safeHttps(connectionOrigin(connection));
   const manager = connection.status === "active" ? managerUrl(connection) : "";
   const id = pathPart(connection.id);
+  const heading = connection.id ? serverTitle(connection, "Server overview") : model.confirmRemove || model.forceDisconnect ? "Remove server" : "Server unavailable";
   return layout({
-    title: serverTitle(connection, "Full Panelavo interface"),
+    title: heading,
     description: "Live overview, quick actions and history for a linked Panelavo server.",
     nav: "dashboard",
     csrf: model.csrf || "",
     account: model.account,
     navActive: "servers",
     bodyClass: "full-panel-main",
-    body: `<section class="full-panel-shell"><div class="full-panel-toolbar"><div><a class="back-link" href="/servers">All servers</a><div class="server-name-row"><h1>${connection.id ? escapeHtml(serverTitle(connection, "Server overview")) : model.confirmRemove || model.forceDisconnect ? "Remove server" : "Server unavailable"}</h1>${stateBadge(model.state)}</div>${connection.id ? `<p>${escapeHtml([connection.nickname ? connection.serverIp : null, connection.region, connection.remoteUser?.username, connection.uptime?.percent?.month != null ? `${uptimeText(connection)} uptime in 30 days` : null].filter(Boolean).join(" · "))}</p>` : ""}</div><div class="server-actions">${manager ? `<a class="button button-small" title="The server rechecks the selected connection, current permissions, and MFA." href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open in panel ${icon("external")}</a>` : ""}${id ? renderReconnect(connection, model.csrf || "", Boolean(manager)) : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in</a>` : ""}</div></div>
+    body: `<section class="full-panel-shell"><div class="full-panel-toolbar"><div><a class="back-link" href="/servers">All servers</a><div class="server-name-row"><h1>${escapeHtml(heading)}</h1>${stateBadge(model.state)}</div>${connection.id ? `<p>${escapeHtml([connection.nickname ? connection.serverIp : null, connection.region, connection.remoteUser?.username, connection.uptime?.percent?.month != null ? `${uptimeText(connection)} uptime in 30 days` : null].filter(Boolean).join(" · "))}</p>` : ""}</div><div class="server-actions">${manager ? `<a class="button button-small" title="The server rechecks the selected connection, current permissions, and MFA." href="${escapeHtml(manager)}" target="_blank" rel="noopener noreferrer">Open in panel ${icon("external")}</a>` : ""}${id ? renderReconnect(connection, model.csrf || "", Boolean(manager)) : ""}${origin ? `<a class="button button-small button-quiet" href="${escapeHtml(origin)}" target="_blank" rel="noopener noreferrer">Open local sign-in</a>` : ""}</div></div>
     ${model.error ? `<div class="alert alert-error" role="alert">${escapeHtml(model.error)}</div>` : ""}
     ${model.forceDisconnect ? renderForceDisconnect(model.forceDisconnect, model.csrf || "") : model.confirmRemove ? renderConfirmRemove(model.confirmRemove, model.csrf || "") : !connection.id && model.error ? '<a class="button" href="/servers">Back to servers</a>' : renderServerOverview(model, connection)}
     ${renderCloudSsh(model, connection.id, model.csrf || "")}
