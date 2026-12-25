@@ -397,11 +397,12 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
       const form = await removalForm();
       if (!form) return;
       const sshAccount = authAccount ?? account;
-      // Removing without the server's cleanup is only for a server that cannot be reached.
-      const unreachable = async () => (await serverState(connection.origin)) !== "online";
+      // Removing without the server's cleanup is only for a server that cannot be asked:
+      // it is unreachable, or its approval expired and the Cloud has no access left.
+      const cleanupBlocked = async () => (await serverState(connection.origin)) !== "online" ? "unreachable" : findOwned(account.id, id).status === "reauthorize" ? "unapproved" : null;
       let abandoned = false;
       if (form.force === "1") {
-        if (!(await unreachable())) throw Object.assign(new Error("This server answers again. Disconnect it normally so it removes the SSH keys itself."), { status: 409 });
+        if (!(await cleanupBlocked())) throw Object.assign(new Error("This server answers again. Disconnect it normally so it removes the SSH keys itself."), { status: 409 });
         if (accountSsh) await accountSsh.abandonAll({ account: sshAccount, connectionId: id });
         abandoned = true;
       } else {
@@ -414,8 +415,9 @@ export function createCloudManagement({ store, origin, secret, cloudSshSecret, l
             });
           }
         } catch (error) {
-          if (!(await unreachable())) throw error;
-          return html(res, { account, csrf, connection: {}, error: error.message, forceDisconnect: { id, title: connection.nickname || connection.serverIp || connection.origin } }, 409);
+          const reason = await cleanupBlocked();
+          if (!reason) throw error;
+          return html(res, { account, csrf, connection: {}, forceDisconnect: { id, reason, title: connection.nickname || connection.serverIp || connection.origin } }, 409);
         }
       }
       connection = findOwned(account.id, id);

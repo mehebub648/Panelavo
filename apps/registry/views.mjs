@@ -1208,10 +1208,13 @@ function renderConfirmRemove(target, csrf) {
   return `<div class="section-card"><h2>Remove ${escapeHtml(target.title || "this server")}?</h2><p>That page was opened before your last sign-in or identity check, so confirm once more. The server is removed from your lists; its history stays, and connecting it again brings it back.</p><form method="post" action="/servers/${id}/${action}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="server-actions"><button class="button button-danger" type="submit">Remove server</button><a class="button button-secondary" href="/servers">Keep it</a></div></form></div>`;
 }
 
-// Offered only when a disconnect needed the server and the server cannot be reached.
+// Offered only when a disconnect needed the server and the server cannot be asked.
 function renderForceDisconnect(target, csrf) {
   const id = pathPart(target.id);
-  return `<div class="section-card"><h2>Remove ${escapeHtml(target.title || "this server")} without its cleanup?</h2><p>This server cannot be reached, so it cannot confirm that it removed the SSH keys Panelavo Cloud added to it. If you remove it anyway, Panelavo Cloud deletes its own private keys and access to the server, so nobody can use those keys. The public keys may stay in the server's <code>authorized_keys</code> files until you delete the server or remove them there.</p><form method="post" action="/servers/${id}/disconnect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="force" value="1"><div class="server-actions"><button class="button button-danger" type="submit">Remove anyway</button><a class="button button-secondary" href="/servers">Keep it</a></div></form></div>`;
+  const reason = target.reason === "unapproved"
+    ? "The approval of Panelavo Cloud on this server has expired, so the Cloud cannot ask it to remove the SSH keys it added. Reconnect the server first if you want them removed there."
+    : "This server cannot be reached, so it cannot confirm that it removed the SSH keys Panelavo Cloud added to it.";
+  return `<div class="section-card"><h2>Remove ${escapeHtml(target.title || "this server")} without its cleanup?</h2><p>${reason} If you remove it anyway, Panelavo Cloud deletes its own private keys and access to the server, so nobody can use those keys. The public keys may stay in the server's <code>authorized_keys</code> files until you delete the server or remove them there.</p><form method="post" action="/servers/${id}/disconnect"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="force" value="1"><div class="server-actions"><button class="button button-danger" type="submit">Remove anyway</button><a class="button button-secondary" href="/servers">Keep it</a></div></form></div>`;
 }
 
 function renderServerOverview(model, connection) {

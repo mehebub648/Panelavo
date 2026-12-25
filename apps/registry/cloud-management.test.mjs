@@ -5,6 +5,7 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { createAccountSshController } from "./account-ssh.mjs";
 import { createCloudManagement, sealCredentials } from "./cloud-management.mjs";
 import { ServerAuthorizationError } from "./cloud-remote.mjs";
 import { sanitizeConnection } from "./accounts.mjs";
@@ -502,6 +503,43 @@ test("an unreachable server can be removed without its SSH cleanup, only after a
   assert.equal(row.cloudSshAuthorizations[0].encryptedPrivateKey, null);
   assert.ok(accountCalls.includes(`abandonAll:${id}`));
   assert.ok(store.snapshot().events.some((event) => event.type === "installation.disconnected" && event.withoutServerCleanup === true));
+});
+
+test("a server whose approval expired can be removed with its approved SSH keys, offline or not", async () => {
+  for (const probe of ["offline", "online"]) {
+    const { manager, remote, store } = await fixture();
+    remote.probe = async () => probe;
+    const id = "e23e4567-e89b-42d3-a456-426614174000";
+    await store.mutate((state) => {
+      state.connections.push({
+        id, accountId: ALICE.id, origin: PANEL, installationId: INSTALLATION_ID, serverIp: "203.0.113.9", nickname: "Old server",
+        remoteUser: { id: "local-user-id", username: "local-user", panelRole: "admin" },
+        status: "reauthorize", encryptedCredentials: sealCredentials({ clientId: "client", accessToken: "access", refreshToken: "refresh", expiresAt: Date.now() - 60_000 }, SECRET),
+      });
+      state.accountSshAuthorizations = [{ id: "b23e4567-e89b-42d3-a456-426614174000", accountId: ALICE.id, connectionId: id, installationId: INSTALLATION_ID, origin: PANEL, serverIp: "203.0.113.9", unixUser: "root", uid: 0, status: "approved", encryptedPrivateKey: "sealed" }];
+    });
+    const account = store.snapshot().accounts.find((row) => row.id === ALICE.id);
+    manager.setAccountSshController(createAccountSshController({ store, secret: SECRET, management: manager }));
+    const disconnect = async (form) => { const res = response(); await manager.handle(request("POST", { csrf: "alice-csrf", ...form }), res, new URL(`${ORIGIN}/servers/${id}/disconnect`), ALICE, "alice-csrf", account); return res; };
+
+    let res = await disconnect({});
+    assert.equal(res.status, 409);
+    assert.match(res.body, /Remove Old server without its cleanup/);
+    assert.match(res.body, probe === "offline" ? /cannot be reached/ : /approval of Panelavo Cloud on this server has expired/);
+    assert.doesNotMatch(res.body, /connection changed/, "the page explains itself without an internal error");
+    assert.equal(store.snapshot().connections[0].status, "reauthorize");
+    assert.equal(store.snapshot().accountSshAuthorizations[0].encryptedPrivateKey, "sealed", "nothing changes before the second step");
+
+    res = await disconnect({ force: "1" });
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.location, "/servers");
+    const state = store.snapshot();
+    assert.equal(state.connections[0].status, "disconnected");
+    assert.ok(state.connections[0].removedAt);
+    assert.equal(state.connections[0].encryptedCredentials, null);
+    assert.equal(state.accountSshAuthorizations[0].status, "revocation_pending");
+    assert.equal(state.accountSshAuthorizations[0].encryptedPrivateKey, null);
+  }
 });
 
 test("forced removal is refused while the server answers", async () => {

@@ -143,6 +143,19 @@ test("abandoning an unreachable server's keys erases them without contacting it"
   assert.equal(fx.runs.length, 0);
 });
 
+test("keys of an expired or changed connection can still be abandoned, but only by their own account", async () => {
+  for (const change of [{ status: "reauthorize" }, { serverIp: "31.220.60.201" }, { installationId: "reinstalled" }]) {
+    const fx = fixture(); await fx.controller.request({ account: fx.account, connectionId: SERVER, unixUser: "root" });
+    Object.assign(fx.state.connections[0], change);
+    await assert.rejects(fx.controller.abandonAll({ account: { ...fx.account, sessionVersion: 2 }, connectionId: SERVER }), /account changed/);
+    assert.equal(await fx.controller.abandonAll({ account: { ...fx.account }, connectionId: ACCOUNT }), 0);
+    assert.ok(fx.state.accountSshAuthorizations[0].encryptedPrivateKey);
+    assert.equal(await fx.controller.abandonAll({ account: fx.account, connectionId: SERVER }), 1);
+    assert.equal(fx.state.accountSshAuthorizations[0].status, "revocation_pending");
+    assert.equal(fx.state.accountSshAuthorizations[0].encryptedPrivateKey, null);
+  }
+});
+
 test("account session changes during a native request cannot persist SSH key material", async () => {
   const fx = fixture(); fx.options.afterCall = (request) => { if (request.name === "panelavo_request_account_ssh_authorization") fx.state.accounts[0] = { ...fx.state.accounts[0], sessionVersion: fx.state.accounts[0].sessionVersion + 1 }; };
   await assert.rejects(fx.controller.request({ account: fx.account, connectionId: SERVER, unixUser: "root" }), /server changed/);
